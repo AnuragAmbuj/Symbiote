@@ -62,6 +62,7 @@ pub enum SettingsTab {
     #[default]
     Appearance,
     Typography,
+    Terminal,
     Agents,
     Shortcuts,
 }
@@ -72,6 +73,7 @@ impl SettingsTab {
         match self {
             SettingsTab::Appearance => "Appearance",
             SettingsTab::Typography => "Typography",
+            SettingsTab::Terminal => "Terminal",
             SettingsTab::Agents => "Agents",
             SettingsTab::Shortcuts => "Shortcuts",
         }
@@ -82,6 +84,7 @@ impl SettingsTab {
         match self {
             SettingsTab::Appearance => "settings-tab-appearance",
             SettingsTab::Typography => "settings-tab-typography",
+            SettingsTab::Terminal => "settings-tab-terminal",
             SettingsTab::Agents => "settings-tab-agents",
             SettingsTab::Shortcuts => "settings-tab-shortcuts",
         }
@@ -91,15 +94,17 @@ impl SettingsTab {
     pub const fn next(self) -> Self {
         match self {
             SettingsTab::Appearance => SettingsTab::Typography,
-            SettingsTab::Typography => SettingsTab::Agents,
+            SettingsTab::Typography => SettingsTab::Terminal,
+            SettingsTab::Terminal => SettingsTab::Agents,
             SettingsTab::Agents => SettingsTab::Shortcuts,
             SettingsTab::Shortcuts => SettingsTab::Appearance,
         }
     }
 
-    const ALL: [SettingsTab; 4] = [
+    const ALL: [SettingsTab; 5] = [
         SettingsTab::Appearance,
         SettingsTab::Typography,
+        SettingsTab::Terminal,
         SettingsTab::Agents,
         SettingsTab::Shortcuts,
     ];
@@ -112,6 +117,14 @@ pub enum SettingsAction {
     SetTheme(String),
     /// Apply monospace font family and point size via `theme.font`.
     SetFont { family: String, size: f32 },
+    /// Update terminal cursor style (`block`, `bar`, `underline`).
+    SetCursorStyle(String),
+    /// Update terminal pane inner padding in points.
+    SetPadding(f32),
+    /// Update minimum text-to-background contrast ratio (0 disables).
+    SetMinContrast(f32),
+    /// Update scrollback buffer line limit per pane.
+    SetScrollback(usize),
     /// Prompt for a Ghostty `.conf` file and import it via `theme.import`.
     ImportTheme,
     /// One-click install hook script, `SKILL.md`, and MCP config for detected agents.
@@ -165,7 +178,7 @@ impl SettingsState {
         match self.tab {
             SettingsTab::Appearance | SettingsTab::Agents => Some(&mut self.theme_query),
             SettingsTab::Typography => Some(&mut self.font_query),
-            SettingsTab::Shortcuts => None,
+            SettingsTab::Terminal | SettingsTab::Shortcuts => None,
         }
     }
 
@@ -790,6 +803,7 @@ fn render_settings_inner<V: 'static>(
             on_state,
             on_action,
         ),
+        SettingsTab::Terminal => render_terminal_tab(theme, &p, cx, on_action),
         SettingsTab::Agents => render_agents_tab(&p, cx, on_action),
         SettingsTab::Shortcuts => render_shortcuts_tab(&p),
     };
@@ -1646,6 +1660,216 @@ fn render_typography_tab<V: 'static>(
         .into_any_element()
 }
 
+fn render_terminal_tab<V: 'static>(
+    theme: &Theme,
+    p: &UiPalette,
+    cx: &mut Context<V>,
+    on_action: impl Fn(&mut V, SettingsAction, &mut Context<V>) + Copy + 'static,
+) -> AnyElement {
+    let term = &theme.terminal;
+
+    let cursor_options = [
+        ("block", "Block"),
+        ("bar", "Bar"),
+        ("underline", "Underline"),
+    ];
+    let mut cursor_row = div().flex().flex_row().items_center().gap(px(6.0));
+    for (val, label) in cursor_options {
+        let active = term.cursor_style == val;
+        let val_owned = val.to_string();
+        cursor_row = cursor_row.child(
+            div()
+                .id(SharedString::from(format!("term-cursor-{val}")))
+                .px(px(12.0))
+                .py(px(6.0))
+                .rounded(px(7.0))
+                .border_1()
+                .border_color(rgb(if active { p.accent } else { p.border }))
+                .bg(rgb(if active { p.raised } else { p.chrome }))
+                .text_size(px(12.5))
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(rgb(if active { p.foreground } else { p.muted }))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(p.hover)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    on_action(this, SettingsAction::SetCursorStyle(val_owned.clone()), cx);
+                    cx.notify();
+                }))
+                .child(shared(label)),
+        );
+    }
+
+    let padding_options = [0.0_f32, 4.0, 8.0, 12.0, 16.0];
+    let mut padding_row = div().flex().flex_row().items_center().gap(px(6.0));
+    for val in padding_options {
+        let active = (term.padding - val).abs() < 0.1;
+        padding_row = padding_row.child(
+            div()
+                .id(SharedString::from(format!("term-pad-{val:.0}")))
+                .px(px(11.0))
+                .py(px(6.0))
+                .rounded(px(7.0))
+                .border_1()
+                .border_color(rgb(if active { p.accent } else { p.border }))
+                .bg(rgb(if active { p.raised } else { p.chrome }))
+                .text_size(px(12.5))
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(rgb(if active { p.foreground } else { p.muted }))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(p.hover)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    on_action(this, SettingsAction::SetPadding(val), cx);
+                    cx.notify();
+                }))
+                .child(shared(format!("{val:.0}pt"))),
+        );
+    }
+
+    let contrast_options = [
+        (0.0_f32, "Off"),
+        (1.5, "1.5:1"),
+        (3.0, "3.0:1"),
+        (4.5, "4.5:1"),
+        (7.0, "7.0:1"),
+    ];
+    let mut contrast_row = div().flex().flex_row().items_center().gap(px(6.0));
+    for (val, label) in contrast_options {
+        let active = (term.min_contrast - val).abs() < 0.05;
+        contrast_row = contrast_row.child(
+            div()
+                .id(SharedString::from(format!("term-contrast-{label}")))
+                .px(px(11.0))
+                .py(px(6.0))
+                .rounded(px(7.0))
+                .border_1()
+                .border_color(rgb(if active { p.accent } else { p.border }))
+                .bg(rgb(if active { p.raised } else { p.chrome }))
+                .text_size(px(12.5))
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(rgb(if active { p.foreground } else { p.muted }))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(p.hover)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    on_action(this, SettingsAction::SetMinContrast(val), cx);
+                    cx.notify();
+                }))
+                .child(shared(label)),
+        );
+    }
+
+    let scrollback_options = [
+        (1_000_usize, "1k"),
+        (5_000, "5k"),
+        (10_000, "10k"),
+        (25_000, "25k"),
+        (50_000, "50k"),
+        (100_000, "100k"),
+    ];
+    let mut scrollback_row = div().flex().flex_row().items_center().gap(px(6.0));
+    for (val, label) in scrollback_options {
+        let active = term.scrollback == val;
+        scrollback_row = scrollback_row.child(
+            div()
+                .id(SharedString::from(format!("term-scroll-{val}")))
+                .px(px(11.0))
+                .py(px(6.0))
+                .rounded(px(7.0))
+                .border_1()
+                .border_color(rgb(if active { p.accent } else { p.border }))
+                .bg(rgb(if active { p.raised } else { p.chrome }))
+                .text_size(px(12.5))
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(rgb(if active { p.foreground } else { p.muted }))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(p.hover)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    on_action(this, SettingsAction::SetScrollback(val), cx);
+                    cx.notify();
+                }))
+                .child(shared(label)),
+        );
+    }
+
+    let section = |title: &'static str, desc: &'static str, control: gpui_kit::Div| {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .p(px(14.0))
+            .rounded(px(9.0))
+            .bg(rgb(p.chrome))
+            .border_1()
+            .border_color(rgb(p.border))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.foreground))
+                            .child(shared(title)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(rgb(p.dim))
+                            .child(shared(desc)),
+                    ),
+            )
+            .child(control)
+    };
+
+    div()
+        .id("settings-terminal-body")
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .p(px(16.0))
+        .gap(px(12.0))
+        .overflow_y_scroll()
+        .child(section(
+            "Cursor Style",
+            "Shape of the terminal cursor in active panes.",
+            cursor_row,
+        ))
+        .child(section(
+            "Pane Padding",
+            "Inner margin around the terminal grid in points.",
+            padding_row,
+        ))
+        .child(section(
+            "Minimum Contrast",
+            "Enforce minimum WCAG contrast between foreground and background.",
+            contrast_row,
+        ))
+        .child(section(
+            "Scrollback History",
+            "Maximum number of lines retained in scrollback per pane.",
+            scrollback_row,
+        ))
+        .into_any_element()
+}
+
 fn render_agents_tab<V: 'static>(
     p: &UiPalette,
     cx: &mut Context<V>,
@@ -2064,9 +2288,9 @@ mod tests {
         assert_eq!(state.font_query, "s");
 
         state.handle_key(&key_event("tab", None));
-        assert_eq!(state.tab, SettingsTab::Agents);
+        assert_eq!(state.tab, SettingsTab::Terminal);
         state.handle_key(&key_event("tab", None));
-        assert_eq!(state.tab, SettingsTab::Shortcuts);
+        assert_eq!(state.tab, SettingsTab::Agents);
 
         let res = state.handle_key(&key_event("escape", None));
         assert!(res.consumed);

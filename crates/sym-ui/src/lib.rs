@@ -807,6 +807,24 @@ impl Shell {
                 );
                 self.sync_pane_sizes();
             }
+            settings::SettingsAction::SetCursorStyle(style) => {
+                self.snapshot.theme.terminal.cursor_style = style;
+                cx.notify();
+            }
+            settings::SettingsAction::SetPadding(padding) => {
+                self.snapshot.theme.terminal.padding = padding;
+                self.last_sent_sizes.clear();
+                self.sync_pane_sizes();
+                cx.notify();
+            }
+            settings::SettingsAction::SetMinContrast(contrast) => {
+                self.snapshot.theme.terminal.min_contrast = contrast;
+                cx.notify();
+            }
+            settings::SettingsAction::SetScrollback(lines) => {
+                self.snapshot.theme.terminal.scrollback = lines;
+                cx.notify();
+            }
             settings::SettingsAction::ImportTheme => {
                 let rx = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
                     files: true,
