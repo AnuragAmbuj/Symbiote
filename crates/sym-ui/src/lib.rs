@@ -3434,9 +3434,9 @@ impl Shell {
             .rounded(px(10.0))
             .border_1()
             .border_color(if focused {
-                hsla_u32(p.accent, 0.55)
+                hsla_u32(p.accent, 0.35)
             } else {
-                hsla_u32(p.border, 1.0)
+                hsla_u32(p.border, 0.65)
             })
             .overflow_hidden()
             .bg(rgb(p.term_bg))
