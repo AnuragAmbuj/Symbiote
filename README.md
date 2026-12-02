@@ -4,6 +4,20 @@ An agentic terminal for macOS and Linux. Panes live in a daemon; the desktop
 window, the `sym` CLI and any agent driving the terminal all speak one protocol,
 so a human and an agent can do exactly the same things.
 
+## Screenshots
+
+| Workspace, Chrome Tab Groups & Agents | Remote Boxes |
+| --- | --- |
+| ![Workspace](assets/screenshots/workspace.png) | ![Remote Boxes](assets/screenshots/remote-boxes.png) |
+
+| Context Menu | Settings · Appearance |
+| --- | --- |
+| ![Context Menu](assets/screenshots/context-menu.png) | ![Settings Appearance](assets/screenshots/settings-appearance.png) |
+
+| Settings · Typography | Settings · Shortcuts |
+| --- | --- |
+| ![Settings Typography](assets/screenshots/settings-typography.png) | ![Settings Shortcuts](assets/screenshots/settings-shortcuts.png) |
+
 ## Why it is shaped this way
 
 - **The daemon owns the panes.** `symd` holds spaces, tabs and panes and runs a
