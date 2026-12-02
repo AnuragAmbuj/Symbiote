@@ -1528,12 +1528,12 @@ impl Shell {
             .flex_row()
             .flex_1()
             .items_center()
-            .gap(px(3.0))
+            .gap(px(5.0))
             .min_w_0()
             .overflow_hidden()
             .when(!self.sidebar_open, |row| {
                 let mac_inset = cfg!(target_os = "macos") && !window.is_fullscreen();
-                row.pl(px(if mac_inset { 68.0 } else { 2.0 })).child(
+                row.pl(px(if mac_inset { 78.0 } else { 4.0 })).child(
                     div()
                         .id("toggle-sidebar-top")
                         .w(px(26.0))
