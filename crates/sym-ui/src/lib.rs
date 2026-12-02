@@ -318,6 +318,7 @@ pub struct Shell {
 
     // Overlays.
     settings: settings::SettingsState,
+    settings_window: Option<(gpui_kit::AnyWindowHandle, gpui_kit::Entity<SettingsWindow>)>,
     prompt: Option<PromptState>,
     palette: Option<PaletteState>,
     context_menu: Option<menus::ContextMenuState>,
@@ -359,6 +360,7 @@ impl Shell {
             hovered_pane: None,
             window_drag_pending: false,
             settings: settings::SettingsState::default(),
+            settings_window: None,
             prompt: None,
             palette: None,
             context_menu: None,
@@ -730,11 +732,63 @@ impl Shell {
         self.daemon.refresh_themes();
     }
 
-    fn toggle_settings(&mut self) {
-        if self.settings.open {
-            self.settings.close();
-        } else {
-            self.open_settings(settings::SettingsTab::Appearance);
+    pub fn open_settings_window(&mut self, tab: settings::SettingsTab, cx: &mut Context<Self>) {
+        self.prompt = None;
+        self.palette = None;
+        self.context_menu = None;
+        self.daemon.refresh_themes();
+
+        if let Some((win_handle, entity)) = &self.settings_window {
+            let theme = self.snapshot.theme.clone();
+            let themes = self.themes.clone();
+            if win_handle
+                .update(cx, |_, window, cx| {
+                    entity.update(cx, |win, cx| {
+                        win.settings.open_on(tab);
+                        win.theme = theme;
+                        win.themes = themes;
+                        cx.notify();
+                    });
+                    window.activate_window();
+                })
+                .is_ok()
+            {
+                return;
+            }
+        }
+
+        let parent = cx.entity().downgrade();
+        let theme = self.snapshot.theme.clone();
+        let themes = self.themes.clone();
+        let mut settings_state = settings::SettingsState::default();
+        settings_state.open_on(tab);
+
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(680.0), px(540.0)),
+                cx,
+            ))),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Settings".into()),
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(14.0), px(14.0))),
+            }),
+            is_movable: true,
+            focus: true,
+            show: true,
+            ..Default::default()
+        };
+
+        if let Ok(handle) = gpui_kit::open_window(options, cx, |_, cx| {
+            cx.new(|_| SettingsWindow {
+                parent,
+                settings: settings_state,
+                theme,
+                themes,
+            })
+        }) {
+            self.settings_window = Some(handle);
         }
     }
 
@@ -1847,7 +1901,7 @@ impl Shell {
                         window.prevent_default();
                     })
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.toggle_settings();
+                        this.open_settings_window(settings::SettingsTab::Appearance, cx);
                         cx.notify();
                     }))
                     .child(icon(
@@ -4508,7 +4562,7 @@ impl Render for Shell {
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
-                this.toggle_settings();
+                this.open_settings_window(settings::SettingsTab::Appearance, cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &TogglePalette, _, cx| {
@@ -4937,25 +4991,84 @@ pub fn bindings() -> Vec<KeyBinding> {
     ]
 }
 
+struct SettingsWindow {
+    parent: gpui_kit::WeakEntity<Shell>,
+    settings: settings::SettingsState,
+    theme: Theme,
+    themes: Vec<String>,
+}
+
+impl Render for SettingsWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme.clone();
+        let themes = self.themes.clone();
+        let settings_state = self.settings.clone();
+        div()
+            .w_full()
+            .h_full()
+            .bg(rgb(UiPalette::from_theme(&theme).canvas))
+            .child(settings::render_settings_modal(
+                &settings_state,
+                &theme,
+                &themes,
+                window,
+                cx,
+                |this| &mut this.settings,
+                |this, action, cx| {
+                    if let Some(parent) = this.parent.upgrade() {
+                        parent.update(cx, |view, cx| {
+                            view.handle_settings_action(action, cx);
+                            this.theme = view.snapshot.theme.clone();
+                            this.themes = view.themes.clone();
+                        });
+                    }
+                },
+            ))
+    }
+}
+
+fn is_ubuntu_linux() -> bool {
+    if !cfg!(target_os = "linux") {
+        return false;
+    }
+    std::fs::read_to_string("/etc/os-release")
+        .map(|content| {
+            let lower = content.to_ascii_lowercase();
+            lower.contains("id=ubuntu") || lower.contains("id_like=ubuntu")
+        })
+        .unwrap_or(false)
+}
+
 fn menus() -> Vec<Menu> {
-    vec![Menu::new("Symbiote").items([
-        MenuItem::action("Command Palette…", TogglePalette),
-        MenuItem::separator(),
-        MenuItem::action("New Space", NewSpace),
-        MenuItem::action("New Tab", NewTab),
-        MenuItem::action("New Tab Group", NewTabGroup),
-        MenuItem::separator(),
-        MenuItem::action("Split Right", SplitRight),
-        MenuItem::action("Split Down", SplitDown),
-        MenuItem::action("Toggle Zoom", ToggleZoom),
-        MenuItem::action("Toggle Sidebar", ToggleSidebar),
-        MenuItem::action("Close Pane", ClosePane),
-        MenuItem::separator(),
-        MenuItem::action("Settings…", OpenSettings),
-        MenuItem::action("Refresh", Refresh),
-        MenuItem::separator(),
-        MenuItem::action("Quit", Quit),
-    ])]
+    vec![
+        Menu::new("Symbiote").items([
+            MenuItem::action("Settings…", OpenSettings),
+            MenuItem::separator(),
+            MenuItem::action("Refresh", Refresh),
+            MenuItem::separator(),
+            MenuItem::action("Quit Symbiote", Quit),
+        ]),
+        Menu::new("Shell").items([
+            MenuItem::action("New Tab", NewTab),
+            MenuItem::action("New Tab Group", NewTabGroup),
+            MenuItem::action("New Space", NewSpace),
+            MenuItem::separator(),
+            MenuItem::action("Split Right", SplitRight),
+            MenuItem::action("Split Down", SplitDown),
+            MenuItem::separator(),
+            MenuItem::action("Close Pane", ClosePane),
+        ]),
+        Menu::new("Edit").items([
+            MenuItem::action("Copy", CopySelection),
+            MenuItem::action("Paste", PasteClipboard),
+        ]),
+        Menu::new("View").items([
+            MenuItem::action("Command Palette…", TogglePalette),
+            MenuItem::separator(),
+            MenuItem::action("Toggle Sidebar", ToggleSidebar),
+            MenuItem::action("Toggle Zoom", ToggleZoom),
+        ]),
+    ]
 }
 
 pub fn run() {
@@ -4963,7 +5076,9 @@ pub fn run() {
         gpui_kit::init(cx);
         sync_kit_theme(&Theme::default(), cx);
         cx.bind_keys(bindings());
-        cx.set_menus(menus());
+        if cfg!(target_os = "macos") || is_ubuntu_linux() {
+            cx.set_menus(menus());
+        }
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
@@ -5216,7 +5331,10 @@ mod tests {
         .expect("update test window");
 
         shell_entity.read_with(cx, |shell, _| {
-            assert!(shell.settings.open, "theme-btn click should open settings");
+            assert!(
+                shell.settings_window.is_some(),
+                "theme-btn click should open settings window"
+            );
             assert!(
                 !shell.sidebar_open,
                 "toggle-sidebar click should toggle sidebar"
@@ -5494,7 +5612,10 @@ mod tests {
         .expect("open settings via cmd-,");
 
         shell_entity.read_with(cx, |shell, _| {
-            assert!(shell.settings.open, "cmd-, should open settings");
+            assert!(
+                shell.settings_window.is_some(),
+                "cmd-, should open settings window"
+            );
             assert_eq!(shell.settings.tab, settings::SettingsTab::Appearance);
         });
 
@@ -5554,7 +5675,10 @@ mod tests {
         .expect("reopen via top-right settings button");
 
         shell_entity.read_with(cx, |shell, _| {
-            assert!(shell.settings.open, "theme-btn click should open settings");
+            assert!(
+                shell.settings_window.is_some(),
+                "theme-btn click should open settings window"
+            );
             assert!(
                 (shell.snapshot.theme.fonts.mono_size - 14.0).abs() < 0.01,
                 "font size should update to 14pt"
