@@ -1,0 +1,72 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "name": "symbiote-session-start",
+            "type": "command",
+            "command": "/path/to/Symbiote/hooks/sym-agent-hook.sh --event SessionStart"
+          }
+        ]
+      }
+    ],
+    "BeforeTool": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "name": "symbiote-before-tool",
+            "type": "command",
+            "command": "/path/to/Symbiote/hooks/sym-agent-hook.sh --event BeforeTool"
+          }
+        ]
+      }
+    ],
+    "AfterTool": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "name": "symbiote-after-tool",
+            "type": "command",
+            "command": "/path/to/Symbiote/hooks/sym-agent-hook.sh --event AfterTool"
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "hooks": [
+          {
+            "name": "symbiote-notification",
+            "type": "command",
+            "command": "/path/to/Symbiote/hooks/sym-agent-hook.sh --event Notification"
+          }
+        ]
+      }
+    ],
+    "AfterAgent": [
+      {
+        "hooks": [
+          {
+            "name": "symbiote-after-agent",
+            "type": "command",
+            "command": "/path/to/Symbiote/hooks/sym-agent-hook.sh --event AfterAgent"
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "name": "symbiote-session-end",
+            "type": "command",
+            "command": "/path/to/Symbiote/hooks/sym-agent-hook.sh --event SessionEnd"
+          }
+        ]
+      }
+    ]
+  }
+}

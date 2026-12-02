@@ -1,0 +1,2709 @@
+//! The workspace: spaces, tabs, panes, and the one dispatch table.
+//!
+//! The model is owned by a single thread (terminal state is not `Send`), and it
+//! is reached only by [`Event`]s: bytes from a pty, a pty exiting, or a client
+//! request with a reply channel. That is what makes the daemon the single owner
+//! of the workspace and lets the UI, the CLI and an agent see the same thing.
+
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
+
+use portable_pty::ChildKiller;
+use sym_protocol::{
+    AgentState, Invocation, Layout, Palette, PaneId, PaneSnapshot, RemoteBoxSnapshot,
+    RemoteBoxStatus, Request, Response, SpaceId, SplitDir, TabGroupId, TabGroupSnapshot, TabId,
+    Theme, WorkspaceSnapshot,
+};
+
+use crate::keys;
+use crate::pty::{PtySpawn, SpawnSpec, SystemSpawner};
+use crate::term::{Osc7Scanner, Term};
+use crate::themes::{load_theme, theme_names, themes_dir};
+
+/// What the daemon's thread has to react to.
+pub enum Event {
+    /// Bytes the child wrote to its pty.
+    Output {
+        /// Which pane.
+        pane: PaneId,
+        /// Raw bytes; the grid parses them.
+        bytes: Vec<u8>,
+    },
+    /// The child in a pane exited.
+    Exited {
+        /// Which pane.
+        pane: PaneId,
+    },
+    /// A client request, to be answered on `reply`.
+    Client {
+        /// The request.
+        request: Request,
+        /// Where the answer goes.
+        reply: Sender<Response>,
+    },
+    /// A client subscribed to push snapshot updates.
+    Subscribe {
+        /// Active tab filter for viewport-scoped snapshots.
+        active_tab: Option<TabId>,
+        /// Channel over which pushed `Response::Snapshot` frames are sent.
+        tx: Sender<Response>,
+        /// Channel returning the assigned subscriber id.
+        reply_id: Sender<u64>,
+    },
+    /// Update an active subscription's `active_tab` filter.
+    UpdateSubscription {
+        /// Subscriber id.
+        id: u64,
+        /// New active tab filter.
+        active_tab: Option<TabId>,
+    },
+    /// Remove a closed subscriber.
+    Unsubscribe {
+        /// Subscriber id.
+        id: u64,
+    },
+    /// Register an asynchronous `pane.wait` request without stalling the loop.
+    Wait {
+        /// Normalized invocation (`pane.wait`).
+        invocation: Invocation,
+        /// Channel that receives the wait result or timeout JSON.
+        reply: Sender<Response>,
+    },
+    /// Fire a pending `pane.wait` timeout.
+    WaitTimeout(u64),
+}
+
+/// One pty attached to a pane, as the model sees it.
+pub struct SpawnedPane {
+    /// Output from the child, when the host can provide a stream.
+    pub reader: Option<Box<dyn Read + Send>>,
+    /// Input to the child.
+    pub writer: Option<Box<dyn Write + Send>>,
+    /// Kills the child when a pane is closed.
+    pub killer: Option<Box<dyn ChildKiller + Send + Sync>>,
+    /// Resizes the kernel's window size alongside the grid.
+    pub resize: Option<Box<dyn Fn(u16, u16) + Send + Sync>>,
+    /// Child process id, for the snapshot and the log.
+    pub pid: Option<u32>,
+}
+
+/// Spawns panes. The real host forks a shell; tests inject a fake.
+pub trait Host: Send + Sync {
+    /// Start one child for `spec`.
+    fn spawn(&self, spec: &SpawnSpec) -> Result<SpawnedPane, String>;
+}
+
+/// The real host: a platform pty through `portable-pty`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SystemHost;
+
+impl Host for SystemHost {
+    fn spawn(&self, spec: &SpawnSpec) -> Result<SpawnedPane, String> {
+        let raw = SystemSpawner.spawn(spec)?;
+        let master = Arc::new(std::sync::Mutex::new(raw.master));
+        let for_resize = Arc::clone(&master);
+        Ok(SpawnedPane {
+            reader: Some(raw.reader),
+            writer: Some(raw.writer),
+            killer: Some(raw.killer),
+            resize: Some(Box::new(move |cols, rows| {
+                if let Ok(master) = for_resize.lock() {
+                    let _ = master.resize(portable_pty::PtySize {
+                        rows: rows.max(1),
+                        cols: cols.max(2),
+                        pixel_width: 0,
+                        pixel_height: 0,
+                    });
+                }
+            })),
+            pid: raw.pid,
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+struct GitCacheEntry {
+    cwd: PathBuf,
+    head_path: Option<PathBuf>,
+    head_mtime: Option<SystemTime>,
+    checked_at: Instant,
+}
+
+/// One pane: a grid, its child, and what an agent says it is doing.
+pub struct Pane {
+    /// Title for the tab strip and sidebar.
+    pub title: String,
+    grid: Term,
+    agent: AgentState,
+    agent_detail: String,
+    running: bool,
+    cwd: Option<PathBuf>,
+    has_osc7_cwd: bool,
+    git_branch: Option<String>,
+    git_cache: Option<GitCacheEntry>,
+    osc7: Osc7Scanner,
+    last_cwd_poll: Option<Instant>,
+    writer: Option<Box<dyn Write + Send>>,
+    killer: Option<Box<dyn ChildKiller + Send + Sync>>,
+    resize: Option<Box<dyn Fn(u16, u16) + Send + Sync>>,
+    pid: Option<u32>,
+}
+
+impl Pane {
+    fn new(title: String, grid: Term, cwd: Option<PathBuf>, spawned: SpawnedPane) -> Self {
+        let initial_cwd = cwd.or_else(|| spawned.pid.and_then(child_cwd));
+        let mut pane = Self {
+            title,
+            grid,
+            agent: AgentState::Idle,
+            agent_detail: String::new(),
+            running: true,
+            cwd: initial_cwd,
+            has_osc7_cwd: false,
+            git_branch: None,
+            git_cache: None,
+            osc7: Osc7Scanner::default(),
+            last_cwd_poll: None,
+            writer: spawned.writer,
+            killer: spawned.killer,
+            resize: spawned.resize,
+            pid: spawned.pid,
+        };
+        pane.refresh_git_branch(true);
+        pane
+    }
+
+    fn refresh_git_branch(&mut self, force: bool) {
+        let Some(cwd) = self.cwd.as_ref() else {
+            self.git_branch = None;
+            self.git_cache = None;
+            return;
+        };
+        let now = Instant::now();
+        if !force
+            && let Some(cache) = &mut self.git_cache
+            && cache.cwd == *cwd
+        {
+            if now.duration_since(cache.checked_at) < Duration::from_millis(250) {
+                return;
+            }
+            if let Some(head_path) = &cache.head_path
+                && let Ok(meta) = std::fs::metadata(head_path)
+                && meta.modified().ok() == cache.head_mtime
+            {
+                cache.checked_at = now;
+                return;
+            }
+        }
+        let (head_path, head_mtime, branch) = resolve_git_head(cwd);
+        self.git_branch = branch;
+        self.git_cache = Some(GitCacheEntry {
+            cwd: cwd.clone(),
+            head_path,
+            head_mtime,
+            checked_at: now,
+        });
+    }
+
+    /// Build the wire form of this pane.
+    pub fn snapshot(&self, id: &PaneId) -> PaneSnapshot {
+        let mut snap = self.grid.snapshot(
+            id.clone(),
+            self.title.clone(),
+            self.agent,
+            self.agent_detail.clone(),
+            self.running,
+        );
+        snap.cwd = self.cwd.as_ref().map(|p| p.display().to_string());
+        snap.git_branch = self.git_branch.clone();
+        snap
+    }
+
+    /// Lightweight metadata-only snapshot for background tabs.
+    pub fn metadata_snapshot(&self, id: &PaneId) -> PaneSnapshot {
+        let (mouse_mode, mouse_sgr) = self.grid.mouse_reporting();
+        PaneSnapshot {
+            id: id.clone(),
+            title: self.title.clone(),
+            cwd: self.cwd.as_ref().map(|p| p.display().to_string()),
+            git_branch: self.git_branch.clone(),
+            cols: self.grid.cols(),
+            rows: self.grid.rows(),
+            cells: Vec::new(),
+            cursor_col: 0,
+            cursor_row: 0,
+            cursor_visible: false,
+            cursor_shape: sym_protocol::CursorShape::Block,
+            scrollback: self.grid.scrollback_len(),
+            scrolled_up: self.grid.scrolled_up(),
+            mouse_mode,
+            mouse_sgr,
+            agent: self.agent,
+            agent_detail: self.agent_detail.clone(),
+            running: self.running,
+        }
+    }
+
+    fn kill(&mut self) {
+        if let Some(mut killer) = self.killer.take() {
+            let _ = killer.kill();
+        }
+        self.writer = None;
+        self.running = false;
+    }
+}
+
+impl std::fmt::Debug for Pane {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pane")
+            .field("title", &self.title)
+            .field("agent", &self.agent)
+            .field("running", &self.running)
+            .field("pid", &self.pid)
+            .finish_non_exhaustive()
+    }
+}
+
+/// One tab.
+#[derive(Debug)]
+pub struct Tab {
+    /// Identity.
+    pub id: TabId,
+    /// Title for the strip.
+    pub title: String,
+    /// Optional tab group owning this tab.
+    pub group: Option<TabGroupId>,
+    /// Optional zoomed pane occupying the tab.
+    pub zoomed: Option<PaneId>,
+    /// Where the panes sit.
+    pub layout: Layout,
+    /// The pane keys go to.
+    pub focused: PaneId,
+    /// The panes, by id.
+    pub panes: BTreeMap<PaneId, Pane>,
+}
+
+impl Tab {
+    fn snapshot(&self, include_cells: bool) -> sym_protocol::TabSnapshot {
+        let mut panes = Vec::with_capacity(self.panes.len());
+        for id in self.layout.panes() {
+            if let Some(pane) = self.panes.get(&id) {
+                panes.push(if include_cells {
+                    pane.snapshot(&id)
+                } else {
+                    pane.metadata_snapshot(&id)
+                });
+            }
+        }
+        sym_protocol::TabSnapshot {
+            id: self.id.clone(),
+            title: self.title.clone(),
+            group: self.group.clone(),
+            zoomed: self.zoomed.clone(),
+            layout: self.layout.clone(),
+            focused: self.focused.clone(),
+            panes,
+        }
+    }
+
+    fn kill_all(&mut self) {
+        for pane in self.panes.values_mut() {
+            pane.kill();
+        }
+        self.panes.clear();
+    }
+}
+
+/// One space: a named group of tabs.
+#[derive(Debug)]
+pub struct Space {
+    /// Identity.
+    pub id: SpaceId,
+    /// Name in the sidebar.
+    pub name: String,
+    /// Tab groups defined inside this space.
+    pub groups: Vec<TabGroupSnapshot>,
+    /// Tabs in strip order.
+    pub tabs: Vec<Tab>,
+    /// The visible tab.
+    pub active_tab: Option<TabId>,
+    /// Remote box ID if this space is bound to a remote SSH box.
+    pub remote_box: Option<String>,
+}
+
+impl Space {
+    fn snapshot(&self, cell_tab: Option<&TabId>) -> sym_protocol::SpaceSnapshot {
+        sym_protocol::SpaceSnapshot {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            groups: self.groups.clone(),
+            tabs: self
+                .tabs
+                .iter()
+                .map(|tab| {
+                    let include = match cell_tab {
+                        Some(target) => &tab.id == target,
+                        None => true,
+                    };
+                    tab.snapshot(include)
+                })
+                .collect(),
+            active_tab: self.active_tab.clone(),
+            remote_box: self.remote_box.clone(),
+        }
+    }
+
+    fn find_tab(&self, id: &TabId) -> Option<&Tab> {
+        self.tabs.iter().find(|tab| &tab.id == id)
+    }
+}
+
+/// Where a command's structured answer travels.
+pub enum Outcome {
+    /// A one-liner for the CLI.
+    Text(String),
+    /// A structured value.
+    Json(serde_json::Value),
+    /// The whole workspace.
+    Snapshot(Box<WorkspaceSnapshot>),
+}
+
+impl From<Outcome> for Response {
+    fn from(outcome: Outcome) -> Self {
+        match outcome {
+            Outcome::Text(output) => Response::Ok { output },
+            Outcome::Json(value) => Response::Json { value },
+            Outcome::Snapshot(snapshot) => Response::Snapshot {
+                snapshot: *snapshot,
+            },
+        }
+    }
+}
+
+const DEFAULT_COLS: usize = 100;
+const DEFAULT_ROWS: usize = 30;
+
+struct Subscriber {
+    id: u64,
+    active_tab: Option<TabId>,
+    tx: Sender<Response>,
+}
+
+struct Waiter {
+    id: u64,
+    pane: PaneId,
+    pattern: String,
+    state: Option<AgentState>,
+    reply: Sender<Response>,
+}
+
+/// The whole workspace, owned by one thread.
+pub struct Workspace {
+    spaces: Vec<Space>,
+    active_space: Option<SpaceId>,
+    focused_pane: Option<PaneId>,
+    theme: Theme,
+    clipboard: Option<String>,
+    clipboard_seq: u64,
+    boxes: Vec<RemoteBoxSnapshot>,
+    shared_palette: Arc<Mutex<Palette>>,
+    shared_clipboard: Arc<Mutex<Option<String>>>,
+    subscribers: Vec<Subscriber>,
+    waiters: Vec<Waiter>,
+    next_sub_id: u64,
+    revision: u64,
+    next: u64,
+    host: Arc<dyn Host>,
+    events: Sender<Event>,
+    socket: PathBuf,
+}
+
+impl std::fmt::Debug for Workspace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Workspace")
+            .field("spaces", &self.spaces.len())
+            .field("revision", &self.revision)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Workspace {
+    /// An empty workspace with the default theme.
+    pub fn new(host: Arc<dyn Host>, events: Sender<Event>, theme: Theme, socket: PathBuf) -> Self {
+        let shared_palette = Arc::new(Mutex::new(theme.palette.clone()));
+        let shared_clipboard = Arc::new(Mutex::new(None));
+        Self {
+            spaces: Vec::new(),
+            active_space: None,
+            focused_pane: None,
+            theme,
+            clipboard: None,
+            clipboard_seq: 0,
+            boxes: Vec::new(),
+            shared_palette,
+            shared_clipboard,
+            subscribers: Vec::new(),
+            waiters: Vec::new(),
+            next_sub_id: 0,
+            revision: 0,
+            next: 0,
+            host,
+            events,
+            socket,
+        }
+    }
+
+    /// A workspace with one space holding one shell, which is what a terminal
+    /// looks like the moment it starts.
+    pub fn with_default_space(mut self) -> Self {
+        let args = [("name".to_string(), "main".to_string())];
+        if let Err(err) = self.dispatch_builtin("space.new", &args) {
+            eprintln!("symd: could not start the first shell: {err}");
+        }
+        self
+    }
+
+    /// Snapshot the workspace structure for persistence.
+    pub fn to_persisted(&self) -> crate::persist::PersistedState {
+        use crate::persist::{
+            PersistedBox, PersistedPane, PersistedSpace, PersistedState, PersistedTab,
+            current_version,
+        };
+        let spaces = self
+            .spaces
+            .iter()
+            .map(|space| PersistedSpace {
+                id: space.id.clone(),
+                name: space.name.clone(),
+                groups: space.groups.clone(),
+                active_tab: space.active_tab.clone(),
+                remote_box: space.remote_box.clone(),
+                tabs: space
+                    .tabs
+                    .iter()
+                    .map(|tab| PersistedTab {
+                        id: tab.id.clone(),
+                        title: tab.title.clone(),
+                        group: tab.group.clone(),
+                        zoomed: tab.zoomed.clone(),
+                        layout: tab.layout.clone(),
+                        focused: tab.focused.clone(),
+                        panes: tab
+                            .panes
+                            .iter()
+                            .map(|(id, pane)| PersistedPane {
+                                id: id.clone(),
+                                title: pane.title.clone(),
+                                cwd: pane.cwd.clone(),
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+            })
+            .collect();
+        let boxes = self
+            .boxes
+            .iter()
+            .map(|b| PersistedBox {
+                id: b.id.clone(),
+                name: b.name.clone(),
+                host: b.host.clone(),
+                port: b.port,
+            })
+            .collect();
+        PersistedState {
+            version: current_version(),
+            theme: self.theme.clone(),
+            active_space: self.active_space.clone(),
+            spaces,
+            boxes,
+        }
+    }
+
+    /// Restore a workspace from persisted state, spawning shells in each
+    /// pane's saved `cwd` and preserving layout, tab groups, and theme.
+    pub fn from_persisted(
+        host: Arc<dyn Host>,
+        events: Sender<Event>,
+        socket: PathBuf,
+        persisted: crate::persist::PersistedState,
+    ) -> Self {
+        let mut ws = Self::new(host, events, persisted.theme, socket);
+        let mut max_id: u64 = 0;
+        let bump = |raw: &str, max: &mut u64| {
+            if let Some(n) = raw.rsplit('-').next().and_then(|s| s.parse::<u64>().ok()) {
+                *max = (*max).max(n);
+            }
+        };
+
+        for p_box in persisted.boxes {
+            bump(&p_box.id, &mut max_id);
+            ws.boxes.push(sym_protocol::RemoteBoxSnapshot {
+                id: p_box.id,
+                name: p_box.name,
+                host: p_box.host,
+                port: p_box.port,
+                status: sym_protocol::RemoteBoxStatus::Disconnected,
+                detail: String::new(),
+            });
+        }
+
+        for p_space in persisted.spaces {
+            bump(&p_space.id.0, &mut max_id);
+            for g in &p_space.groups {
+                bump(&g.id.0, &mut max_id);
+            }
+            let mut tabs = Vec::with_capacity(p_space.tabs.len());
+            for p_tab in p_space.tabs {
+                bump(&p_tab.id.0, &mut max_id);
+                let mut panes = BTreeMap::new();
+                for p_pane in p_tab.panes {
+                    bump(&p_pane.id.0, &mut max_id);
+                    match ws.spawn_shell_for_box(
+                        &p_pane.id,
+                        p_pane.cwd.clone(),
+                        p_space.remote_box.as_deref(),
+                    ) {
+                        Ok(mut pane) => {
+                            pane.title = p_pane.title;
+                            panes.insert(p_pane.id, pane);
+                        }
+                        Err(err) => {
+                            eprintln!("symd: failed to restore pane {}: {err}", p_pane.id);
+                        }
+                    }
+                }
+                if panes.is_empty() {
+                    continue;
+                }
+                let focused = if panes.contains_key(&p_tab.focused) {
+                    p_tab.focused
+                } else {
+                    panes.keys().next().unwrap().clone()
+                };
+                tabs.push(Tab {
+                    id: p_tab.id,
+                    title: p_tab.title,
+                    group: p_tab.group,
+                    zoomed: p_tab.zoomed.filter(|z| panes.contains_key(z)),
+                    layout: p_tab.layout,
+                    focused,
+                    panes,
+                });
+            }
+            if tabs.is_empty() {
+                continue;
+            }
+            let active_tab = p_space
+                .active_tab
+                .filter(|id| tabs.iter().any(|t| &t.id == id))
+                .or_else(|| tabs.first().map(|t| t.id.clone()));
+            ws.spaces.push(Space {
+                id: p_space.id,
+                name: p_space.name,
+                groups: p_space.groups,
+                tabs,
+                active_tab,
+                remote_box: p_space.remote_box,
+            });
+        }
+
+        ws.next = max_id;
+        if ws.spaces.is_empty() {
+            return ws.with_default_space();
+        }
+        ws.active_space = persisted
+            .active_space
+            .filter(|id| ws.spaces.iter().any(|s| &s.id == id))
+            .or_else(|| ws.spaces.first().map(|s| s.id.clone()));
+        ws.focused_pane = ws
+            .active_space
+            .as_ref()
+            .and_then(|sid| ws.spaces.iter().find(|s| &s.id == sid))
+            .and_then(|s| {
+                let tid = s.active_tab.as_ref()?;
+                s.tabs.iter().find(|t| &t.id == tid)
+            })
+            .map(|t| t.focused.clone());
+        ws
+    }
+
+    /// The socket the daemon listens on, so `Welcome` can report it.
+    pub fn socket(&self) -> &Path {
+        &self.socket
+    }
+
+    /// Current revision, for clients that poll.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Bytes a child wrote to its pty, parsed into that pane's grid.
+    ///
+    /// Missing panes are ignored: a reader thread can outlive the pane it was
+    /// started for by one event.
+    pub fn feed(&mut self, pane_id: &PaneId, bytes: &[u8]) {
+        let mut clipboard_update = None;
+        let found = if let Some(pane) = self.pane_mut(pane_id) {
+            if let Some(new_cwd) = pane.osc7.scan(bytes) {
+                if pane.cwd.as_ref() != Some(&new_cwd) {
+                    pane.cwd = Some(new_cwd);
+                    pane.refresh_git_branch(true);
+                }
+                pane.has_osc7_cwd = true;
+            } else if !pane.has_osc7_cwd
+                && pane.running
+                && looks_like_command_boundary(bytes)
+                && pane
+                    .last_cwd_poll
+                    .is_none_or(|t| t.elapsed() >= Duration::from_millis(250))
+            {
+                pane.last_cwd_poll = Some(Instant::now());
+                if let Some(os_cwd) = pane.pid.and_then(child_cwd) {
+                    if pane.cwd.as_ref() != Some(&os_cwd) {
+                        pane.cwd = Some(os_cwd);
+                        pane.refresh_git_branch(true);
+                    } else {
+                        pane.refresh_git_branch(false);
+                    }
+                } else {
+                    pane.refresh_git_branch(false);
+                }
+            } else {
+                pane.refresh_git_branch(false);
+            }
+
+            pane.grid.advance(bytes);
+            clipboard_update = pane.grid.take_clipboard_update();
+            let replies = pane.grid.take_pty_writes();
+            if !replies.is_empty()
+                && let Some(writer) = pane.writer.as_mut()
+            {
+                for reply in replies {
+                    let _ = writer.write_all(reply.as_bytes());
+                }
+                let _ = writer.flush();
+            }
+            true
+        } else {
+            false
+        };
+        if found {
+            if let Some(clip) = clipboard_update {
+                self.clipboard = Some(clip);
+                self.clipboard_seq += 1;
+            }
+            self.touch();
+        }
+    }
+
+    /// Register a push subscriber and immediately send an initial viewport snapshot.
+    pub fn add_subscriber(&mut self, active_tab: Option<TabId>, tx: Sender<Response>) -> u64 {
+        self.next_sub_id += 1;
+        let id = self.next_sub_id;
+        let snapshot = self.viewport_snapshot(active_tab.as_ref());
+        if tx.send(Response::Snapshot { snapshot }).is_ok() {
+            self.subscribers.push(Subscriber { id, active_tab, tx });
+        }
+        id
+    }
+
+    /// Update a subscriber's `active_tab` and push a fresh viewport snapshot.
+    pub fn update_subscriber(&mut self, id: u64, active_tab: Option<TabId>) {
+        let Some(pos) = self.subscribers.iter().position(|sub| sub.id == id) else {
+            return;
+        };
+        self.subscribers[pos].active_tab = active_tab.clone();
+        let snapshot = self.viewport_snapshot(active_tab.as_ref());
+        if self.subscribers[pos]
+            .tx
+            .send(Response::Snapshot { snapshot })
+            .is_err()
+        {
+            self.subscribers.remove(pos);
+        }
+    }
+
+    /// Remove a subscriber when its socket closes.
+    pub fn remove_subscriber(&mut self, id: u64) {
+        self.subscribers.retain(|sub| sub.id != id);
+    }
+
+    fn wait_payload(
+        revision: u64,
+        pane: &PaneId,
+        snapshot: Option<PaneSnapshot>,
+        timed_out: bool,
+    ) -> Response {
+        match snapshot {
+            Some(snap) => {
+                let text = snap.text();
+                Response::Json {
+                    value: serde_json::json!({
+                        "pane": pane.0,
+                        "revision": revision,
+                        "agent": snap.agent,
+                        "running": snap.running,
+                        "timed_out": timed_out,
+                        "text": text,
+                    }),
+                }
+            }
+            None => Response::Json {
+                value: serde_json::json!({
+                    "pane": pane.0,
+                    "revision": revision,
+                    "running": false,
+                    "timed_out": timed_out,
+                    "closed": true,
+                    "text": "",
+                }),
+            },
+        }
+    }
+
+    /// Register an asynchronous `pane.wait` waiter, replying immediately when its
+    /// pattern/state condition is already satisfied or spawning a timeout timer.
+    pub fn register_waiter(&mut self, invocation: &Invocation, reply: Sender<Response>) {
+        let normalized = match invocation.clone().normalized() {
+            Ok(inv) => inv,
+            Err(err) => {
+                let _ = reply.send(Response::Error {
+                    message: err.to_string(),
+                });
+                return;
+            }
+        };
+        let arg = |name: &str| -> String { normalized.get(name).unwrap_or_default().to_string() };
+        let pane_id = match self.resolve_pane(&arg("pane")) {
+            Ok(id) => id,
+            Err(err) => {
+                let _ = reply.send(Response::Error { message: err });
+                return;
+            }
+        };
+        let pattern = arg("pattern");
+        let state = match arg("state").as_str() {
+            "" | "any" => None,
+            "idle" => Some(AgentState::Idle),
+            "working" => Some(AgentState::Working),
+            "waiting" | "needs-input" => Some(AgentState::NeedsInput),
+            "done" => Some(AgentState::Done),
+            "failed" => Some(AgentState::Failed),
+            other => {
+                let _ = reply.send(Response::Error {
+                    message: format!("`{other}` is not an agent state"),
+                });
+                return;
+            }
+        };
+        let timeout_ms = arg("timeout_ms")
+            .parse::<u64>()
+            .unwrap_or(30_000)
+            .clamp(1, 300_000);
+
+        let snap = match self.pane_mut(&pane_id) {
+            Some(pane) => pane.snapshot(&pane_id),
+            None => {
+                let _ = reply.send(Response::Error {
+                    message: format!("no pane `{pane_id}`"),
+                });
+                return;
+            }
+        };
+
+        let text = snap.text();
+        let immediate = (!pattern.is_empty() && text.contains(&pattern))
+            || state.is_some_and(|wanted| snap.agent == wanted)
+            || (!snap.running && pattern.is_empty() && state.is_none());
+        if immediate {
+            let _ = reply.send(Self::wait_payload(
+                self.revision,
+                &pane_id,
+                Some(snap),
+                false,
+            ));
+            return;
+        }
+
+        self.next_sub_id += 1;
+        let waiter_id = self.next_sub_id;
+        self.waiters.push(Waiter {
+            id: waiter_id,
+            pane: pane_id,
+            pattern,
+            state,
+            reply,
+        });
+        let events = self.events.clone();
+        let _ = std::thread::Builder::new()
+            .name(format!("symd-wait-{waiter_id}"))
+            .spawn(move || {
+                std::thread::sleep(Duration::from_millis(timeout_ms));
+                let _ = events.send(Event::WaitTimeout(waiter_id));
+            });
+    }
+
+    /// Resolve a waiter when its timeout expires before its condition matches.
+    pub fn timeout_waiter(&mut self, id: u64) {
+        let Some(pos) = self.waiters.iter().position(|w| w.id == id) else {
+            return;
+        };
+        let waiter = self.waiters.remove(pos);
+        let snap = self
+            .pane_mut(&waiter.pane)
+            .map(|p| p.snapshot(&waiter.pane));
+        let _ = waiter
+            .reply
+            .send(Self::wait_payload(self.revision, &waiter.pane, snap, true));
+    }
+
+    fn resolve_waiters(&mut self) {
+        if self.waiters.is_empty() {
+            return;
+        }
+        let revision = self.revision;
+        let pending = std::mem::take(&mut self.waiters);
+        let mut remaining = Vec::with_capacity(pending.len());
+        for waiter in pending {
+            let Some(snap) = self
+                .pane_mut(&waiter.pane)
+                .map(|p| p.snapshot(&waiter.pane))
+            else {
+                let _ = waiter
+                    .reply
+                    .send(Self::wait_payload(revision, &waiter.pane, None, false));
+                continue;
+            };
+            let matches = if (waiter.pattern.is_empty() && waiter.state.is_none()) || !snap.running
+            {
+                true
+            } else {
+                let pattern_ok = waiter.pattern.is_empty() || snap.text().contains(&waiter.pattern);
+                let state_ok = waiter.state.is_none_or(|wanted| snap.agent == wanted);
+                pattern_ok && state_ok
+            };
+            if matches {
+                let _ = waiter.reply.send(Self::wait_payload(
+                    revision,
+                    &waiter.pane,
+                    Some(snap),
+                    false,
+                ));
+            } else {
+                remaining.push(waiter);
+            }
+        }
+        self.waiters = remaining;
+    }
+
+    /// The child in `pane` exited. Close the pane (and its tab if empty) just
+    /// like a normal terminal when the user types `exit`.
+    pub fn mark_exited(&mut self, pane_id: &PaneId) {
+        let Some((s, t)) = self.locate(pane_id) else {
+            return;
+        };
+        let tab = &mut self.spaces[s].tabs[t];
+        if let Some(mut pane) = tab.panes.remove(pane_id) {
+            pane.running = false;
+            pane.writer = None;
+            pane.killer = None;
+        }
+        if tab.panes.is_empty() {
+            self.close_tab(s, t);
+            self.touch();
+            return;
+        }
+        tab.layout.remove(pane_id);
+        if tab.zoomed.as_ref() == Some(pane_id) {
+            tab.zoomed = None;
+        }
+        if &tab.focused == pane_id {
+            tab.focused = tab
+                .layout
+                .panes()
+                .first()
+                .cloned()
+                .unwrap_or_else(|| pane_id.clone());
+        }
+        self.focused_pane = Some(tab.focused.clone());
+        self.touch();
+    }
+
+    fn id(&mut self, prefix: &str) -> String {
+        self.next += 1;
+        format!("{prefix}-{}", self.next)
+    }
+
+    fn touch(&mut self) {
+        self.revision += 1;
+        self.resolve_waiters();
+        if self.subscribers.is_empty() {
+            return;
+        }
+        let mut cache: Vec<(Option<TabId>, WorkspaceSnapshot)> = Vec::new();
+        let mut subscribers = std::mem::take(&mut self.subscribers);
+        subscribers.retain(|sub| {
+            let snapshot =
+                if let Some((_, cached)) = cache.iter().find(|(tab, _)| *tab == sub.active_tab) {
+                    cached.clone()
+                } else {
+                    let built = self.viewport_snapshot(sub.active_tab.as_ref());
+                    cache.push((sub.active_tab.clone(), built.clone()));
+                    built
+                };
+            sub.tx.send(Response::Snapshot { snapshot }).is_ok()
+        });
+        self.subscribers = subscribers;
+    }
+
+    /// The whole workspace, ready to paint.
+    pub fn snapshot(&self) -> WorkspaceSnapshot {
+        WorkspaceSnapshot {
+            revision: self.revision,
+            spaces: self
+                .spaces
+                .iter()
+                .map(|space| space.snapshot(None))
+                .collect(),
+            active_space: self.active_space.clone(),
+            focused_pane: self.focused_pane.clone(),
+            theme: self.theme.clone(),
+            clipboard: self.clipboard.clone(),
+            clipboard_seq: self.clipboard_seq,
+            boxes: self.boxes.clone(),
+        }
+    }
+
+    /// Viewport-scoped snapshot: full cell grids only for `active_tab` (falling
+    /// back to the daemon's active space's active tab), and metadata-only for
+    /// background tabs so multiplexed workspaces stay compact.
+    pub fn viewport_snapshot(&self, active_tab: Option<&TabId>) -> WorkspaceSnapshot {
+        let fallback_tab = self
+            .active_space
+            .as_ref()
+            .and_then(|id| self.spaces.iter().find(|space| &space.id == id))
+            .and_then(|space| space.active_tab.clone());
+        let target_tab = active_tab.cloned().or(fallback_tab);
+        WorkspaceSnapshot {
+            revision: self.revision,
+            spaces: self
+                .spaces
+                .iter()
+                .map(|space| space.snapshot(target_tab.as_ref()))
+                .collect(),
+            active_space: self.active_space.clone(),
+            focused_pane: self.focused_pane.clone(),
+            theme: self.theme.clone(),
+            clipboard: self.clipboard.clone(),
+            clipboard_seq: self.clipboard_seq,
+            boxes: self.boxes.clone(),
+        }
+    }
+
+    // ---- lookups -------------------------------------------------------
+
+    fn space_index(&self, needle: &str) -> Option<usize> {
+        if needle.is_empty() {
+            return match &self.active_space {
+                Some(id) => self.spaces.iter().position(|space| &space.id == id),
+                None => (!self.spaces.is_empty()).then_some(0),
+            };
+        }
+        self.spaces
+            .iter()
+            .position(|space| space.id.0 == needle)
+            .or_else(|| self.spaces.iter().position(|space| space.name == needle))
+    }
+
+    fn locate(&self, pane: &PaneId) -> Option<(usize, usize)> {
+        for (s, space) in self.spaces.iter().enumerate() {
+            for (t, tab) in space.tabs.iter().enumerate() {
+                if tab.panes.contains_key(pane) {
+                    return Some((s, t));
+                }
+            }
+        }
+        None
+    }
+
+    fn resolve_pane(&self, needle: &str) -> Result<PaneId, String> {
+        if needle.is_empty() {
+            return self.focused_pane.clone().ok_or_else(|| {
+                "there is no focused pane; start one with `sym space.new --name main`".to_string()
+            });
+        }
+        let id = PaneId(needle.to_string());
+        if self.locate(&id).is_some() {
+            Ok(id)
+        } else {
+            Err(format!(
+                "no pane `{needle}`; `sym list` shows the ids that exist"
+            ))
+        }
+    }
+
+    fn resolve_tab(&self, needle: &str) -> Result<(SpaceId, TabId), String> {
+        if needle.is_empty() {
+            let space = self
+                .active_space
+                .clone()
+                .or_else(|| self.spaces.first().map(|space| space.id.clone()))
+                .ok_or_else(|| "there are no spaces yet".to_string())?;
+            let found = self
+                .spaces
+                .iter()
+                .find(|candidate| candidate.id == space)
+                .and_then(|candidate| candidate.active_tab.clone())
+                .ok_or_else(|| "the active space has no tabs".to_string())?;
+            return Ok((space, found));
+        }
+        for space in &self.spaces {
+            if let Some(tab) = space.find_tab(&TabId(needle.to_string())) {
+                return Ok((space.id.clone(), tab.id.clone()));
+            }
+        }
+        Err(format!("no tab `{needle}`"))
+    }
+
+    fn pane_mut(&mut self, id: &PaneId) -> Option<&mut Pane> {
+        let (s, t) = self.locate(id)?;
+        self.spaces[s].tabs[t].panes.get_mut(id)
+    }
+
+    // ---- spawning ------------------------------------------------------
+
+    /// Start one shell for the pane `id` and hand its output stream to a reader
+    /// thread that reports back into this workspace's event channel.
+    fn spawn_shell_for_box(
+        &mut self,
+        id: &PaneId,
+        cwd: Option<PathBuf>,
+        remote_box: Option<&str>,
+    ) -> Result<Pane, String> {
+        let (program, args) = match remote_box {
+            Some(box_id) => {
+                let b = self
+                    .boxes
+                    .iter()
+                    .find(|b| b.id == box_id)
+                    .ok_or_else(|| format!("unknown box `{box_id}`"))?;
+                let mut args = vec!["-tt".to_string()];
+                if let Some(port) = b.port {
+                    args.push("-p".to_string());
+                    args.push(port.to_string());
+                }
+                args.push(b.host.clone());
+                (Some("ssh".to_string()), args)
+            }
+            None => (None, Vec::new()),
+        };
+        let spec = SpawnSpec {
+            cols: DEFAULT_COLS as u16,
+            rows: DEFAULT_ROWS as u16,
+            cwd: cwd.clone(),
+            program,
+            args,
+            pane_id: Some(id.0.clone()),
+            socket: Some(self.socket.clone()),
+        };
+        let mut spawned = self.host.spawn(&spec)?;
+        let reader = spawned.reader.take();
+        let grid = Term::with_shared(
+            DEFAULT_COLS,
+            DEFAULT_ROWS,
+            self.theme.terminal.scrollback,
+            Arc::clone(&self.shared_palette),
+            Arc::clone(&self.shared_clipboard),
+        );
+        let pane = Pane::new(String::from("shell"), grid, cwd, spawned);
+        if let Some(reader) = reader {
+            self.attach_reader(id.clone(), reader);
+        }
+        Ok(pane)
+    }
+
+    fn attach_reader(&self, id: PaneId, mut reader: Box<dyn Read + Send>) {
+        let events = self.events.clone();
+        std::thread::Builder::new()
+            .name(format!("symd-read-{id}"))
+            .spawn(move || {
+                let mut buffer = [0u8; 8192];
+                loop {
+                    match reader.read(&mut buffer) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            if events
+                                .send(Event::Output {
+                                    pane: id.clone(),
+                                    bytes: buffer[..n].to_vec(),
+                                })
+                                .is_err()
+                            {
+                                return;
+                            }
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(_) => break,
+                    }
+                }
+                let _ = events.send(Event::Exited { pane: id });
+            })
+            .expect("spawn the pty reader thread");
+    }
+
+    fn new_tab(
+        &mut self,
+        space: usize,
+        cwd: Option<PathBuf>,
+        group: Option<TabGroupId>,
+    ) -> Result<TabId, String> {
+        let pane_id = PaneId(self.id("pane"));
+        let tab_id = TabId(self.id("tab"));
+        let remote_box = self.spaces.get(space).and_then(|s| s.remote_box.clone());
+        let pane = self.spawn_shell_for_box(&pane_id, cwd, remote_box.as_deref())?;
+        let mut panes = BTreeMap::new();
+        panes.insert(pane_id.clone(), pane);
+        let tab = Tab {
+            id: tab_id.clone(),
+            title: format!("tab {}", self.spaces[space].tabs.len() + 1),
+            group,
+            zoomed: None,
+            layout: Layout::Leaf {
+                pane: pane_id.clone(),
+            },
+            focused: pane_id.clone(),
+            panes,
+        };
+        self.spaces[space].tabs.push(tab);
+        self.spaces[space].active_tab = Some(tab_id.clone());
+        self.active_space = Some(self.spaces[space].id.clone());
+        self.focused_pane = Some(pane_id);
+        Ok(tab_id)
+    }
+
+    // ---- dispatch ------------------------------------------------------
+
+    /// Answer one request. Errors become [`Response::Error`], never a panic.
+    pub fn handle(&mut self, request: &Request) -> Response {
+        match request {
+            Request::Hello { client } => Response::Welcome {
+                version: sym_protocol::MANIFEST_VERSION.to_string(),
+                socket: self.socket.display().to_string(),
+                pid: std::process::id(),
+            }
+            .tap_hello(client),
+            Request::Snapshot => Response::Snapshot {
+                snapshot: self.snapshot(),
+            },
+            Request::Subscribe { active_tab } => Response::Snapshot {
+                snapshot: self.viewport_snapshot(active_tab.as_ref()),
+            },
+            Request::SetSubscriptionTab { .. } => Response::Ok {
+                output: "ok".into(),
+            },
+            Request::ViewportSnapshot {
+                since_revision,
+                active_tab,
+            } => {
+                if *since_revision == self.revision && self.revision > 0 {
+                    Response::Unchanged {
+                        revision: self.revision,
+                    }
+                } else {
+                    Response::Snapshot {
+                        snapshot: self.viewport_snapshot(active_tab.as_ref()),
+                    }
+                }
+            }
+            Request::Shutdown => Response::Ok {
+                output: "shutting down".into(),
+            },
+            Request::Invoke { invocation } => {
+                let invocation = match invocation.normalized() {
+                    Ok(invocation) => invocation,
+                    Err(err) => {
+                        return Response::Error {
+                            message: err.to_string(),
+                        };
+                    }
+                };
+                match self.run(&invocation) {
+                    Ok(outcome) => outcome.into(),
+                    Err(message) => Response::Error { message },
+                }
+            }
+        }
+    }
+
+    fn run(&mut self, invocation: &Invocation) -> Result<Outcome, String> {
+        let command = invocation.command();
+        let mut args: Vec<(String, String)> = invocation
+            .args()
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        let outcome = match command {
+            "commands" => Outcome::Json(manifest_json()),
+            "session.snapshot" => Outcome::Snapshot(Box::new(self.snapshot())),
+            "list" => Outcome::Text(self.list_text()),
+            _ => self.dispatch_builtin(command, &args)?,
+        };
+        args.clear();
+        Ok(outcome)
+    }
+
+    fn dispatch_builtin(
+        &mut self,
+        command: &str,
+        args: &[(String, String)],
+    ) -> Result<Outcome, String> {
+        let arg = |name: &str| {
+            args.iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.clone())
+                .unwrap_or_default()
+        };
+        match command {
+            "clipboard.get" => Ok(Outcome::Json(serde_json::json!({
+                "text": self.clipboard.clone().unwrap_or_default(),
+                "seq": self.clipboard_seq,
+            }))),
+            "clipboard.set" => {
+                let text = arg("text");
+                self.clipboard = Some(text.clone());
+                self.clipboard_seq = self.clipboard_seq.saturating_add(1);
+                if let Ok(mut guard) = self.shared_clipboard.lock() {
+                    *guard = Some(text.clone());
+                }
+                self.touch();
+                Ok(Outcome::Text(format!(
+                    "clipboard set ({} bytes)",
+                    text.len()
+                )))
+            }
+            "box.add" => {
+                let name = arg("name");
+                let host = arg("host");
+                let port_str = arg("port");
+                let port = if port_str.is_empty() {
+                    Some(22)
+                } else {
+                    Some(
+                        port_str
+                            .parse::<u16>()
+                            .map_err(|_| format!("invalid port `{port_str}`"))?,
+                    )
+                };
+                let id = self.id("box");
+                let entry = RemoteBoxSnapshot {
+                    id: id.clone(),
+                    name,
+                    host,
+                    port,
+                    status: RemoteBoxStatus::Disconnected,
+                    detail: String::new(),
+                };
+                self.boxes.push(entry);
+                self.touch();
+                Ok(Outcome::Text(id))
+            }
+            "box.list" => {
+                let json = serde_json::to_value(&self.boxes)
+                    .map_err(|e| format!("cannot serialize boxes: {e}"))?;
+                Ok(Outcome::Json(json))
+            }
+            "box.remove" => {
+                let box_id = arg("box_id");
+                let idx = self
+                    .boxes
+                    .iter()
+                    .position(|b| b.id == box_id)
+                    .ok_or_else(|| format!("unknown box `{box_id}`"))?;
+                self.boxes.remove(idx);
+                for space in &mut self.spaces {
+                    if space.remote_box.as_deref() == Some(box_id.as_str()) {
+                        space.remote_box = None;
+                    }
+                }
+                self.touch();
+                Ok(Outcome::Text(format!("removed {box_id}")))
+            }
+            "box.connect" => {
+                let box_id = arg("box_id");
+                let (box_name, box_host) = {
+                    let b = self
+                        .boxes
+                        .iter()
+                        .find(|b| b.id == box_id)
+                        .ok_or_else(|| format!("unknown box `{box_id}`"))?;
+                    (b.name.clone(), b.host.clone())
+                };
+                if let Some(space) = self
+                    .spaces
+                    .iter()
+                    .find(|s| s.remote_box.as_deref() == Some(box_id.as_str()))
+                {
+                    let space_id = space.id.clone();
+                    let focused = space
+                        .active_tab
+                        .as_ref()
+                        .and_then(|tid| space.find_tab(tid))
+                        .map(|t| t.focused.clone());
+                    self.active_space = Some(space_id.clone());
+                    if focused.is_some() {
+                        self.focused_pane = focused;
+                    }
+                    if let Some(b) = self.boxes.iter_mut().find(|b| b.id == box_id) {
+                        b.status = RemoteBoxStatus::Connected;
+                        b.detail = format!("connected to {box_host}");
+                    }
+                    self.touch();
+                    return Ok(Outcome::Text(space_id.0));
+                }
+
+                let space_id = SpaceId(self.id("space"));
+                let index = self.spaces.len();
+                self.spaces.push(Space {
+                    id: space_id.clone(),
+                    name: box_name,
+                    groups: Vec::new(),
+                    tabs: Vec::new(),
+                    active_tab: None,
+                    remote_box: Some(box_id.clone()),
+                });
+                match self.new_tab(index, None, None) {
+                    Ok(_) => {
+                        self.active_space = Some(space_id.clone());
+                        if let Some(b) = self.boxes.iter_mut().find(|b| b.id == box_id) {
+                            b.status = RemoteBoxStatus::Connected;
+                            b.detail = format!("connected to {box_host}");
+                        }
+                        self.touch();
+                        Ok(Outcome::Text(space_id.0))
+                    }
+                    Err(err) => {
+                        self.spaces.pop();
+                        if let Some(b) = self.boxes.iter_mut().find(|b| b.id == box_id) {
+                            b.status = RemoteBoxStatus::Error;
+                            b.detail = err.clone();
+                        }
+                        self.touch();
+                        Err(err)
+                    }
+                }
+            }
+            "box.disconnect" => {
+                let box_id = arg("box_id");
+                let b = self
+                    .boxes
+                    .iter_mut()
+                    .find(|b| b.id == box_id)
+                    .ok_or_else(|| format!("unknown box `{box_id}`"))?;
+                b.status = RemoteBoxStatus::Disconnected;
+                b.detail.clear();
+                self.touch();
+                Ok(Outcome::Text(format!("disconnected {box_id}")))
+            }
+            "space.new" => {
+                let name = arg("name");
+                let id = SpaceId(self.id("space"));
+                let index = self.spaces.len();
+                self.spaces.push(Space {
+                    id: id.clone(),
+                    name: if name.is_empty() {
+                        format!("space {}", index + 1)
+                    } else {
+                        name
+                    },
+                    groups: Vec::new(),
+                    tabs: Vec::new(),
+                    active_tab: None,
+                    remote_box: None,
+                });
+                self.active_space = Some(id.clone());
+                if arg("shell") != "false" {
+                    self.new_tab(index, None, None)?;
+                }
+                self.touch();
+                Ok(Outcome::Text(format!("created {}", id.0)))
+            }
+            "space.close" => {
+                let index = self
+                    .space_index(&arg("space"))
+                    .ok_or_else(|| format!("no space `{}`", arg("space")))?;
+                let mut space = self.spaces.remove(index);
+                for tab in &mut space.tabs {
+                    tab.kill_all();
+                }
+                self.active_space = self.spaces.first().map(|space| space.id.clone());
+                self.focused_pane = self
+                    .active_space
+                    .clone()
+                    .and_then(|id| self.spaces.iter().find(|space| space.id == id))
+                    .and_then(|space| space.tabs.first())
+                    .map(|tab| tab.focused.clone());
+                self.touch();
+                Ok(Outcome::Text(format!("closed space {}", space.id.0)))
+            }
+            "space.focus" => {
+                let index = self
+                    .space_index(&arg("space"))
+                    .ok_or_else(|| format!("no space `{}`", arg("space")))?;
+                let id = self.spaces[index].id.clone();
+                self.focused_pane = self.spaces[index]
+                    .tabs
+                    .first()
+                    .map(|tab| tab.focused.clone());
+                self.active_space = Some(id.clone());
+                self.touch();
+                Ok(Outcome::Text(format!("focused {}", id.0)))
+            }
+            "space.move" => {
+                let space_needle = arg("space");
+                let src_idx = self
+                    .space_index(&space_needle)
+                    .ok_or_else(|| format!("no space `{space_needle}`"))?;
+                let target_index = arg("index")
+                    .parse::<i64>()
+                    .map_err(|_| "index must be a number".to_string())?;
+                let space = self.spaces.remove(src_idx);
+                let id = space.id.clone();
+                let len = self.spaces.len();
+                let insert_at = if target_index < 0 {
+                    len
+                } else {
+                    (target_index as usize).min(len)
+                };
+                self.spaces.insert(insert_at, space);
+                self.touch();
+                Ok(Outcome::Text(format!("moved {} to {insert_at}", id.0)))
+            }
+            "space.rename" => {
+                let index = self
+                    .space_index(&arg("space"))
+                    .ok_or_else(|| format!("no space `{}`", arg("space")))?;
+                let name = arg("name");
+                self.spaces[index].name = name.clone();
+                self.touch();
+                Ok(Outcome::Text(format!("renamed to {name}")))
+            }
+            "space.cycle" => {
+                if self.spaces.is_empty() {
+                    return Err("no spaces exist yet".to_string());
+                }
+                let forward = arg("dir") != "prev";
+                let cur = self
+                    .active_space
+                    .as_ref()
+                    .and_then(|id| self.spaces.iter().position(|s| &s.id == id))
+                    .unwrap_or(0);
+                let len = self.spaces.len();
+                let next_idx = if forward {
+                    (cur + 1) % len
+                } else {
+                    (cur + len - 1) % len
+                };
+                let space = &self.spaces[next_idx];
+                let id = space.id.clone();
+                self.focused_pane = space
+                    .active_tab
+                    .as_ref()
+                    .and_then(|tid| space.find_tab(tid))
+                    .map(|tab| tab.focused.clone());
+                self.active_space = Some(id.clone());
+                self.touch();
+                Ok(Outcome::Text(format!("focused {}", id.0)))
+            }
+            "tab.new" => {
+                let index = match arg("space").is_empty() {
+                    true => self.space_index(""),
+                    false => self.space_index(&arg("space")),
+                }
+                .ok_or_else(|| {
+                    "there are no spaces yet; create one with `sym space.new`".to_string()
+                })?;
+                let cwd = match arg("cwd") {
+                    cwd if cwd.is_empty() => self
+                        .focused_pane
+                        .as_ref()
+                        .and_then(|id| self.locate(id).map(|(s, t)| (s, t, id.clone())))
+                        .and_then(|(s, t, id)| self.spaces[s].tabs[t].panes.get(&id))
+                        .and_then(|pane| pane.cwd.clone()),
+                    cwd => Some(PathBuf::from(cwd)),
+                };
+                let group = match arg("group") {
+                    group if group.is_empty() => None,
+                    group => {
+                        let gid = TabGroupId(group.clone());
+                        if !self.spaces[index].groups.iter().any(|g| g.id == gid) {
+                            return Err(format!("no tab group `{group}` in that space"));
+                        }
+                        Some(gid)
+                    }
+                };
+                let id = self.new_tab(index, cwd, group)?;
+                self.touch();
+                Ok(Outcome::Text(format!("created {}", id.0)))
+            }
+            "tab.duplicate" => {
+                let (space_id, tab_id) = self.resolve_tab(&arg("tab"))?;
+                let space_idx = self
+                    .space_index(&space_id.0)
+                    .ok_or_else(|| format!("no space `{space_id}`"))?;
+                let (group, cwd) = {
+                    let tab = self.spaces[space_idx]
+                        .find_tab(&tab_id)
+                        .ok_or_else(|| format!("no tab `{tab_id}`"))?;
+                    let cwd = tab.panes.get(&tab.focused).and_then(|p| p.cwd.clone());
+                    (tab.group.clone(), cwd)
+                };
+                let id = self.new_tab(space_idx, cwd, group)?;
+                self.touch();
+                Ok(Outcome::Text(format!("duplicated into {}", id.0)))
+            }
+            "tab.rename" => {
+                let (space_id, tab_id) = self.resolve_tab(&arg("tab"))?;
+                let title = arg("title");
+                let space_idx = self
+                    .space_index(&space_id.0)
+                    .ok_or_else(|| format!("no space `{space_id}`"))?;
+                let tab = self.spaces[space_idx]
+                    .tabs
+                    .iter_mut()
+                    .find(|tab| tab.id == tab_id)
+                    .ok_or_else(|| format!("no tab `{tab_id}`"))?;
+                tab.title = title.clone();
+                self.touch();
+                Ok(Outcome::Text(format!("renamed {tab_id} to {title}")))
+            }
+            "tab.move" => {
+                let (src_space_id, tab_id) = self.resolve_tab(&arg("tab"))?;
+                let src_idx = self
+                    .space_index(&src_space_id.0)
+                    .ok_or_else(|| format!("no space `{src_space_id}`"))?;
+                let dst_idx = if arg("space").is_empty() {
+                    src_idx
+                } else {
+                    self.space_index(&arg("space"))
+                        .ok_or_else(|| format!("no space `{}`", arg("space")))?
+                };
+                let target_index = arg("index")
+                    .parse::<i64>()
+                    .map_err(|_| "index must be a number".to_string())?;
+                let src_pos = self.spaces[src_idx]
+                    .tabs
+                    .iter()
+                    .position(|tab| tab.id == tab_id)
+                    .ok_or_else(|| format!("no tab `{tab_id}`"))?;
+                let mut tab = self.spaces[src_idx].tabs.remove(src_pos);
+                if src_idx != dst_idx {
+                    tab.group = None;
+                    if self.spaces[src_idx].active_tab.as_ref() == Some(&tab_id) {
+                        self.spaces[src_idx].active_tab =
+                            self.spaces[src_idx].tabs.first().map(|t| t.id.clone());
+                    }
+                }
+                let dst_len = self.spaces[dst_idx].tabs.len();
+                let insert_at = if target_index < 0 {
+                    dst_len
+                } else {
+                    (target_index as usize).min(dst_len)
+                };
+                self.spaces[dst_idx].tabs.insert(insert_at, tab);
+                self.spaces[dst_idx].active_tab = Some(tab_id.clone());
+                self.active_space = Some(self.spaces[dst_idx].id.clone());
+                self.touch();
+                Ok(Outcome::Text(format!("moved {tab_id}")))
+            }
+            "tab.layout_resize" => {
+                let sizes = arg("sizes");
+                let mut changed = 0usize;
+                for entry in sizes.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    let (pane_str, dims) = entry.split_once(':').ok_or_else(|| {
+                        format!("invalid entry `{entry}`; expected pane:colsxrows")
+                    })?;
+                    let (cols_s, rows_s) = dims
+                        .split_once('x')
+                        .ok_or_else(|| format!("invalid size `{dims}`; expected colsxrows"))?;
+                    let cols = cols_s
+                        .parse::<usize>()
+                        .map_err(|_| format!("invalid cols `{cols_s}`"))?;
+                    let rows = rows_s
+                        .parse::<usize>()
+                        .map_err(|_| format!("invalid rows `{rows_s}`"))?;
+                    let target = PaneId(pane_str.to_string());
+                    if let Some(pane) = self.pane_mut(&target)
+                        && (pane.grid.cols() != cols.max(2) || pane.grid.rows() != rows.max(1))
+                    {
+                        pane.grid.resize(cols, rows);
+                        if let Some(resize) = &pane.resize {
+                            resize(cols.max(2) as u16, rows.max(1) as u16);
+                        }
+                        changed += 1;
+                    }
+                }
+                if changed > 0 {
+                    self.touch();
+                }
+                Ok(Outcome::Text(format!("resized {changed} panes")))
+            }
+            "tab_group.new" => {
+                let space_idx = match arg("space").is_empty() {
+                    true => self.space_index(""),
+                    false => self.space_index(&arg("space")),
+                }
+                .ok_or_else(|| "no spaces exist yet".to_string())?;
+                let id = TabGroupId(self.id("group"));
+                let name = arg("name");
+                let color = normalize_group_color(&arg("color"));
+                let title = if name.is_empty() {
+                    format!("group {}", self.spaces[space_idx].groups.len() + 1)
+                } else {
+                    name
+                };
+                self.spaces[space_idx].groups.push(TabGroupSnapshot {
+                    id: id.clone(),
+                    title,
+                    color,
+                    collapsed: false,
+                });
+                let initial_tab = arg("tab");
+                if !initial_tab.is_empty() {
+                    let tab_id = TabId(initial_tab);
+                    let tab = self.spaces[space_idx]
+                        .tabs
+                        .iter_mut()
+                        .find(|tab| tab.id == tab_id)
+                        .ok_or_else(|| format!("no tab `{tab_id}` in that space"))?;
+                    tab.group = Some(id.clone());
+                }
+                self.touch();
+                Ok(Outcome::Text(format!("created {}", id.0)))
+            }
+            "tab_group.add" => {
+                let group_id = TabGroupId(arg("group"));
+                let tab_id = TabId(arg("tab"));
+                let (g_space, _) = self.locate_group(&group_id)?;
+                let (t_space, t_idx) = self.locate_tab_index(&tab_id)?;
+                if g_space != t_space {
+                    let mut tab = self.spaces[t_space].tabs.remove(t_idx);
+                    tab.group = Some(group_id.clone());
+                    self.spaces[g_space].tabs.push(tab);
+                    self.spaces[g_space].active_tab = Some(tab_id.clone());
+                } else {
+                    self.spaces[t_space].tabs[t_idx].group = Some(group_id.clone());
+                }
+                self.touch();
+                Ok(Outcome::Text(format!("added {tab_id} to {group_id}")))
+            }
+            "tab_group.remove" => {
+                let tab_id = TabId(arg("tab"));
+                let (s, t) = self.locate_tab_index(&tab_id)?;
+                self.spaces[s].tabs[t].group = None;
+                self.touch();
+                Ok(Outcome::Text(format!("removed {tab_id} from group")))
+            }
+            "tab_group.rename" => {
+                let group_id = TabGroupId(arg("group"));
+                let name = arg("name");
+                let (s, g) = self.locate_group(&group_id)?;
+                self.spaces[s].groups[g].title = name.clone();
+                self.touch();
+                Ok(Outcome::Text(format!("renamed {group_id} to {name}")))
+            }
+            "tab_group.color" => {
+                let group_id = TabGroupId(arg("group"));
+                let color = normalize_group_color(&arg("color"));
+                let (s, g) = self.locate_group(&group_id)?;
+                self.spaces[s].groups[g].color = color.clone();
+                self.touch();
+                Ok(Outcome::Text(format!("{group_id} colour is {color}")))
+            }
+            "tab_group.move" => {
+                let group_id = TabGroupId(arg("group"));
+                let target_index = arg("index")
+                    .parse::<i64>()
+                    .map_err(|_| "index must be a number".to_string())?;
+                let (s, src_g) = self.locate_group(&group_id)?;
+                let group = self.spaces[s].groups.remove(src_g);
+                let len = self.spaces[s].groups.len();
+                let insert_at = if target_index < 0 {
+                    len
+                } else {
+                    (target_index as usize).min(len)
+                };
+                self.spaces[s].groups.insert(insert_at, group);
+                self.touch();
+                Ok(Outcome::Text(format!("moved {group_id} to {insert_at}")))
+            }
+            "tab_group.collapse" => {
+                let group_id = TabGroupId(arg("group"));
+                let (s, g) = self.locate_group(&group_id)?;
+                let next = match arg("collapsed").as_str() {
+                    "true" => true,
+                    "false" => false,
+                    _ => !self.spaces[s].groups[g].collapsed,
+                };
+                self.spaces[s].groups[g].collapsed = next;
+                self.touch();
+                Ok(Outcome::Text(format!("{group_id} collapsed={next}")))
+            }
+            "tab_group.close" => {
+                let group_id = TabGroupId(arg("group"));
+                let keep_tabs = arg("keep_tabs") != "false";
+                let (s, g) = self.locate_group(&group_id)?;
+                self.spaces[s].groups.remove(g);
+                if keep_tabs {
+                    for tab in &mut self.spaces[s].tabs {
+                        if tab.group.as_ref() == Some(&group_id) {
+                            tab.group = None;
+                        }
+                    }
+                } else {
+                    let mut remaining = Vec::with_capacity(self.spaces[s].tabs.len());
+                    for mut tab in self.spaces[s].tabs.drain(..) {
+                        if tab.group.as_ref() == Some(&group_id) {
+                            tab.kill_all();
+                        } else {
+                            remaining.push(tab);
+                        }
+                    }
+                    self.spaces[s].tabs = remaining;
+                    if let Some(active) = &self.spaces[s].active_tab
+                        && !self.spaces[s].tabs.iter().any(|t| &t.id == active)
+                    {
+                        let next = self.spaces[s]
+                            .tabs
+                            .first()
+                            .map(|t| (t.id.clone(), t.focused.clone()));
+                        self.spaces[s].active_tab = next.as_ref().map(|(id, _)| id.clone());
+                        self.focused_pane = next.map(|(_, f)| f);
+                    }
+                }
+                self.touch();
+                Ok(Outcome::Text(format!("closed {group_id}")))
+            }
+            "tab.close" => {
+                let (space_id, tab_id) = self.resolve_tab(&arg("tab"))?;
+                let index = self
+                    .space_index(&space_id.0)
+                    .ok_or_else(|| format!("no space `{space_id}`"))?;
+                let space = &mut self.spaces[index];
+                let position = space
+                    .tabs
+                    .iter()
+                    .position(|tab| tab.id == tab_id)
+                    .ok_or_else(|| format!("no tab `{tab_id}`"))?;
+                let mut tab = space.tabs.remove(position);
+                tab.kill_all();
+                let next = space
+                    .tabs
+                    .get(position.saturating_sub(1))
+                    .or_else(|| space.tabs.first())
+                    .map(|tab| (tab.id.clone(), tab.focused.clone()));
+                space.active_tab = next.as_ref().map(|(id, _)| id.clone());
+                self.focused_pane = next.map(|(_, focused)| focused);
+                self.touch();
+                Ok(Outcome::Text(format!("closed {tab_id}")))
+            }
+            "tab.focus" => {
+                let (space_id, tab_id) = self.resolve_tab(&arg("tab"))?;
+                let index = self
+                    .space_index(&space_id.0)
+                    .ok_or_else(|| format!("no space `{space_id}`"))?;
+                let space = &mut self.spaces[index];
+                let focused = space
+                    .find_tab(&tab_id)
+                    .map(|tab| tab.focused.clone())
+                    .ok_or_else(|| format!("no tab `{tab_id}`"))?;
+                space.active_tab = Some(tab_id.clone());
+                self.active_space = Some(space_id);
+                self.focused_pane = Some(focused);
+                self.touch();
+                Ok(Outcome::Text(format!("focused {tab_id}")))
+            }
+            "tab.cycle" => {
+                let space_idx = if arg("space").is_empty() {
+                    self.space_index("")
+                } else {
+                    self.space_index(&arg("space"))
+                }
+                .ok_or_else(|| "no spaces exist yet".to_string())?;
+                let tabs_len = self.spaces[space_idx].tabs.len();
+                if tabs_len == 0 {
+                    return Err("that space has no tabs".to_string());
+                }
+                let forward = arg("dir") != "prev";
+                let cur = self.spaces[space_idx]
+                    .active_tab
+                    .as_ref()
+                    .and_then(|id| self.spaces[space_idx].tabs.iter().position(|t| &t.id == id))
+                    .unwrap_or(0);
+                let next_idx = if forward {
+                    (cur + 1) % tabs_len
+                } else {
+                    (cur + tabs_len - 1) % tabs_len
+                };
+                let space_id = self.spaces[space_idx].id.clone();
+                let tab_id = self.spaces[space_idx].tabs[next_idx].id.clone();
+                let focused = self.spaces[space_idx].tabs[next_idx].focused.clone();
+                self.spaces[space_idx].active_tab = Some(tab_id.clone());
+                self.active_space = Some(space_id);
+                self.focused_pane = Some(focused);
+                self.touch();
+                Ok(Outcome::Text(format!("focused {tab_id}")))
+            }
+            "pane.split" => {
+                let target = self.resolve_pane(&arg("pane"))?;
+                let (s, t) = self
+                    .locate(&target)
+                    .ok_or_else(|| format!("no pane `{target}`"))?;
+                let (dir, new_first) = match arg("dir").as_str() {
+                    "left" => (SplitDir::Right, true),
+                    "up" => (SplitDir::Down, true),
+                    "down" => (SplitDir::Down, false),
+                    _ => (SplitDir::Right, false),
+                };
+                let cwd = match arg("cwd") {
+                    cwd if cwd.is_empty() => self.spaces[s].tabs[t]
+                        .panes
+                        .get(&target)
+                        .and_then(|pane| pane.cwd.clone()),
+                    cwd => Some(PathBuf::from(cwd)),
+                };
+                let id = PaneId(self.id("pane"));
+                let remote_box = self.spaces[s].remote_box.clone();
+                let mut pane = self.spawn_shell_for_box(&id, cwd, remote_box.as_deref())?;
+                let tab = &mut self.spaces[s].tabs[t];
+                if !tab
+                    .layout
+                    .split_oriented(&target, dir, new_first, id.clone())
+                {
+                    pane.kill();
+                    return Err(format!("`{target}` is not in the layout it belongs to"));
+                }
+                tab.zoomed = None;
+                tab.panes.insert(id.clone(), pane);
+                tab.focused = id.clone();
+                self.focused_pane = Some(id.clone());
+                self.touch();
+                Ok(Outcome::Text(format!("split into {}", id.0)))
+            }
+            "pane.close" => {
+                let target = self.resolve_pane(&arg("pane"))?;
+                let (s, t) = self
+                    .locate(&target)
+                    .ok_or_else(|| format!("no pane `{target}`"))?;
+                let tab = &mut self.spaces[s].tabs[t];
+                if let Some(mut pane) = tab.panes.remove(&target) {
+                    pane.kill();
+                }
+                if tab.panes.is_empty() {
+                    self.close_tab(s, t);
+                    self.touch();
+                    return Ok(Outcome::Text(format!("closed {target}")));
+                }
+                tab.layout.remove(&target);
+                if tab.zoomed.as_ref() == Some(&target) {
+                    tab.zoomed = None;
+                }
+                if tab.focused == target {
+                    tab.focused = tab
+                        .layout
+                        .panes()
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| target.clone());
+                }
+                self.focused_pane = Some(tab.focused.clone());
+                self.touch();
+                Ok(Outcome::Text(format!("closed {target}")))
+            }
+            "pane.move" => {
+                let target = self.resolve_pane(&arg("pane"))?;
+                let dst_tab_id = TabId(arg("tab"));
+                let (src_s, src_t) = self
+                    .locate(&target)
+                    .ok_or_else(|| format!("no pane `{target}`"))?;
+                let (dst_s, dst_t) = self.locate_tab_index(&dst_tab_id)?;
+                if src_s == dst_s && src_t == dst_t {
+                    return Err(format!("{target} is already in {dst_tab_id}"));
+                }
+                let dir = match arg("dir").as_str() {
+                    "down" => SplitDir::Down,
+                    _ => SplitDir::Right,
+                };
+                let pane = self.spaces[src_s].tabs[src_t]
+                    .panes
+                    .remove(&target)
+                    .ok_or_else(|| format!("no pane `{target}`"))?;
+                if self.spaces[src_s].tabs[src_t].panes.is_empty() {
+                    self.close_tab(src_s, src_t);
+                } else {
+                    let src_tab = &mut self.spaces[src_s].tabs[src_t];
+                    src_tab.layout.remove(&target);
+                    if src_tab.zoomed.as_ref() == Some(&target) {
+                        src_tab.zoomed = None;
+                    }
+                    if src_tab.focused == target {
+                        src_tab.focused = src_tab
+                            .layout
+                            .panes()
+                            .first()
+                            .cloned()
+                            .unwrap_or_else(|| target.clone());
+                    }
+                }
+                // Re-locate destination tab in case closing `src_t` shifted indices.
+                let (dst_s, dst_t) = self.locate_tab_index(&dst_tab_id)?;
+                let dst_tab = &mut self.spaces[dst_s].tabs[dst_t];
+                let anchor = dst_tab.focused.clone();
+                if !dst_tab.layout.split(&anchor, dir, target.clone()) {
+                    return Err(format!("could not place {target} in {dst_tab_id}"));
+                }
+                dst_tab.zoomed = None;
+                dst_tab.panes.insert(target.clone(), pane);
+                dst_tab.focused = target.clone();
+                self.spaces[dst_s].active_tab = Some(dst_tab_id.clone());
+                self.active_space = Some(self.spaces[dst_s].id.clone());
+                self.focused_pane = Some(target.clone());
+                self.touch();
+                Ok(Outcome::Text(format!("moved {target} to {dst_tab_id}")))
+            }
+            "pane.swap" => {
+                let first = self.resolve_pane(&arg("pane"))?;
+                let second = self.resolve_pane(&arg("other"))?;
+                let (s1, t1) = self
+                    .locate(&first)
+                    .ok_or_else(|| format!("no pane `{first}`"))?;
+                let (s2, t2) = self
+                    .locate(&second)
+                    .ok_or_else(|| format!("no pane `{second}`"))?;
+                if s1 != s2 || t1 != t2 {
+                    return Err("panes must be in the same tab to swap".to_string());
+                }
+                let tab = &mut self.spaces[s1].tabs[t1];
+                if !tab.layout.swap(&first, &second) {
+                    return Err(format!("could not swap {first} and {second}"));
+                }
+                self.touch();
+                Ok(Outcome::Text(format!("swapped {first} and {second}")))
+            }
+            "pane.resize_split" => {
+                let target = self.resolve_pane(&arg("pane"))?;
+                let percent = arg("percent")
+                    .parse::<i64>()
+                    .map_err(|_| "percent must be a number".to_string())?
+                    .clamp(15, 85) as f32
+                    / 100.0;
+                let (s, t) = self
+                    .locate(&target)
+                    .ok_or_else(|| format!("no pane `{target}`"))?;
+                let tab = &mut self.spaces[s].tabs[t];
+                if !tab.layout.set_ratio(&target, percent) {
+                    return Err(format!("{target} is not inside a split"));
+                }
+                self.touch();
+                Ok(Outcome::Text(format!(
+                    "resized split around {target} to {}%",
+                    (percent * 100.0).round() as i64
+                )))
+            }
+            "pane.zoom" => {
+                let target = self.resolve_pane(&arg("pane"))?;
+                let (s, t) = self
+                    .locate(&target)
+                    .ok_or_else(|| format!("no pane `{target}`"))?;
+                let tab = &mut self.spaces[s].tabs[t];
+                let zoomed = if tab.zoomed.as_ref() == Some(&target) {
+                    tab.zoomed = None;
+                    false
+                } else {
+                    tab.zoomed = Some(target.clone());
+                    tab.focused = target.clone();
+                    self.focused_pane = Some(target.clone());
+                    true
+                };
+                self.touch();
+                Ok(Outcome::Text(if zoomed {
+                    format!("zoomed {target}")
+                } else {
+                    format!("unzoomed {target}")
+                }))
+            }
+            "pane.focus" => {
+                let target = self.resolve_pane(&arg("pane"))?;
+                let (s, t) = self
+                    .locate(&target)
+                    .ok_or_else(|| format!("no pane `{target}`"))?;
+                let tab = &mut self.spaces[s].tabs[t];
+                tab.focused = target.clone();
+                let tab_id = tab.id.clone();
+                let space_id = self.spaces[s].id.clone();
+                self.spaces[s].active_tab = Some(tab_id);
+                self.active_space = Some(space_id);
+                self.focused_pane = Some(target.clone());
+                self.touch();
+                Ok(Outcome::Text(format!("focused {target}")))
+            }
+            "pane.focus_dir" => {
+                let origin = self.resolve_pane(&arg("pane"))?;
+                let dir = arg("dir");
+                let (s, t) = self
+                    .locate(&origin)
+                    .ok_or_else(|| format!("no pane `{origin}`"))?;
+                let target = self.spaces[s].tabs[t]
+                    .layout
+                    .neighbor(&origin, &dir)
+                    .ok_or_else(|| format!("no pane {dir} of {origin}"))?;
+                let tab = &mut self.spaces[s].tabs[t];
+                tab.focused = target.clone();
+                let tab_id = tab.id.clone();
+                let space_id = self.spaces[s].id.clone();
+                self.spaces[s].active_tab = Some(tab_id);
+                self.active_space = Some(space_id);
+                self.focused_pane = Some(target.clone());
+                self.touch();
+                Ok(Outcome::Text(format!("focused {target}")))
+            }
+            "pane.clear" => {
+                let target = self.resolve_pane(&arg("pane"))?;
+                let pane = self
+                    .pane_mut(&target)
+                    .ok_or_else(|| format!("no pane `{target}`"))?;
+                pane.grid.clear();
+                self.touch();
+                Ok(Outcome::Text(format!("cleared {target}")))
+            }
+            "pane.rename" => {
+                let target = self.resolve_pane(&arg("pane"))?;
+                let title = arg("title");
+                let pane = self
+                    .pane_mut(&target)
+                    .ok_or_else(|| format!("no pane `{target}`"))?;
+                pane.title = title.clone();
+                self.touch();
+                Ok(Outcome::Text(format!("renamed {target} to {title}")))
+            }
+            "pane.resize" => {
+                let target = self.resolve_pane(&arg("pane"))?;
+                let cols = arg("cols")
+                    .parse::<usize>()
+                    .map_err(|_| "cols must be a number".to_string())?;
+                let rows = arg("rows")
+                    .parse::<usize>()
+                    .map_err(|_| "rows must be a number".to_string())?;
+                let pane = self
+                    .pane_mut(&target)
+                    .ok_or_else(|| format!("no pane `{target}`"))?;
+                pane.grid.resize(cols, rows);
+                if let Some(resize) = &pane.resize {
+                    resize(cols.max(2) as u16, rows.max(1) as u16);
+                }
+                self.touch();
+                Ok(Outcome::Text(format!("{target} is now {cols}x{rows}")))
+            }
+            "pane.scroll" => {
+                let target = self.resolve_pane(&arg("pane"))?;
+                let lines = arg("lines")
+                    .parse::<i64>()
+                    .map_err(|_| "lines must be a number".to_string())?;
+                let pane = self
+                    .pane_mut(&target)
+                    .ok_or_else(|| format!("no pane `{target}`"))?;
+                pane.grid.scroll(lines);
+                self.touch();
+                Ok(Outcome::Text(format!("{target} scrolled {lines}")))
+            }
+            "pane.send" => {
+                let target = self.resolve_pane(&arg("pane"))?;
+                let text = arg("text");
+                let pane = self
+                    .pane_mut(&target)
+                    .ok_or_else(|| format!("no pane `{target}`"))?;
+                match &mut pane.writer {
+                    Some(writer) => {
+                        writer
+                            .write_all(text.as_bytes())
+                            .and_then(|()| writer.flush())
+                            .map_err(|err| format!("cannot write to {target}: {err}"))?;
+                    }
+                    None => return Err(format!("the shell in {target} has exited")),
+                }
+                Ok(Outcome::Text(format!(
+                    "sent {} bytes to {target}",
+                    text.len()
+                )))
+            }
+            "pane.send_keys" => {
+                let target = self.resolve_pane(&arg("pane"))?;
+                let bytes = keys::encode(&arg("keys"))?;
+                let pane = self
+                    .pane_mut(&target)
+                    .ok_or_else(|| format!("no pane `{target}`"))?;
+                match &mut pane.writer {
+                    Some(writer) => {
+                        writer
+                            .write_all(&bytes)
+                            .and_then(|()| writer.flush())
+                            .map_err(|err| format!("cannot write to {target}: {err}"))?;
+                    }
+                    None => return Err(format!("the shell in {target} has exited")),
+                }
+                Ok(Outcome::Text(format!(
+                    "sent {} key bytes to {target}",
+                    bytes.len()
+                )))
+            }
+            "pane.dump" => {
+                let target = self.resolve_pane(&arg("pane"))?;
+                let lines = arg("lines").parse::<usize>().unwrap_or(0);
+                let pane = self
+                    .pane_mut(&target)
+                    .ok_or_else(|| format!("no pane `{target}`"))?;
+                let snapshot = pane.snapshot(&target);
+                match arg("format").as_str() {
+                    "json" => {
+                        let mut value =
+                            serde_json::to_value(&snapshot).map_err(|err| err.to_string())?;
+                        if lines > 0
+                            && let Some(obj) = value.as_object_mut()
+                        {
+                            obj.insert(
+                                "tail_text".to_string(),
+                                serde_json::Value::String(pane.grid.tail_text(lines)),
+                            );
+                        }
+                        Ok(Outcome::Json(value))
+                    }
+                    _ if lines > 0 => Ok(Outcome::Text(pane.grid.tail_text(lines))),
+                    _ => Ok(Outcome::Text(snapshot.text())),
+                }
+            }
+            "agent.status" => {
+                let target = self.resolve_pane(&arg("pane"))?;
+                let state = match arg("state").as_str() {
+                    "idle" => AgentState::Idle,
+                    "working" => AgentState::Working,
+                    "waiting" | "needs-input" => AgentState::NeedsInput,
+                    "done" => AgentState::Done,
+                    "failed" => AgentState::Failed,
+                    other => return Err(format!("`{other}` is not an agent state")),
+                };
+                let detail = arg("detail");
+                let pane = self
+                    .pane_mut(&target)
+                    .ok_or_else(|| format!("no pane `{target}`"))?;
+                pane.agent = state;
+                pane.agent_detail = detail.clone();
+                self.touch();
+                Ok(Outcome::Text(if detail.is_empty() {
+                    format!("{target} is {state:?}")
+                } else {
+                    format!("{target} is {state:?}: {detail}")
+                }))
+            }
+            "list" => Ok(Outcome::Text(self.list_text())),
+            "theme.list" => {
+                let active = self.theme.name.clone();
+                let mut out = String::new();
+                for name in theme_names() {
+                    let marker = if name == active { "*" } else { " " };
+                    out.push_str(&format!("{marker} {name}\n"));
+                }
+                Ok(Outcome::Text(out))
+            }
+            "theme.get" => Ok(Outcome::Json(
+                serde_json::to_value(&self.theme).map_err(|err| err.to_string())?,
+            )),
+            "theme.set" => {
+                let name = arg("name");
+                let theme = load_theme(&name).ok_or_else(|| {
+                    format!("no theme `{name}`; `sym theme.list` shows the installed ones")
+                })?;
+                self.apply_theme(theme);
+                Ok(Outcome::Text(format!("theme is now {name}")))
+            }
+            "theme.import" => {
+                let path = PathBuf::from(arg("path"));
+                let text = std::fs::read_to_string(&path)
+                    .map_err(|err| format!("cannot read {}: {err}", path.display()))?;
+                let name = path
+                    .file_stem()
+                    .map(|stem| stem.to_string_lossy().to_string())
+                    .ok_or_else(|| "the path has no file name".to_string())?;
+                let theme = Theme::parse(&name, &text).map_err(|err| err.to_string())?;
+                let target = themes_dir().join(format!("{name}.conf"));
+                if let Some(parent) = target.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|err| format!("cannot create {}: {err}", parent.display()))?;
+                }
+                std::fs::write(&target, &text)
+                    .map_err(|err| format!("cannot write {}: {err}", target.display()))?;
+                self.apply_theme(theme);
+                Ok(Outcome::Text(format!(
+                    "imported {name} into {}",
+                    target.display()
+                )))
+            }
+            "theme.font" => {
+                let requested = arg("family");
+                let family = if requested.trim().is_empty() {
+                    self.theme.fonts.mono.clone()
+                } else {
+                    requested
+                };
+                let size = arg("size")
+                    .parse::<f32>()
+                    .map_err(|_| "size must be a number".to_string())?
+                    .clamp(8.0, 48.0);
+                self.theme.fonts.mono = family.clone();
+                self.theme.fonts.mono_size = size;
+                self.touch();
+                Ok(Outcome::Text(format!("terminal font is {family} {size}")))
+            }
+            other => Err(format!(
+                "`{other}` is in the manifest but not implemented yet: {other}"
+            )),
+        }
+    }
+
+    fn apply_theme(&mut self, theme: Theme) {
+        let warnings = theme.contrast_warnings();
+        if let Ok(mut palette) = self.shared_palette.lock() {
+            *palette = theme.palette.clone();
+        }
+        for space in &self.spaces {
+            for tab in &space.tabs {
+                for pane in tab.panes.values() {
+                    pane.grid.set_palette(&theme.palette);
+                }
+            }
+        }
+        self.theme = theme;
+        self.touch();
+        for warning in warnings {
+            eprintln!("symd: theme warning: {warning}");
+        }
+    }
+
+    fn close_tab(&mut self, space: usize, tab: usize) {
+        let mut closed = self.spaces[space].tabs.remove(tab);
+        closed.kill_all();
+        let remaining = &mut self.spaces[space];
+        let neighbour = tab.saturating_sub(1);
+        let chosen = remaining
+            .tabs
+            .get(neighbour)
+            .or_else(|| remaining.tabs.first())
+            .map(|tab| (tab.id.clone(), tab.focused.clone()));
+        remaining.active_tab = chosen.as_ref().map(|(id, _)| id.clone());
+        if remaining.tabs.is_empty() {
+            self.spaces.remove(space);
+            let next_space = self
+                .spaces
+                .get(space.saturating_sub(1))
+                .or_else(|| self.spaces.first());
+            self.active_space = next_space.map(|s| s.id.clone());
+            self.focused_pane = next_space.and_then(|s| {
+                s.active_tab
+                    .as_ref()
+                    .and_then(|tid| s.find_tab(tid))
+                    .map(|t| t.focused.clone())
+            });
+        } else if let Some((_, focused)) = chosen {
+            self.focused_pane = Some(focused);
+        }
+    }
+
+    fn locate_tab_index(&self, id: &TabId) -> Result<(usize, usize), String> {
+        for (s, space) in self.spaces.iter().enumerate() {
+            if let Some(t) = space.tabs.iter().position(|tab| &tab.id == id) {
+                return Ok((s, t));
+            }
+        }
+        Err(format!("no tab `{id}`"))
+    }
+
+    fn locate_group(&self, id: &TabGroupId) -> Result<(usize, usize), String> {
+        for (s, space) in self.spaces.iter().enumerate() {
+            if let Some(g) = space.groups.iter().position(|group| &group.id == id) {
+                return Ok((s, g));
+            }
+        }
+        Err(format!("no tab group `{id}`"))
+    }
+
+    /// A human-readable listing: what `sym list` prints.
+    pub fn list_text(&self) -> String {
+        if self.spaces.is_empty() {
+            return "no spaces yet; create one with `sym space.new --name main`\n".to_string();
+        }
+        let mut out = String::new();
+        for space in &self.spaces {
+            let marker = match &self.active_space {
+                Some(id) if id == &space.id => "*",
+                _ => " ",
+            };
+            let attention = space.snapshot(None).panes_needing_input();
+            out.push_str(&format!(
+                "{marker} {} ({}){} \n",
+                space.id.0,
+                space.name,
+                if attention > 0 {
+                    format!("  {attention} needs you")
+                } else {
+                    String::new()
+                }
+            ));
+            for tab in &space.tabs {
+                let tab_marker = match &space.active_tab {
+                    Some(id) if id == &tab.id => ">",
+                    _ => " ",
+                };
+                let group_tag = tab
+                    .group
+                    .as_ref()
+                    .and_then(|gid| space.groups.iter().find(|g| &g.id == gid))
+                    .map(|g| format!(" [{}]", g.title))
+                    .unwrap_or_default();
+                out.push_str(&format!(
+                    "    {tab_marker} {} ({}){}\n",
+                    tab.id.0, tab.title, group_tag
+                ));
+                for id in tab.layout.panes() {
+                    let Some(pane) = tab.panes.get(&id) else {
+                        continue;
+                    };
+                    let focus = match &self.focused_pane {
+                        Some(focused) if focused == &id => "*",
+                        _ => " ",
+                    };
+                    let state = match pane.snapshot(&id).agent {
+                        AgentState::Idle => String::new(),
+                        other => format!("  [{other:?}]"),
+                    };
+                    out.push_str(&format!(
+                        "        {focus} {} ({}){}{}\n",
+                        id.0,
+                        pane.title,
+                        state,
+                        if pane.agent_detail.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" {}", pane.agent_detail)
+                        }
+                    ));
+                }
+            }
+        }
+        out
+    }
+}
+
+fn looks_like_command_boundary(bytes: &[u8]) -> bool {
+    bytes.contains(&b'\n') || bytes.contains(&b'\r') || bytes.windows(6).any(|w| w == b"\x1b]133;")
+}
+
+#[cfg(target_os = "macos")]
+fn child_cwd(pid: u32) -> Option<PathBuf> {
+    let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
+    let ret = unsafe {
+        libc::proc_pidinfo(
+            pid as libc::c_int,
+            libc::PROC_PIDVNODEPATHINFO,
+            0,
+            (&mut info as *mut libc::proc_vnodepathinfo).cast::<libc::c_void>(),
+            size,
+        )
+    };
+    if ret <= 0 {
+        return None;
+    }
+    let bytes: &[u8] = unsafe {
+        std::slice::from_raw_parts(
+            info.pvi_cdir.vip_path.as_ptr().cast::<u8>(),
+            std::mem::size_of_val(&info.pvi_cdir.vip_path),
+        )
+    };
+    let len = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    if len == 0 {
+        return None;
+    }
+    let text = std::str::from_utf8(&bytes[..len]).ok()?;
+    Some(PathBuf::from(text))
+}
+
+#[cfg(target_os = "linux")]
+fn child_cwd(pid: u32) -> Option<PathBuf> {
+    std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn child_cwd(_pid: u32) -> Option<PathBuf> {
+    None
+}
+
+fn resolve_git_head(cwd: &Path) -> (Option<PathBuf>, Option<SystemTime>, Option<String>) {
+    let mut dir = Some(cwd);
+    while let Some(current) = dir {
+        let dot_git = current.join(".git");
+        let head_path = if dot_git.is_dir() {
+            Some(dot_git.join("HEAD"))
+        } else if dot_git.is_file() {
+            std::fs::read_to_string(&dot_git).ok().and_then(|content| {
+                let raw = content.trim().strip_prefix("gitdir:")?.trim();
+                let gitdir = if Path::new(raw).is_absolute() {
+                    PathBuf::from(raw)
+                } else {
+                    current.join(raw)
+                };
+                Some(gitdir.join("HEAD"))
+            })
+        } else {
+            None
+        };
+        if let Some(head_path) = head_path
+            && let Ok(head_text) = std::fs::read_to_string(&head_path)
+        {
+            let mtime = std::fs::metadata(&head_path)
+                .ok()
+                .and_then(|m| m.modified().ok());
+            let branch = parse_git_head(&head_text);
+            return (Some(head_path), mtime, branch);
+        }
+        dir = current.parent();
+    }
+    (None, None, None)
+}
+
+fn parse_git_head(head_text: &str) -> Option<String> {
+    let trimmed = head_text.trim();
+    if let Some(target) = trimmed.strip_prefix("ref:") {
+        let ref_name = target.trim();
+        if let Some(branch) = ref_name.strip_prefix("refs/heads/") {
+            return (!branch.is_empty()).then(|| branch.to_string());
+        }
+        return (!ref_name.is_empty()).then(|| ref_name.to_string());
+    }
+    if trimmed.len() >= 7 && trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Some(trimmed[..7].to_string());
+    }
+    None
+}
+
+fn normalize_group_color(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "blue".to_string();
+    }
+    match trimmed.to_ascii_lowercase().as_str() {
+        "blue" | "cyan" | "violet" | "green" | "amber" | "rose" => trimmed.to_ascii_lowercase(),
+        _ if sym_protocol::theme::Rgb::parse(trimmed).is_ok() => trimmed.to_string(),
+        _ => "blue".to_string(),
+    }
+}
+
+trait TapHello {
+    fn tap_hello(self, client: &str) -> Self;
+}
+
+impl TapHello for Response {
+    fn tap_hello(self, client: &str) -> Self {
+        if let Response::Welcome {
+            version,
+            socket,
+            pid,
+        } = self
+        {
+            if !client.is_empty() {
+                eprintln!("symd: client connected: {client}");
+            }
+            return Response::Welcome {
+                version,
+                socket,
+                pid,
+            };
+        }
+        self
+    }
+}
+
+/// The manifest as JSON, which is what an agent reads to learn the surface.
+pub fn manifest_json() -> serde_json::Value {
+    serde_json::json!({
+        "version": sym_protocol::MANIFEST_VERSION,
+        "commands": sym_protocol::COMMANDS
+            .iter()
+            .map(|command| serde_json::json!({
+                "name": command.name,
+                "category": command.category,
+                "summary": command.summary,
+                "mutates": command.mutates,
+                "args": command.args.iter().map(|arg| serde_json::json!({
+                    "name": arg.name,
+                    "kind": arg.kind.name(),
+                    "required": arg.required,
+                    "default": arg.default,
+                    "values": arg.values(),
+                    "summary": arg.summary,
+                })).collect::<Vec<_>>(),
+            }))
+            .collect::<Vec<_>>(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_git_branch_detached_sha_and_worktree_gitdir() {
+        let base = std::env::temp_dir().join(format!("symd-git-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let nested = base.join("repo/src/nested");
+        let git_dir = base.join("repo/.git");
+        std::fs::create_dir_all(&nested).expect("mkdir nested");
+        std::fs::create_dir_all(&git_dir).expect("mkdir .git");
+
+        std::fs::write(git_dir.join("HEAD"), "ref: refs/heads/feat/osc7\n").expect("write HEAD");
+        assert_eq!(resolve_git_head(&nested).2, Some("feat/osc7".to_string()));
+
+        std::fs::write(
+            git_dir.join("HEAD"),
+            "0123456789abcdef0123456789abcdef01234567\n",
+        )
+        .expect("write detached");
+        assert_eq!(resolve_git_head(&nested).2, Some("0123456".to_string()));
+
+        // Worktree `.git` file pointing to external gitdir
+        let wt = base.join("worktree");
+        let wt_gitdir = base.join("real-gitdir");
+        std::fs::create_dir_all(&wt).expect("mkdir wt");
+        std::fs::create_dir_all(&wt_gitdir).expect("mkdir wt_gitdir");
+        std::fs::write(
+            wt.join(".git"),
+            format!("gitdir: {}\n", wt_gitdir.display()),
+        )
+        .expect("write .git file");
+        std::fs::write(wt_gitdir.join("HEAD"), "ref: refs/heads/wt-branch\n").expect("wt HEAD");
+        assert_eq!(resolve_git_head(&wt).2, Some("wt-branch".to_string()));
+
+        let non_git = base.join("plain");
+        std::fs::create_dir_all(&non_git).expect("mkdir plain");
+        assert_eq!(resolve_git_head(&non_git).2, None);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn remote_box_lifecycle_and_ssh_spawn_inheritance() {
+        use std::sync::mpsc;
+        use std::sync::{Arc, Mutex};
+
+        struct RecordingHost {
+            specs: Arc<Mutex<Vec<SpawnSpec>>>,
+        }
+
+        impl Host for RecordingHost {
+            fn spawn(&self, spec: &SpawnSpec) -> Result<SpawnedPane, String> {
+                self.specs.lock().unwrap().push(spec.clone());
+                struct DummyWriter;
+                impl std::io::Write for DummyWriter {
+                    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                        Ok(buf.len())
+                    }
+                    fn flush(&mut self) -> std::io::Result<()> {
+                        Ok(())
+                    }
+                }
+                Ok(SpawnedPane {
+                    reader: None,
+                    writer: Some(Box::new(DummyWriter)),
+                    resize: None,
+                    killer: None,
+                    pid: None,
+                })
+            }
+        }
+
+        let specs = Arc::new(Mutex::new(Vec::new()));
+        let host: Arc<dyn Host> = Arc::new(RecordingHost {
+            specs: Arc::clone(&specs),
+        });
+        let (tx, _rx) = mpsc::channel();
+        let mut ws = Workspace::new(host, tx, Theme::default(), PathBuf::from("/tmp/symd.sock"));
+
+        // 1. Add a remote box
+        let out = ws
+            .dispatch_builtin(
+                "box.add",
+                &[
+                    ("name".into(), "prod".into()),
+                    ("host".into(), "ubuntu@10.0.0.5".into()),
+                    ("port".into(), "2222".into()),
+                ],
+            )
+            .expect("box.add");
+        let box_id = match out {
+            Outcome::Text(id) => id,
+            _ => panic!("expected text id"),
+        };
+        assert_eq!(ws.snapshot().boxes.len(), 1);
+        assert_eq!(ws.snapshot().boxes[0].status, RemoteBoxStatus::Disconnected);
+
+        // 2. Connect spawns ssh -tt -p 2222 ubuntu@10.0.0.5 and binds space
+        ws.dispatch_builtin("box.connect", &[("box_id".into(), box_id.clone())])
+            .expect("box.connect");
+        assert_eq!(ws.snapshot().boxes[0].status, RemoteBoxStatus::Connected);
+        assert_eq!(
+            ws.snapshot().spaces[0].remote_box.as_deref(),
+            Some(box_id.as_str())
+        );
+        {
+            let recorded = specs.lock().unwrap();
+            assert_eq!(recorded.len(), 1);
+            assert_eq!(recorded[0].program.as_deref(), Some("ssh"));
+            assert_eq!(
+                recorded[0].args,
+                vec!["-tt", "-p", "2222", "ubuntu@10.0.0.5"]
+            );
+        }
+
+        // 3. tab.new and pane.split inside that space inherit the SSH spawn spec
+        ws.dispatch_builtin("tab.new", &[]).expect("tab.new");
+        ws.dispatch_builtin("pane.split", &[("dir".into(), "right".into())])
+            .expect("pane.split");
+        {
+            let recorded = specs.lock().unwrap();
+            assert_eq!(recorded.len(), 3);
+            for spec in recorded.iter() {
+                assert_eq!(spec.program.as_deref(), Some("ssh"));
+                assert_eq!(spec.args, vec!["-tt", "-p", "2222", "ubuntu@10.0.0.5"]);
+            }
+        }
+
+        // 4. Persistence preserves boxes and space.remote_box
+        let persisted = ws.to_persisted();
+        assert_eq!(persisted.boxes.len(), 1);
+        assert_eq!(
+            persisted.spaces[0].remote_box.as_deref(),
+            Some(box_id.as_str())
+        );
+
+        // 5. Disconnect and remove
+        ws.dispatch_builtin("box.disconnect", &[("box_id".into(), box_id.clone())])
+            .expect("box.disconnect");
+        assert_eq!(ws.snapshot().boxes[0].status, RemoteBoxStatus::Disconnected);
+        ws.dispatch_builtin("box.remove", &[("box_id".into(), box_id.clone())])
+            .expect("box.remove");
+        assert!(ws.snapshot().boxes.is_empty());
+        assert_eq!(ws.snapshot().spaces[0].remote_box, None);
+    }
+}

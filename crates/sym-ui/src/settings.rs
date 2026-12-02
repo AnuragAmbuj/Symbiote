@@ -1,0 +1,2093 @@
+//! Unified Settings & Appearance modal (`Appearance`, `Typography`, `Shortcuts`).
+//!
+//! Kept decoupled from `Shell` via [`SettingsState`] and [`SettingsAction`] so
+//! `lib.rs` only handles wiring actions to `symd` commands and native file dialogs.
+
+use std::collections::HashSet;
+
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    AnyElement, Context, FontWeight, KeyDownEvent, MouseButton, SharedString, Window, div, font,
+    px, rgb,
+};
+use sym_protocol::{Rgb, Theme};
+
+use crate::icons::{
+    CLOSE, SEARCH, THEME, UiPalette, hex_u32, hsla_u32, icon, installed_fonts, mono_fallbacks,
+    resolve_mono_font, rgb_u32, shared,
+};
+
+/// Embedded planar SVG icon for the Settings trigger and modal header.
+pub const SETTINGS_ICON: &[u8] = include_bytes!("../../../assets/icons/settings.svg");
+
+/// Minimum selectable terminal monospace font size in points.
+pub const MIN_FONT_SIZE: f32 = 10.0;
+/// Maximum selectable terminal monospace font size in points.
+pub const MAX_FONT_SIZE: f32 = 28.0;
+/// Fallback terminal font size when an invalid number is encountered.
+pub const DEFAULT_FONT_SIZE: f32 = 13.0;
+
+/// Representative sample combining Nerd Font Powerline/PUA, ASCII, CJK, and emoji.
+pub const FONT_PREVIEW_SAMPLE: &str = "󰀵  ->  日本語 🚀";
+
+trait SettingsTestIdSupport: Sized {
+    type Output: IntoElement;
+    fn test_observed(self) -> Self::Output;
+}
+
+#[cfg(test)]
+impl<E: gpui_kit::test::TestSupportExt> SettingsTestIdSupport for E
+where
+    gpui_kit::base::test_support::Observed<E>: IntoElement,
+{
+    type Output = gpui_kit::base::test_support::Observed<E>;
+
+    fn test_observed(self) -> Self::Output {
+        self.test_support()
+    }
+}
+
+#[cfg(not(test))]
+impl<E: IntoElement> SettingsTestIdSupport for E {
+    type Output = Self;
+
+    fn test_observed(self) -> Self::Output {
+        self
+    }
+}
+
+/// Sections inside the Settings & Appearance drawer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum SettingsTab {
+    #[default]
+    Appearance,
+    Typography,
+    Agents,
+    Shortcuts,
+}
+
+impl SettingsTab {
+    /// Human-readable label for the tab pill.
+    pub const fn label(self) -> &'static str {
+        match self {
+            SettingsTab::Appearance => "Appearance",
+            SettingsTab::Typography => "Typography",
+            SettingsTab::Agents => "Agents",
+            SettingsTab::Shortcuts => "Shortcuts",
+        }
+    }
+
+    /// Stable element ID for GPUI click handlers and tests.
+    pub const fn id(self) -> &'static str {
+        match self {
+            SettingsTab::Appearance => "settings-tab-appearance",
+            SettingsTab::Typography => "settings-tab-typography",
+            SettingsTab::Agents => "settings-tab-agents",
+            SettingsTab::Shortcuts => "settings-tab-shortcuts",
+        }
+    }
+
+    /// Cycle to the next tab in display order.
+    pub const fn next(self) -> Self {
+        match self {
+            SettingsTab::Appearance => SettingsTab::Typography,
+            SettingsTab::Typography => SettingsTab::Agents,
+            SettingsTab::Agents => SettingsTab::Shortcuts,
+            SettingsTab::Shortcuts => SettingsTab::Appearance,
+        }
+    }
+
+    const ALL: [SettingsTab; 4] = [
+        SettingsTab::Appearance,
+        SettingsTab::Typography,
+        SettingsTab::Agents,
+        SettingsTab::Shortcuts,
+    ];
+}
+
+/// Actions emitted by the Settings UI for `Shell` to execute.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SettingsAction {
+    /// Switch active theme via `theme.set`.
+    SetTheme(String),
+    /// Apply monospace font family and point size via `theme.font`.
+    SetFont { family: String, size: f32 },
+    /// Prompt for a Ghostty `.conf` file and import it via `theme.import`.
+    ImportTheme,
+    /// One-click install hook script, `SKILL.md`, and MCP config for detected agents.
+    ConnectAgents,
+    /// Dismiss the Settings drawer.
+    Close,
+}
+
+/// Result of routing a key event through [`SettingsState::handle_key`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct SettingsKeyResult {
+    pub consumed: bool,
+    pub action: Option<SettingsAction>,
+}
+
+/// Self-contained UI state for the Settings drawer.
+#[derive(Clone, Debug, Default)]
+pub struct SettingsState {
+    pub open: bool,
+    pub tab: SettingsTab,
+    pub theme_query: String,
+    pub font_query: String,
+    pub status_note: Option<String>,
+    pub status_is_error: bool,
+}
+
+impl SettingsState {
+    /// Open Settings directly on a chosen tab.
+    pub fn open_on(&mut self, tab: SettingsTab) {
+        self.open = true;
+        self.tab = tab;
+    }
+
+    /// Toggle visibility, keeping the previously selected tab.
+    pub fn toggle(&mut self) {
+        self.open = !self.open;
+    }
+
+    /// Close the Settings drawer.
+    pub fn close(&mut self) {
+        self.open = false;
+    }
+
+    /// Record an inline status message (e.g. Ghostty theme import feedback).
+    pub fn set_status(&mut self, message: impl Into<String>, is_error: bool) {
+        self.status_note = Some(message.into());
+        self.status_is_error = is_error;
+    }
+
+    fn active_query_mut(&mut self) -> Option<&mut String> {
+        match self.tab {
+            SettingsTab::Appearance | SettingsTab::Agents => Some(&mut self.theme_query),
+            SettingsTab::Typography => Some(&mut self.font_query),
+            SettingsTab::Shortcuts => None,
+        }
+    }
+
+    /// Handle keyboard input while Settings is open so keystrokes do not leak to the PTY.
+    pub fn handle_key(&mut self, event: &KeyDownEvent) -> SettingsKeyResult {
+        if !self.open {
+            return SettingsKeyResult {
+                consumed: false,
+                action: None,
+            };
+        }
+
+        match event.keystroke.key.as_str() {
+            "escape" => {
+                self.open = false;
+                return SettingsKeyResult {
+                    consumed: true,
+                    action: Some(SettingsAction::Close),
+                };
+            }
+            "tab" => {
+                self.tab = self.tab.next();
+            }
+            "backspace" => {
+                if let Some(query) = self.active_query_mut() {
+                    query.pop();
+                }
+            }
+            _ => {
+                if !event.keystroke.modifiers.platform
+                    && !event.keystroke.modifiers.control
+                    && let Some(ch) = event.keystroke.key_char.as_deref()
+                    && let Some(query) = self.active_query_mut()
+                {
+                    query.push_str(ch);
+                }
+            }
+        }
+
+        SettingsKeyResult {
+            consumed: true,
+            action: None,
+        }
+    }
+}
+
+/// Clamp and snap a terminal font size into `MIN_FONT_SIZE..=MAX_FONT_SIZE`.
+pub fn clamp_font_size(size: f32) -> f32 {
+    if !size.is_finite() {
+        return DEFAULT_FONT_SIZE;
+    }
+    size.round().clamp(MIN_FONT_SIZE, MAX_FONT_SIZE)
+}
+
+/// Step the terminal font size by `delta` points within `MIN_FONT_SIZE..=MAX_FONT_SIZE`.
+pub fn step_font_size(current: f32, delta: f32) -> f32 {
+    clamp_font_size(clamp_font_size(current) + delta)
+}
+
+/// Filter installed theme names case-insensitively by `query`.
+pub fn filter_themes(themes: &[String], query: &str) -> Vec<String> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return themes.to_vec();
+    }
+    themes
+        .iter()
+        .filter(|name| name.to_lowercase().contains(&needle))
+        .cloned()
+        .collect()
+}
+
+/// Heuristic identifying monospace and Nerd/coding fonts from system font names.
+pub fn is_monospace_candidate(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if lower.contains("braille") {
+        return false;
+    }
+    const MARKERS: &[&str] = &[
+        "mono",
+        "nerd",
+        "code",
+        "console",
+        "terminal",
+        "courier",
+        "menlo",
+        "monaco",
+        "consolas",
+        "inconsolata",
+        "iosevka",
+        "hack",
+        "fira",
+        "jetbrains",
+        "cascadia",
+        "berkeley",
+        "victor",
+        "fantasque",
+        "anonymous",
+        "dejavu sans mono",
+        "liberation mono",
+        "hermit",
+        "profont",
+        "input",
+        "meslo",
+        "0xproto",
+        "commit",
+        "maple",
+        "monaspace",
+        "sarasa",
+        "pragmata",
+        "andale",
+        "fixed",
+        "powerline",
+    ];
+    MARKERS.iter().any(|marker| lower.contains(marker))
+}
+
+/// Extract and prioritize monospace/Nerd font candidates from all installed system fonts.
+pub fn installed_mono_candidates(installed: &[String]) -> Vec<String> {
+    const PRIORITY: &[&str] = &[
+        "SF Mono",
+        "Menlo",
+        "Monaco",
+        "Google Sans Code",
+        "JetBrainsMono Nerd Font Mono",
+        "JetBrainsMono Nerd Font",
+        "JetBrains Mono",
+        "0xProto Nerd Font Mono",
+        "0xProto Nerd Font",
+        "Fira Code",
+        "Cascadia Mono",
+        "MesloLGS NF",
+        "MesloLGS Nerd Font Mono",
+        "DejaVu Sans Mono",
+        "Liberation Mono",
+        "Courier New",
+    ];
+
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+
+    for preferred in PRIORITY {
+        if let Some(exact) = installed.iter().find(|name| name.as_str() == *preferred)
+            && seen.insert(exact.clone())
+        {
+            out.push(exact.clone());
+        }
+    }
+
+    let mut rest_nerd = Vec::new();
+    let mut rest_mono = Vec::new();
+    for name in installed {
+        if seen.contains(name) || !is_monospace_candidate(name) {
+            continue;
+        }
+        seen.insert(name.clone());
+        let lower = name.to_ascii_lowercase();
+        if lower.contains("nerd") || lower.contains("powerline") {
+            rest_nerd.push(name.clone());
+        } else {
+            rest_mono.push(name.clone());
+        }
+    }
+
+    rest_nerd.sort_by_key(|a| a.to_ascii_lowercase());
+    rest_mono.sort_by_key(|a| a.to_ascii_lowercase());
+    out.extend(rest_nerd);
+    out.extend(rest_mono);
+    out
+}
+
+/// Filter installed fonts for the Typography picker.
+///
+/// With an empty query, shows prioritized monospace & Nerd font candidates.
+/// With a non-empty query, shows matching monospace candidates first and appends
+/// any other matching installed fonts so nothing is hidden.
+pub fn filter_fonts(installed: &[String], query: &str) -> Vec<String> {
+    let mono = installed_mono_candidates(installed);
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return mono;
+    }
+
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for name in mono {
+        if name.to_lowercase().contains(&needle) && seen.insert(name.clone()) {
+            out.push(name);
+        }
+    }
+    let mut extra = Vec::new();
+    for name in installed {
+        if !seen.contains(name) && name.to_lowercase().contains(&needle) {
+            seen.insert(name.clone());
+            extra.push(name.clone());
+        }
+    }
+    extra.sort_by_key(|a| a.to_ascii_lowercase());
+    out.extend(extra);
+    out
+}
+
+/// Single labelled colour swatch extracted from a [`Theme`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaletteSwatch {
+    pub label: &'static str,
+    pub hex: String,
+    pub color: u32,
+}
+
+/// Full palette breakdown for the Appearance inspector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThemeSwatches {
+    pub ansi_normal: [PaletteSwatch; 8],
+    pub ansi_bright: [PaletteSwatch; 8],
+    pub semantic: Vec<PaletteSwatch>,
+}
+
+fn make_rgb_swatch(label: &'static str, color_rgb: Rgb) -> PaletteSwatch {
+    PaletteSwatch {
+        label,
+        hex: color_rgb.hex(),
+        color: rgb_u32(color_rgb),
+    }
+}
+
+fn make_hex_swatch(label: &'static str, raw: &str, fallback: u32) -> PaletteSwatch {
+    let color = hex_u32(raw, fallback);
+    let r = ((color >> 16) & 0xff) as u8;
+    let g = ((color >> 8) & 0xff) as u8;
+    let b = (color & 0xff) as u8;
+    PaletteSwatch {
+        label,
+        hex: Rgb::new(r, g, b).hex(),
+        color,
+    }
+}
+
+/// Extract ANSI 0..15 and key semantic tokens from `theme`.
+pub fn extract_theme_swatches(theme: &Theme) -> ThemeSwatches {
+    const NORMAL_LABELS: [&str; 8] = ["0", "1", "2", "3", "4", "5", "6", "7"];
+    const BRIGHT_LABELS: [&str; 8] = ["8", "9", "10", "11", "12", "13", "14", "15"];
+
+    let ansi_normal = std::array::from_fn(|idx| {
+        make_rgb_swatch(NORMAL_LABELS[idx], theme.palette.get(idx as u16))
+    });
+    let ansi_bright = std::array::from_fn(|idx| {
+        make_rgb_swatch(BRIGHT_LABELS[idx], theme.palette.get((idx + 8) as u16))
+    });
+
+    let semantic = vec![
+        make_rgb_swatch("BG", theme.palette.background),
+        make_rgb_swatch("FG", theme.palette.foreground),
+        make_rgb_swatch("Cursor", theme.palette.cursor),
+        make_rgb_swatch("Select", theme.palette.selection_background),
+        make_hex_swatch("Accent", &theme.chrome.accent, 0x7aa2f7),
+        make_hex_swatch("Alert", &theme.chrome.attention, 0xf7768e),
+    ];
+
+    ThemeSwatches {
+        ansi_normal,
+        ansi_bright,
+        semantic,
+    }
+}
+
+/// WCAG contrast summary for a theme's terminal and UI chrome surfaces.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ContrastReport {
+    pub term_ratio: f32,
+    pub term_grade: &'static str,
+    pub chrome_ratio: f32,
+    pub chrome_grade: &'static str,
+    pub accent_ratio: f32,
+    pub accent_grade: &'static str,
+    pub is_light: bool,
+}
+
+/// Map a WCAG 2.x contrast ratio (`1.0..=21.0`) to a concise badge label.
+pub fn wcag_grade(ratio: f32) -> &'static str {
+    if ratio >= 7.0 {
+        "AAA"
+    } else if ratio >= 4.5 {
+        "AA"
+    } else if ratio >= 3.0 {
+        "AA Large"
+    } else {
+        "Low"
+    }
+}
+
+/// Compute contrast ratios and grades for terminal text, chrome text, and accent pills.
+pub fn evaluate_contrast(theme: &Theme) -> ContrastReport {
+    let term_ratio = theme.palette.foreground.contrast(theme.palette.background);
+    let surface = Rgb::parse(&theme.chrome.surface).unwrap_or(theme.palette.background);
+    let chrome_text = Rgb::parse(&theme.chrome.text).unwrap_or(theme.palette.foreground);
+    let accent = Rgb::parse(&theme.chrome.accent).unwrap_or(Rgb::new(0x7a, 0xa2, 0xf7));
+    let on_accent = Rgb::parse(&theme.chrome.on_accent).unwrap_or(Rgb::new(0x16, 0x16, 0x1e));
+
+    let chrome_ratio = chrome_text.contrast(surface);
+    let accent_ratio = on_accent.contrast(accent);
+    let is_light = theme.palette.background.luminance() > 0.45;
+
+    ContrastReport {
+        term_ratio,
+        term_grade: wcag_grade(term_ratio),
+        chrome_ratio,
+        chrome_grade: wcag_grade(chrome_ratio),
+        accent_ratio,
+        accent_grade: wcag_grade(accent_ratio),
+        is_light,
+    }
+}
+
+/// One row in the Shortcuts reference tab.
+#[derive(Clone, Copy, Debug)]
+pub struct ShortcutItem {
+    pub keys: &'static str,
+    pub label: &'static str,
+    pub detail: &'static str,
+}
+
+/// Logical group of shortcuts shown in the Shortcuts tab.
+#[derive(Clone, Copy, Debug)]
+pub struct ShortcutGroup {
+    pub title: &'static str,
+    pub items: &'static [ShortcutItem],
+}
+
+/// Curated keyboard & mouse reference matching `sym-ui` bindings.
+pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
+    ShortcutGroup {
+        title: "Navigation & Workspace",
+        items: &[
+            ShortcutItem {
+                keys: "⌘K",
+                label: "Command Palette",
+                detail: "Search commands, spaces, tabs, panes, and themes",
+            },
+            ShortcutItem {
+                keys: "⌘,",
+                label: "Settings",
+                detail: "Themes, Ghostty import, fonts, and shortcuts",
+            },
+            ShortcutItem {
+                keys: "⌘\\",
+                label: "Toggle Sidebar",
+                detail: "Expand or collapse the Spaces & Agents rail",
+            },
+            ShortcutItem {
+                keys: "⌘1..9",
+                label: "Switch Tab",
+                detail: "Jump to tab slot 1–9 in the active space",
+            },
+            ShortcutItem {
+                keys: "⌘⌃1..9",
+                label: "Switch Space",
+                detail: "Jump to workspace slot 1–9",
+            },
+            ShortcutItem {
+                keys: "⌘R",
+                label: "Refresh Workspace",
+                detail: "Request an immediate daemon snapshot sync",
+            },
+        ],
+    },
+    ShortcutGroup {
+        title: "Tabs, Splits & Panes",
+        items: &[
+            ShortcutItem {
+                keys: "⌘T",
+                label: "New Tab (Linux: Ctrl+Shift+T)",
+                detail: "Open a shell tab in the active space",
+            },
+            ShortcutItem {
+                keys: "⌘W / ⌘⇧W",
+                label: "Close Pane / Close Tab",
+                detail: "Close focused pane or the entire active tab",
+            },
+            ShortcutItem {
+                keys: "⌘N / ⌘⇧N",
+                label: "New Space",
+                detail: "Create a named workspace in the sidebar",
+            },
+            ShortcutItem {
+                keys: "⌘G / ⌘⇧G",
+                label: "New Tab Group",
+                detail: "Group related tabs with a Chrome-style colour pill",
+            },
+            ShortcutItem {
+                keys: "⌘←/→/↑/↓",
+                label: "Split Pane (Linux: Ctrl+Shift+Arrows)",
+                detail: "Split left, right, up, or down (⌘D / ⌘⇧D also supported)",
+            },
+            ShortcutItem {
+                keys: "⌘⌥←/→/↑/↓",
+                label: "Focus Neighbor Pane",
+                detail: "Move focus geometrically across split panes",
+            },
+            ShortcutItem {
+                keys: "⌘[ / ⌘]",
+                label: "Previous / Next Pane",
+                detail: "Cycle focus across panes in the active tab",
+            },
+            ShortcutItem {
+                keys: "⌃⇥ / ⌘⇧[/]",
+                label: "Next / Previous Tab",
+                detail: "Cycle tabs in the active space",
+            },
+            ShortcutItem {
+                keys: "⌘⏎ / ⌘Z",
+                label: "Toggle Zoom",
+                detail: "Expand the focused pane to fill the workspace",
+            },
+            ShortcutItem {
+                keys: "⌘= / ⌘- / ⌘0",
+                label: "Font Size + / - / Reset",
+                detail: "Adjust monospace terminal font size",
+            },
+            ShortcutItem {
+                keys: "⌘W",
+                label: "Close Pane",
+                detail: "Close the focused pane (or tab when last pane)",
+            },
+        ],
+    },
+    ShortcutGroup {
+        title: "Mouse & Terminal",
+        items: &[
+            ShortcutItem {
+                keys: "⇧ + Click / Drag",
+                label: "Mouse Shift Override",
+                detail: "Bypass app mouse reporting to select text locally",
+            },
+            ShortcutItem {
+                keys: "⌘C / ⌘V",
+                label: "Copy / Paste",
+                detail: "Copy selected cells or paste clipboard into PTY",
+            },
+            ShortcutItem {
+                keys: "Right Click",
+                label: "Context Menu",
+                detail: "Manage spaces, tabs, tab groups, and split panes",
+            },
+        ],
+    },
+];
+
+/// Render the Herdr-styled Settings & Appearance overlay.
+pub fn render_settings_modal<V: 'static>(
+    state: &SettingsState,
+    theme: &Theme,
+    themes: &[String],
+    window: &Window,
+    cx: &mut Context<V>,
+    on_state: impl Fn(&mut V) -> &mut SettingsState + Copy + 'static,
+    on_action: impl Fn(&mut V, SettingsAction, &mut Context<V>) + Copy + 'static,
+) -> AnyElement {
+    let p = UiPalette::from_theme(theme);
+    let text_sys = window.text_system();
+    let resolved_font = resolve_mono_font(&theme.fonts.mono, text_sys).to_string();
+    let font_size = clamp_font_size(theme.fonts.mono_size);
+
+    let header = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .h(px(46.0))
+        .px(px(14.0))
+        .flex_shrink_0()
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .min_w_0()
+                .child(icon(SETTINGS_ICON, 15.0, p.accent))
+                .child(
+                    div()
+                        .text_size(px(13.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.foreground))
+                        .child(shared("Settings")),
+                )
+                .child(
+                    div()
+                        .max_w(px(340.0))
+                        .px(px(7.0))
+                        .py(px(2.0))
+                        .rounded(px(5.0))
+                        .bg(rgb(p.chrome))
+                        .border_1()
+                        .border_color(rgb(p.border))
+                        .text_size(px(11.0))
+                        .text_color(rgb(p.dim))
+                        .truncate()
+                        .child(shared(format!(
+                            "{} · {} · {:.0}pt",
+                            theme.name, resolved_font, font_size
+                        ))),
+                ),
+        )
+        .child(
+            div()
+                .id("settings-close-btn")
+                .w(px(26.0))
+                .h(px(26.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.0))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(p.hover)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    on_state(this).close();
+                    on_action(this, SettingsAction::Close, cx);
+                    cx.notify();
+                }))
+                .child(icon(CLOSE, 12.0, p.dim))
+                .test_observed(),
+        );
+
+    let mut tab_bar = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .px(px(14.0))
+        .pb(px(10.0))
+        .border_b_1()
+        .border_color(rgb(p.border))
+        .flex_shrink_0();
+
+    for tab in SettingsTab::ALL {
+        let active = state.tab == tab;
+        tab_bar = tab_bar.child(
+            div()
+                .id(tab.id())
+                .px(px(10.0))
+                .py(px(5.0))
+                .rounded(px(7.0))
+                .border_1()
+                .border_color(if active {
+                    hsla_u32(p.border, 1.0)
+                } else {
+                    hsla_u32(p.popover, 0.0)
+                })
+                .bg(if active {
+                    hsla_u32(p.selected, 1.0)
+                } else {
+                    hsla_u32(p.popover, 0.0)
+                })
+                .text_size(px(12.2))
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(rgb(if active { p.foreground } else { p.muted }))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(p.hover)).text_color(rgb(p.foreground)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    on_state(this).tab = tab;
+                    cx.notify();
+                }))
+                .child(shared(tab.label()))
+                .test_observed(),
+        );
+    }
+
+    let body = match state.tab {
+        SettingsTab::Appearance => {
+            render_appearance_tab(state, theme, themes, &p, cx, on_state, on_action)
+        }
+        SettingsTab::Typography => render_typography_tab(
+            state,
+            theme,
+            &resolved_font,
+            font_size,
+            &p,
+            window,
+            cx,
+            on_state,
+            on_action,
+        ),
+        SettingsTab::Agents => render_agents_tab(&p, cx, on_action),
+        SettingsTab::Shortcuts => render_shortcuts_tab(&p),
+    };
+
+    div()
+        .id("settings-modal")
+        .absolute()
+        .top(px(48.0))
+        .right(px(14.0))
+        .w(px(580.0))
+        .max_h(px(660.0))
+        .rounded(px(12.0))
+        .bg(rgb(p.popover))
+        .border_1()
+        .border_color(rgb(p.border))
+        .shadow_lg()
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .on_mouse_down(MouseButton::Left, |_, window, _| {
+            window.prevent_default();
+        })
+        .child(header)
+        .child(tab_bar)
+        .child(body)
+        .into_any_element()
+}
+
+fn render_search_box<V: 'static>(
+    id: &'static str,
+    clear_id: &'static str,
+    query: &str,
+    placeholder: &'static str,
+    p: &UiPalette,
+    cx: &mut Context<V>,
+    on_clear: impl Fn(&mut V) + Copy + 'static,
+) -> AnyElement {
+    let empty = query.is_empty();
+    div()
+        .id(id)
+        .flex()
+        .flex_row()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .h(px(32.0))
+        .px(px(10.0))
+        .gap(px(8.0))
+        .rounded(px(8.0))
+        .bg(rgb(p.term_bg))
+        .border_1()
+        .border_color(rgb(p.border))
+        .child(icon(SEARCH, 14.0, p.dim))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(12.2))
+                .text_color(rgb(if empty { p.dim } else { p.foreground }))
+                .child(shared(if empty {
+                    placeholder.to_string()
+                } else {
+                    format!("{query}|")
+                })),
+        )
+        .when(!empty, |row| {
+            row.child(
+                div()
+                    .id(clear_id)
+                    .p(px(3.0))
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(p.hover)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        on_clear(this);
+                        cx.notify();
+                    }))
+                    .child(icon(CLOSE, 10.5, p.dim)),
+            )
+        })
+        .into_any_element()
+}
+
+fn render_appearance_tab<V: 'static>(
+    state: &SettingsState,
+    theme: &Theme,
+    themes: &[String],
+    p: &UiPalette,
+    cx: &mut Context<V>,
+    on_state: impl Fn(&mut V) -> &mut SettingsState + Copy + 'static,
+    on_action: impl Fn(&mut V, SettingsAction, &mut Context<V>) + Copy + 'static,
+) -> AnyElement {
+    let filtered = filter_themes(themes, &state.theme_query);
+    let swatches = extract_theme_swatches(theme);
+    let contrast = evaluate_contrast(theme);
+
+    let toolbar = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .flex_shrink_0()
+        .child(render_search_box(
+            "settings-theme-search",
+            "settings-theme-search-clear",
+            &state.theme_query,
+            "Type to filter themes…",
+            p,
+            cx,
+            move |this| on_state(this).theme_query.clear(),
+        ))
+        .child(
+            div()
+                .id("settings-import-theme-btn")
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .h(px(32.0))
+                .px(px(10.0))
+                .rounded(px(8.0))
+                .bg(rgb(p.chrome))
+                .border_1()
+                .border_color(rgb(p.border))
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(p.foreground))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(p.hover)).border_color(rgb(p.accent)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    on_action(this, SettingsAction::ImportTheme, cx);
+                    cx.notify();
+                }))
+                .child(icon(THEME, 13.0, p.accent))
+                .child(shared("Import Ghostty…"))
+                .test_observed(),
+        );
+
+    let mut list_col = div()
+        .id("settings-themes-scroll")
+        .w(px(214.0))
+        .h(px(408.0))
+        .flex_shrink_0()
+        .overflow_y_scroll()
+        .p(px(6.0))
+        .rounded(px(9.0))
+        .bg(rgb(p.chrome))
+        .border_1()
+        .border_color(rgb(p.border))
+        .flex()
+        .flex_col()
+        .gap(px(2.0));
+
+    if filtered.is_empty() {
+        list_col = list_col.child(
+            div()
+                .px(px(8.0))
+                .py(px(10.0))
+                .text_size(px(12.0))
+                .text_color(rgb(p.dim))
+                .child(shared(format!(
+                    "No theme matching \"{}\"",
+                    state.theme_query
+                ))),
+        );
+    } else {
+        for name in filtered {
+            let is_active = name == theme.name;
+            let picked = name.clone();
+            list_col = list_col.child(
+                div()
+                    .id(SharedString::from(format!("settings-theme-{name}")))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .h(px(29.0))
+                    .flex_shrink_0()
+                    .px(px(8.0))
+                    .gap(px(6.0))
+                    .rounded(px(6.0))
+                    .bg(if is_active {
+                        hsla_u32(p.selected, 1.0)
+                    } else {
+                        hsla_u32(p.chrome, 0.0)
+                    })
+                    .hover(|s| s.bg(rgb(p.hover)))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        on_action(this, SettingsAction::SetTheme(picked.clone()), cx);
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(7.0))
+                            .min_w_0()
+                            .flex_1()
+                            .child(icon(THEME, 12.5, if is_active { p.accent } else { p.dim }))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .truncate()
+                                    .text_size(px(12.2))
+                                    .text_color(rgb(if is_active { p.foreground } else { p.muted }))
+                                    .child(shared(name)),
+                            ),
+                    )
+                    .when(is_active, |row| {
+                        row.child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(rgb(p.accent)))
+                    })
+                    .test_observed(),
+            );
+        }
+    }
+
+    let inspector_col = render_theme_inspector(theme, &swatches, &contrast, p);
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .p(px(14.0))
+        .child(toolbar)
+        .when_some(state.status_note.as_ref(), |col, note| {
+            let tone = if state.status_is_error {
+                p.blocked
+            } else {
+                p.done
+            };
+            col.child(
+                div()
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(7.0))
+                    .bg(hsla_u32(tone, 0.12))
+                    .border_1()
+                    .border_color(hsla_u32(tone, 0.45))
+                    .text_size(px(11.5))
+                    .text_color(rgb(tone))
+                    .child(shared(note.clone())),
+            )
+        })
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(12.0))
+                .min_w_0()
+                .child(list_col)
+                .child(inspector_col),
+        )
+        .into_any_element()
+}
+
+fn contrast_badge_color(grade: &str, p: &UiPalette) -> u32 {
+    match grade {
+        "AAA" | "AA" => p.done,
+        "AA Large" => p.working,
+        _ => p.blocked,
+    }
+}
+
+fn render_contrast_pill(
+    label: &'static str,
+    ratio: f32,
+    grade: &'static str,
+    p: &UiPalette,
+) -> AnyElement {
+    let tone = contrast_badge_color(grade, p);
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .px(px(8.0))
+        .py(px(5.0))
+        .rounded(px(6.0))
+        .bg(rgb(p.term_bg))
+        .border_1()
+        .border_color(rgb(p.border))
+        .child(
+            div()
+                .text_size(px(11.0))
+                .text_color(rgb(p.muted))
+                .child(shared(label)),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(5.0))
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.foreground))
+                        .child(shared(format!("{ratio:.1}:1"))),
+                )
+                .child(
+                    div()
+                        .px(px(5.0))
+                        .py(px(1.0))
+                        .rounded(px(4.0))
+                        .bg(hsla_u32(tone, 0.16))
+                        .text_size(px(10.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(tone))
+                        .child(shared(grade)),
+                ),
+        )
+        .into_any_element()
+}
+
+fn render_swatch_cell(swatch: &PaletteSwatch, p: &UiPalette, compact: bool) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .gap(px(3.0))
+        .items_center()
+        .child(
+            div()
+                .w_full()
+                .h(px(if compact { 20.0 } else { 24.0 }))
+                .rounded(px(5.0))
+                .bg(rgb(swatch.color))
+                .border_1()
+                .border_color(hsla_u32(p.foreground, 0.16)),
+        )
+        .child(
+            div()
+                .text_size(px(9.8))
+                .text_color(rgb(p.dim))
+                .truncate()
+                .child(shared(swatch.label)),
+        )
+        .into_any_element()
+}
+
+fn render_theme_inspector(
+    theme: &Theme,
+    swatches: &ThemeSwatches,
+    contrast: &ContrastReport,
+    p: &UiPalette,
+) -> AnyElement {
+    let mode_label = if contrast.is_light { "Light" } else { "Dark" };
+    let term_bg = rgb_u32(theme.palette.background);
+    let term_fg = rgb_u32(theme.palette.foreground);
+    let ansi_green = rgb_u32(theme.palette.get(2));
+    let ansi_cyan = rgb_u32(theme.palette.get(6));
+    let ansi_yellow = rgb_u32(theme.palette.get(3));
+    let ansi_magenta = rgb_u32(theme.palette.get(5));
+
+    let mut semantic_row = div().flex().flex_row().gap(px(6.0));
+    for sw in &swatches.semantic {
+        semantic_row = semantic_row.child(render_swatch_cell(sw, p, false));
+    }
+
+    let mut ansi_normal_row = div().flex().flex_row().gap(px(5.0));
+    for sw in &swatches.ansi_normal {
+        ansi_normal_row = ansi_normal_row.child(render_swatch_cell(sw, p, true));
+    }
+
+    let mut ansi_bright_row = div().flex().flex_row().gap(px(5.0));
+    for sw in &swatches.ansi_bright {
+        ansi_bright_row = ansi_bright_row.child(render_swatch_cell(sw, p, true));
+    }
+
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .h(px(408.0))
+        .p(px(12.0))
+        .gap(px(10.0))
+        .rounded(px(9.0))
+        .bg(rgb(p.chrome))
+        .border_1()
+        .border_color(rgb(p.border))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.foreground))
+                        .truncate()
+                        .child(shared(theme.name.clone())),
+                )
+                .child(
+                    div()
+                        .px(px(7.0))
+                        .py(px(2.0))
+                        .rounded(px(5.0))
+                        .bg(rgb(p.raised))
+                        .border_1()
+                        .border_color(rgb(p.border))
+                        .text_size(px(10.5))
+                        .text_color(rgb(p.muted))
+                        .child(shared(mode_label)),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(5.0))
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(p.dim))
+                        .child(shared("Contrast (WCAG 2.x)")),
+                )
+                .child(render_contrast_pill(
+                    "Terminal FG / BG",
+                    contrast.term_ratio,
+                    contrast.term_grade,
+                    p,
+                ))
+                .child(render_contrast_pill(
+                    "Chrome Text / Surface",
+                    contrast.chrome_ratio,
+                    contrast.chrome_grade,
+                    p,
+                ))
+                .child(render_contrast_pill(
+                    "Accent / On-Accent",
+                    contrast.accent_ratio,
+                    contrast.accent_grade,
+                    p,
+                )),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(p.dim))
+                        .child(shared("Tokens & ANSI 16 Palette")),
+                )
+                .child(semantic_row)
+                .child(ansi_normal_row)
+                .child(ansi_bright_row),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .p(px(9.0))
+                .rounded(px(7.0))
+                .bg(rgb(term_bg))
+                .border_1()
+                .border_color(rgb(p.border))
+                .text_size(px(11.5))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(6.0))
+                        .truncate()
+                        .child(div().text_color(rgb(ansi_cyan)).child(shared("~/Symbiote")))
+                        .child(div().text_color(rgb(ansi_magenta)).child(shared("main")))
+                        .child(div().text_color(rgb(term_fg)).child(shared("cargo test"))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(6.0))
+                        .truncate()
+                        .child(div().text_color(rgb(ansi_green)).child(shared("ok")))
+                        .child(
+                            div()
+                                .text_color(rgb(ansi_yellow))
+                                .child(shared("12 passed")),
+                        )
+                        .child(div().text_color(rgb(term_fg)).child(shared("· theme/v1"))),
+                ),
+        )
+        .into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_typography_tab<V: 'static>(
+    state: &SettingsState,
+    theme: &Theme,
+    resolved_font: &str,
+    font_size: f32,
+    p: &UiPalette,
+    window: &Window,
+    cx: &mut Context<V>,
+    on_state: impl Fn(&mut V) -> &mut SettingsState + Copy + 'static,
+    on_action: impl Fn(&mut V, SettingsAction, &mut Context<V>) + Copy + 'static,
+) -> AnyElement {
+    let text_sys = window.text_system();
+    let installed = installed_fonts(text_sys);
+    // `TestAppContext`'s `NoopTextSystem` reports zero system fonts; supply
+    // standard monospace names there so headless UI tests still exercise selection.
+    let fallback_owned: Vec<String>;
+    let font_source: &[String] = if installed.is_empty() {
+        fallback_owned = ["SF Mono", "Menlo", "Monaco", "JetBrains Mono"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        &fallback_owned
+    } else {
+        installed
+    };
+    let filtered = filter_fonts(font_source, &state.font_query);
+
+    let active_family_for_size = if theme.fonts.mono.trim().is_empty() {
+        resolved_font.to_string()
+    } else {
+        theme.fonts.mono.clone()
+    };
+    let dec_family = active_family_for_size.clone();
+    let inc_family = active_family_for_size;
+    let dec_size = step_font_size(font_size, -1.0);
+    let inc_size = step_font_size(font_size, 1.0);
+    let can_dec = font_size > MIN_FONT_SIZE;
+    let can_inc = font_size < MAX_FONT_SIZE;
+
+    let controls_row = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(10.0))
+        .flex_shrink_0()
+        .child(render_search_box(
+            "settings-font-search",
+            "settings-font-search-clear",
+            &state.font_query,
+            "Filter installed monospace & Nerd fonts…",
+            p,
+            cx,
+            move |this| on_state(this).font_query.clear(),
+        ))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(4.0))
+                .p(px(2.0))
+                .rounded(px(8.0))
+                .bg(rgb(p.chrome))
+                .border_1()
+                .border_color(rgb(p.border))
+                .child(
+                    div()
+                        .px(px(6.0))
+                        .text_size(px(11.0))
+                        .text_color(rgb(p.dim))
+                        .child(shared("Size")),
+                )
+                .child(
+                    div()
+                        .id("settings-font-dec")
+                        .w(px(26.0))
+                        .h(px(26.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(6.0))
+                        .text_size(px(13.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(if can_dec { p.foreground } else { p.dim }))
+                        .cursor_pointer()
+                        .when(can_dec, |b| b.hover(|s| s.bg(rgb(p.hover))))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            on_action(
+                                this,
+                                SettingsAction::SetFont {
+                                    family: dec_family.clone(),
+                                    size: dec_size,
+                                },
+                                cx,
+                            );
+                            cx.notify();
+                        }))
+                        .child(shared("−"))
+                        .test_observed(),
+                )
+                .child(
+                    div()
+                        .id("settings-font-size-value")
+                        .w(px(44.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.foreground))
+                        .child(shared(format!("{font_size:.0}pt"))),
+                )
+                .child(
+                    div()
+                        .id("settings-font-inc")
+                        .w(px(26.0))
+                        .h(px(26.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(6.0))
+                        .text_size(px(13.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(if can_inc { p.foreground } else { p.dim }))
+                        .cursor_pointer()
+                        .when(can_inc, |b| b.hover(|s| s.bg(rgb(p.hover))))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            on_action(
+                                this,
+                                SettingsAction::SetFont {
+                                    family: inc_family.clone(),
+                                    size: inc_size,
+                                },
+                                cx,
+                            );
+                            cx.notify();
+                        }))
+                        .child(shared("+"))
+                        .test_observed(),
+                ),
+        );
+
+    let mut preview_font = font(SharedString::from(resolved_font.to_string()));
+    preview_font.fallbacks = mono_fallbacks(text_sys);
+    let term_fg = rgb_u32(theme.palette.foreground);
+    let ansi_cyan = rgb_u32(theme.palette.get(6));
+
+    let family_note = if resolved_font == theme.fonts.mono {
+        format!("Active: {resolved_font}")
+    } else {
+        format!(
+            "Resolved: {resolved_font} (configured: {})",
+            theme.fonts.mono
+        )
+    };
+
+    let preview_card = div()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .p(px(12.0))
+        .rounded(px(9.0))
+        .bg(rgb(p.term_bg))
+        .border_1()
+        .border_color(rgb(p.border))
+        .flex_shrink_0()
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(rgb(p.muted))
+                        .truncate()
+                        .child(shared(family_note)),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(rgb(p.dim))
+                        .child(shared(format!(
+                            "line-height {:.2}× · 10..28pt",
+                            theme.fonts.line_height
+                        ))),
+                ),
+        )
+        .child(
+            div()
+                .w_full()
+                .overflow_hidden()
+                .font(preview_font.clone())
+                .text_size(px(font_size))
+                .text_color(rgb(ansi_cyan))
+                .child(shared(FONT_PREVIEW_SAMPLE)),
+        )
+        .child(
+            div()
+                .w_full()
+                .overflow_hidden()
+                .font(preview_font)
+                .text_size(px((font_size * 0.9).clamp(10.0, 22.0)))
+                .text_color(rgb(term_fg))
+                .child(shared("0123456789 != === <=> | [sym-ui]")),
+        );
+
+    let list_header = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .px(px(2.0))
+        .child(
+            div()
+                .text_size(px(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(p.dim))
+                .child(shared("Installed Monospace & Nerd Fonts")),
+        )
+        .child(
+            div()
+                .text_size(px(11.0))
+                .text_color(rgb(p.dim))
+                .child(shared(format!("{} available", filtered.len()))),
+        );
+
+    let mut font_list = div()
+        .id("settings-fonts-scroll")
+        .h(px(244.0))
+        .flex_shrink_0()
+        .overflow_y_scroll()
+        .p(px(6.0))
+        .rounded(px(9.0))
+        .bg(rgb(p.chrome))
+        .border_1()
+        .border_color(rgb(p.border))
+        .flex()
+        .flex_col()
+        .gap(px(2.0));
+
+    if filtered.is_empty() {
+        font_list = font_list.child(
+            div()
+                .px(px(8.0))
+                .py(px(10.0))
+                .text_size(px(12.0))
+                .text_color(rgb(p.dim))
+                .child(shared(format!("No font matching \"{}\"", state.font_query))),
+        );
+    } else {
+        for (idx, family) in filtered.iter().enumerate() {
+            let is_active = family == &theme.fonts.mono || family == resolved_font;
+            let is_nerd = family.to_ascii_lowercase().contains("nerd");
+            let picked = family.clone();
+
+            font_list = font_list.child(
+                div()
+                    .id(SharedString::from(format!("settings-font-opt-{idx}")))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .h(px(30.0))
+                    .flex_shrink_0()
+                    .px(px(9.0))
+                    .gap(px(8.0))
+                    .rounded(px(6.0))
+                    .bg(if is_active {
+                        hsla_u32(p.selected, 1.0)
+                    } else {
+                        hsla_u32(p.chrome, 0.0)
+                    })
+                    .hover(|s| s.bg(rgb(p.hover)))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        on_action(
+                            this,
+                            SettingsAction::SetFont {
+                                family: picked.clone(),
+                                size: font_size,
+                            },
+                            cx,
+                        );
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.4))
+                            .text_color(rgb(if is_active { p.foreground } else { p.muted }))
+                            .child(shared(family.clone())),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .flex_shrink_0()
+                            .when(is_nerd, |row| {
+                                row.child(
+                                    div()
+                                        .px(px(5.0))
+                                        .py(px(1.0))
+                                        .rounded(px(4.0))
+                                        .bg(hsla_u32(p.accent, 0.14))
+                                        .text_size(px(10.0))
+                                        .text_color(rgb(p.accent))
+                                        .child(shared("Nerd")),
+                                )
+                            })
+                            .when(is_active, |row| {
+                                row.child(
+                                    div().w(px(6.0)).h(px(6.0)).rounded_full().bg(rgb(p.accent)),
+                                )
+                            }),
+                    )
+                    .test_observed(),
+            );
+        }
+    }
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .p(px(14.0))
+        .child(controls_row)
+        .child(preview_card)
+        .child(list_header)
+        .child(font_list)
+        .into_any_element()
+}
+
+fn render_agents_tab<V: 'static>(
+    p: &UiPalette,
+    cx: &mut Context<V>,
+    on_action: impl Fn(&mut V, SettingsAction, &mut Context<V>) + Copy + 'static,
+) -> AnyElement {
+    let home = crate::agent_setup::home_dir();
+    let detected = crate::agent_setup::detect_agents(&home);
+    let mut rows = div().flex().flex_col().gap(px(6.0));
+    for agent in detected {
+        let (status_text, status_color) = if agent.connected {
+            ("Connected", p.done)
+        } else if agent.installed {
+            ("Ready", p.accent)
+        } else {
+            ("Not installed", p.dim)
+        };
+        let agent_icon = match agent.kind {
+            crate::agent_setup::AgentKind::ClaudeCode => crate::icons::AGENT_CLAUDE,
+            crate::agent_setup::AgentKind::GeminiCli => crate::icons::AGENT_GEMINI,
+            crate::agent_setup::AgentKind::Antigravity => crate::icons::AGENT_ANTIGRAVITY,
+            crate::agent_setup::AgentKind::Codex => crate::icons::AGENT_CODEX,
+            crate::agent_setup::AgentKind::Cursor => crate::icons::TERMINAL,
+        };
+        let short_path = agent
+            .config_path
+            .strip_prefix(&home)
+            .map(|rel| format!("~/{}", rel.display()))
+            .unwrap_or_else(|_| agent.config_path.display().to_string());
+
+        rows = rows.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .px(px(12.0))
+                .py(px(8.0))
+                .gap(px(10.0))
+                .rounded(px(8.0))
+                .bg(rgb(p.raised))
+                .border_1()
+                .border_color(rgb(if agent.connected { p.done } else { p.border }))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(10.0))
+                        .child(crate::icons::icon(
+                            agent_icon,
+                            16.0,
+                            if agent.installed { p.foreground } else { p.dim },
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(1.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(12.5))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(rgb(if agent.installed {
+                                                    p.foreground
+                                                } else {
+                                                    p.muted
+                                                }))
+                                                .child(shared(agent.kind.name())),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(10.5))
+                                                .text_color(rgb(p.dim))
+                                                .child(shared(agent.kind.capabilities())),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .truncate()
+                                        .text_size(px(10.5))
+                                        .text_color(rgb(p.dim))
+                                        .child(shared(short_path)),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .px(px(8.0))
+                        .py(px(3.0))
+                        .rounded(px(99.0))
+                        .bg(hsla_u32(status_color, 0.14))
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(status_color))
+                        .child(shared(status_text)),
+                ),
+        );
+    }
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .child(rows)
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .pt(px(4.0))
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(px(11.0))
+                        .text_color(rgb(p.dim))
+                        .child(shared("Installs sym-agent-hook.sh, SKILL.md, and sym mcp.")),
+                )
+                .child(
+                    div()
+                        .id("settings-connect-agents-btn")
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .px(px(14.0))
+                        .h(px(32.0))
+                        .rounded(px(8.0))
+                        .bg(rgb(p.accent))
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(0x0b0e14))
+                        .cursor_pointer()
+                        .hover(|s| s.opacity(0.9))
+                        .on_mouse_down(MouseButton::Left, |_, window, _| {
+                            window.prevent_default();
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            on_action(this, SettingsAction::ConnectAgents, cx);
+                        }))
+                        .child(shared("Connect Detected Agents")),
+                ),
+        )
+        .into_any_element()
+}
+
+fn render_shortcuts_tab(p: &UiPalette) -> AnyElement {
+    let mut scroll = div()
+        .id("settings-shortcuts-scroll")
+        .h(px(416.0))
+        .overflow_y_scroll()
+        .p(px(14.0))
+        .flex()
+        .flex_col()
+        .gap(px(12.0));
+
+    for group in SHORTCUT_GROUPS {
+        let mut card = div()
+            .flex()
+            .flex_col()
+            .p(px(10.0))
+            .gap(px(4.0))
+            .rounded(px(9.0))
+            .bg(rgb(p.chrome))
+            .border_1()
+            .border_color(rgb(p.border))
+            .child(
+                div()
+                    .px(px(4.0))
+                    .pb(px(4.0))
+                    .text_size(px(11.2))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.accent))
+                    .child(shared(group.title)),
+            );
+
+        for item in group.items {
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .px(px(6.0))
+                    .py(px(5.0))
+                    .rounded(px(6.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(1.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.2))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(p.foreground))
+                                    .child(shared(item.label)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(p.dim))
+                                    .truncate()
+                                    .child(shared(item.detail)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .px(px(8.0))
+                            .py(px(3.0))
+                            .rounded(px(5.0))
+                            .bg(rgb(p.term_bg))
+                            .border_1()
+                            .border_color(rgb(p.border))
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(p.muted))
+                            .child(shared(item.keys)),
+                    ),
+            );
+        }
+
+        scroll = scroll.child(card);
+    }
+
+    scroll.into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{
+        Bounds, Keystroke, Modifiers, Render, TestAppContext, WindowBounds, WindowOptions, size,
+    };
+
+    #[test]
+    fn clamp_and_step_font_size_respects_bounds_and_nan() {
+        assert_eq!(clamp_font_size(5.0), MIN_FONT_SIZE);
+        assert_eq!(clamp_font_size(10.0), 10.0);
+        assert_eq!(clamp_font_size(14.4), 14.0);
+        assert_eq!(clamp_font_size(40.0), MAX_FONT_SIZE);
+        assert_eq!(clamp_font_size(f32::NAN), DEFAULT_FONT_SIZE);
+        assert_eq!(clamp_font_size(f32::INFINITY), DEFAULT_FONT_SIZE);
+
+        assert_eq!(step_font_size(10.0, -1.0), 10.0);
+        assert_eq!(step_font_size(13.0, 1.0), 14.0);
+        assert_eq!(step_font_size(28.0, 1.0), 28.0);
+    }
+
+    #[test]
+    fn filter_themes_matches_case_insensitively() {
+        let themes = vec![
+            "symbiote-night".to_string(),
+            "symbiote-day".to_string(),
+            "tokyo-night".to_string(),
+            "catppuccin-mocha".to_string(),
+        ];
+        assert_eq!(filter_themes(&themes, ""), themes);
+        assert_eq!(
+            filter_themes(&themes, "NIGHT"),
+            vec!["symbiote-night".to_string(), "tokyo-night".to_string()]
+        );
+        assert_eq!(
+            filter_themes(&themes, "  mocha "),
+            vec!["catppuccin-mocha".to_string()]
+        );
+        assert!(filter_themes(&themes, "solarized").is_empty());
+    }
+
+    #[test]
+    fn filter_fonts_prioritizes_monospace_and_allows_fallback_search() {
+        let installed = vec![
+            "Arial".to_string(),
+            "Helvetica Neue".to_string(),
+            "Zed Mono Custom".to_string(),
+            "Menlo".to_string(),
+            "JetBrainsMono Nerd Font Mono".to_string(),
+            "SF Mono".to_string(),
+            "Apple Braille".to_string(),
+        ];
+
+        let mono = installed_mono_candidates(&installed);
+        assert_eq!(mono[0], "SF Mono");
+        assert_eq!(mono[1], "Menlo");
+        assert_eq!(mono[2], "JetBrainsMono Nerd Font Mono");
+        assert!(mono.contains(&"Zed Mono Custom".to_string()));
+        assert!(!mono.contains(&"Arial".to_string()));
+        assert!(!mono.contains(&"Apple Braille".to_string()));
+
+        assert_eq!(
+            filter_fonts(&installed, "nerd"),
+            vec!["JetBrainsMono Nerd Font Mono".to_string()]
+        );
+        // Searching explicitly can still surface non-mono system fonts as fallback.
+        assert_eq!(
+            filter_fonts(&installed, "helv"),
+            vec!["Helvetica Neue".to_string()]
+        );
+    }
+
+    #[test]
+    fn extract_theme_swatches_reads_16_ansi_and_semantic_tokens() {
+        let theme = Theme::default();
+        let swatches = extract_theme_swatches(&theme);
+        assert_eq!(swatches.ansi_normal.len(), 8);
+        assert_eq!(swatches.ansi_bright.len(), 8);
+        assert_eq!(swatches.ansi_normal[1].color, 0xf7768e);
+        assert_eq!(swatches.ansi_normal[1].hex, "#f7768e");
+        assert_eq!(swatches.ansi_bright[7].color, 0xc0caf5);
+        assert_eq!(swatches.semantic.len(), 6);
+        assert_eq!(swatches.semantic[0].label, "BG");
+        assert_eq!(swatches.semantic[0].hex, "#16161e");
+        assert_eq!(swatches.semantic[4].label, "Accent");
+        assert_eq!(swatches.semantic[4].hex, "#7aa2f7");
+    }
+
+    #[test]
+    fn evaluate_contrast_reports_wcag_grades_for_dark_and_light_themes() {
+        let dark = Theme::default();
+        let report = evaluate_contrast(&dark);
+        assert!(!report.is_light);
+        assert!(report.term_ratio > 7.0);
+        assert_eq!(report.term_grade, "AAA");
+        assert!(report.chrome_ratio >= 4.5);
+
+        let mut low = Theme::default();
+        low.palette.background = Rgb::new(0x40, 0x40, 0x40);
+        low.palette.foreground = Rgb::new(0x55, 0x55, 0x55);
+        let low_report = evaluate_contrast(&low);
+        assert_eq!(low_report.term_grade, "Low");
+
+        let mut light = Theme::default();
+        light.palette.background = Rgb::new(0xf7, 0xf7, 0xfb);
+        light.palette.foreground = Rgb::new(0x1f, 0x23, 0x35);
+        let light_report = evaluate_contrast(&light);
+        assert!(light_report.is_light);
+        assert_eq!(light_report.term_grade, "AAA");
+    }
+
+    fn key_event(key: &str, key_char: Option<&str>) -> KeyDownEvent {
+        KeyDownEvent {
+            keystroke: Keystroke {
+                modifiers: Modifiers::default(),
+                key: key.to_string(),
+                key_char: key_char.map(|s| s.to_string()),
+            },
+            is_held: false,
+            prefer_character_input: false,
+        }
+    }
+
+    #[test]
+    fn settings_state_keyboard_handling_filters_and_closes() {
+        let mut state = SettingsState::default();
+        assert!(!state.handle_key(&key_event("a", Some("a"))).consumed);
+
+        state.open_on(SettingsTab::Appearance);
+        assert!(state.handle_key(&key_event("t", Some("t"))).consumed);
+        assert!(state.handle_key(&key_event("o", Some("o"))).consumed);
+        assert_eq!(state.theme_query, "to");
+        state.handle_key(&key_event("backspace", None));
+        assert_eq!(state.theme_query, "t");
+
+        state.handle_key(&key_event("tab", None));
+        assert_eq!(state.tab, SettingsTab::Typography);
+        state.handle_key(&key_event("s", Some("s")));
+        assert_eq!(state.font_query, "s");
+
+        state.handle_key(&key_event("tab", None));
+        assert_eq!(state.tab, SettingsTab::Agents);
+        state.handle_key(&key_event("tab", None));
+        assert_eq!(state.tab, SettingsTab::Shortcuts);
+
+        let res = state.handle_key(&key_event("escape", None));
+        assert!(res.consumed);
+        assert_eq!(res.action, Some(SettingsAction::Close));
+        assert!(!state.open);
+    }
+
+    struct TestHost {
+        state: SettingsState,
+        theme: Theme,
+        themes: Vec<String>,
+        actions: Vec<SettingsAction>,
+    }
+
+    impl Render for TestHost {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let modal = if self.state.open {
+                Some(render_settings_modal(
+                    &self.state,
+                    &self.theme,
+                    &self.themes,
+                    window,
+                    cx,
+                    |this| &mut this.state,
+                    |this, action, _| {
+                        if let SettingsAction::SetFont { size, .. } = &action {
+                            this.theme.fonts.mono_size = *size;
+                        }
+                        this.actions.push(action);
+                    },
+                ))
+            } else {
+                None
+            };
+            div().relative().size_full().children(modal)
+        }
+    }
+
+    #[gpui_kit::test]
+    fn gpui_settings_modal_switches_tabs_and_emits_actions(cx: &mut TestAppContext) {
+        let (win_handle, host) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        gpui_kit::point(px(0.0), px(0.0)),
+                        size(px(900.0), px(760.0)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |_, cx| {
+                    cx.new(|_| TestHost {
+                        state: SettingsState {
+                            open: true,
+                            ..Default::default()
+                        },
+                        theme: Theme::default(),
+                        themes: vec!["symbiote-night".into(), "tokyo-night".into()],
+                        actions: Vec::new(),
+                    })
+                },
+            )
+            .expect("open settings test window")
+        });
+
+        cx.update_window(win_handle, |_, window, cx| {
+            window.click("settings-theme-tokyo-night", cx);
+            window.click("settings-import-theme-btn", cx);
+            window.click("settings-tab-typography", cx);
+            window.click("settings-font-inc", cx);
+            window.click("settings-font-dec", cx);
+            window.click("settings-font-opt-0", cx);
+            window.click("settings-tab-shortcuts", cx);
+            window.click("settings-close-btn", cx);
+        })
+        .expect("interact with settings modal");
+
+        host.read_with(cx, |host, _| {
+            assert!(!host.state.open);
+            assert_eq!(host.state.tab, SettingsTab::Shortcuts);
+            assert!(
+                host.actions
+                    .contains(&SettingsAction::SetTheme("tokyo-night".into())),
+                "expected SetTheme(tokyo-night), got {:?}",
+                host.actions
+            );
+            assert!(
+                host.actions.contains(&SettingsAction::ImportTheme),
+                "expected ImportTheme, got {:?}",
+                host.actions
+            );
+            assert!(
+                host.actions
+                    .iter()
+                    .any(|a| matches!(a, SettingsAction::SetFont { size, .. } if (*size - 14.0).abs() < 0.01)),
+                "expected font increment to 14pt, got {:?}",
+                host.actions
+            );
+            assert!(
+                host.actions.last() == Some(&SettingsAction::Close),
+                "expected Close as last action, got {:?}",
+                host.actions
+            );
+        });
+    }
+}

@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux desktop & headless GPU dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libwayland-dev \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libx11-xcb-dev \
+            libvulkan1 \
+            libvulkan-dev \
+            mesa-vulkan-drivers \
+            fonts-dejavu-core \
+            xvfb
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Run tests (macOS)
+        if: runner.os == 'macOS'
+        run: cargo test --workspace --locked
+
+      - name: Run tests (headless Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a cargo test --workspace --locked
+
+      - name: Validate agent hooks
+        run: |
+          bash -n hooks/*.sh
+          python3 -m json.tool hooks/claude-code-settings.example.json >/dev/null
+          python3 -m json.tool hooks/gemini-cli-settings.example.json >/dev/null
+          ./hooks/hook_smoke.sh

@@ -1,0 +1,93 @@
+# Symbiote
+
+An agentic terminal for macOS and Linux. Panes live in a daemon; the desktop
+window, the `sym` CLI and any agent driving the terminal all speak one protocol,
+so a human and an agent can do exactly the same things.
+
+## Why it is shaped this way
+
+- **The daemon owns the panes.** `symd` holds spaces, tabs and panes and runs a
+  real pty per pane. The UI is a client that paints snapshots and sends
+  commands. Closing the window does not kill your shells, and two clients (the
+  window and an agent) see the same workspace.
+- **One command manifest.** `manifest/v1` in `crates/sym-protocol/src/manifest.rs`
+  is the complete list of things that can happen. The UI has no private path to
+  the daemon, and neither does an agent: every action is an `Invocation` of a
+  manifest command, validated against the manifest before it touches anything.
+- **Appearance is data.** Cells carry palette *indices*, never resolved colours,
+  so switching a theme repaints existing rows instead of re-parsing them. Themes
+  are Ghostty-compatible documents (`theme/v1`) with `[ui]` and `[terminal]`
+  extensions; unknown keys are rejected, so a theme can never name a command or
+  a path.
+
+| Crate | What it is |
+| --- | --- |
+| `crates/sym-protocol` | Wire protocol: manifest, framing, snapshots, theme, client |
+| `crates/symd` | The daemon: workspace model, real ptys, Unix-socket server |
+| `crates/sym-cli` | The `sym` client: one subcommand per manifest command |
+| `crates/sym-ui` | The desktop shell (GPUI Kit) |
+
+## Requirements
+
+macOS 13 or newer, or Linux with X11/Wayland, plus a Rust toolchain (edition
+2024, so Rust 1.85 or newer; developed on 1.100). Windows is out of scope.
+
+## Build and test
+
+    cargo build --workspace
+    cargo test --workspace
+    cargo fmt --check && cargo clippy --workspace --all-targets
+
+The binaries land in `target/debug`: `symd`, `sym` and `sym-ui`.
+
+## Run it
+
+Start the daemon. It listens on `$XDG_RUNTIME_DIR/symbiote/symd.sock`, or on
+`~/.symbiote/symd.sock` when no runtime directory is set.
+
+    cargo run -p symd
+
+Then talk to it from anywhere:
+
+    sym list                       # spaces, tabs, panes and agent states
+    sym split --dir down           # split the focused pane (up/down/left/right)
+    sym send --pane pane-2 "cargo test"
+    sym send_keys --pane pane-2 enter
+    sym wait --pane pane-2 --idle-ms 500 --timeout-ms 10000
+    sym dump --pane pane-2         # read the screen back
+    sym commands --json            # the whole manifest, for an agent or a script
+    sym mcp                        # stdio JSON-RPC 2.0 MCP server (sym_<cmd> tools)
+    sym skill                      # print generated Markdown skill reference
+
+`cargo run -p sym-ui` opens the desktop window, which paints the same daemon with
+Chrome-like tab groups, 4-way `Cmd+Arrow` / `Ctrl+Shift+Arrow` splits, mouse
+reporting, Settings/Theme/Font picker, OSC 52 clipboard & color queries, and
+live `cwd`/`git_branch` tracking.
+
+## Agents in panes
+
+An agent reports itself with `agent.status`, which is what the sidebar and the
+attention badge read:
+
+    sym agent.status --pane pane-3 --state needs-input --detail "may I run the migration?"
+
+Because that is an ordinary manifest command, the same call works from a hook
+script inside Claude Code, from an MCP tool, or from the UI. Every key a human
+can press is the same `pane.send_keys` command an agent would send.
+
+## Remote Boxes
+
+Symbiote supports SSH-backed remote workspaces ("Remote Boxes") with full CLI,
+MCP, and UI parity:
+
+- `box.add` (`--name`, `--host`, optional `--port`, default `"22"`): register a remote SSH host.
+- `box.connect` (`--box_id`): open or focus an SSH-backed space for that box (`ssh -tt [-p port] <host>`). Any `pane.split` or `tab.new` inside a remote-box space automatically inherits the box's SSH spawn spec.
+- `box.disconnect` (`--box_id`): mark the box disconnected.
+- `box.list`: list registered remote boxes and their connection status (`Disconnected`, `Connecting`, `Connected`, `Error`).
+- `box.remove` (`--box_id`): remove a registered remote box.
+
+Example:
+
+    sym box.add --name prod --host prod.example.com --port 2222
+    sym box.list
+    sym box.connect --box_id box-1

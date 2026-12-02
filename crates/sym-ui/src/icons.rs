@@ -1,0 +1,315 @@
+//! Embedded planar vector SVG icons and theme colour helpers.
+
+use std::sync::OnceLock;
+
+use gpui_kit::{FontFallbacks, Hsla, SharedString, Svg, WindowTextSystem, px, rgb, svg};
+use sym_protocol::{ColorSpec, Rgb, Theme};
+
+pub const SYMBIOTE: &[u8] = include_bytes!("../../../assets/icons/symbiote.svg");
+pub const SPLIT_RIGHT: &[u8] = include_bytes!("../../../assets/icons/split-right.svg");
+pub const SPLIT_DOWN: &[u8] = include_bytes!("../../../assets/icons/split-down.svg");
+pub const TERMINAL: &[u8] = include_bytes!("../../../assets/icons/terminal.svg");
+pub const TAB_GROUP: &[u8] = include_bytes!("../../../assets/icons/tab-group.svg");
+pub const THEME: &[u8] = include_bytes!("../../../assets/icons/theme.svg");
+pub const ZOOM: &[u8] = include_bytes!("../../../assets/icons/zoom.svg");
+pub const UNZOOM: &[u8] = include_bytes!("../../../assets/icons/unzoom.svg");
+pub const SWAP: &[u8] = include_bytes!("../../../assets/icons/swap.svg");
+pub const PLUS: &[u8] = include_bytes!("../../../assets/icons/plus.svg");
+pub const SIDEBAR: &[u8] = include_bytes!("../../../assets/icons/sidebar.svg");
+pub const SEARCH: &[u8] = include_bytes!("../../../assets/icons/search.svg");
+pub const MONITOR: &[u8] = include_bytes!("../../../assets/icons/monitor.svg");
+pub const CHEVRON_RIGHT: &[u8] = include_bytes!("../../../assets/icons/chevron-right.svg");
+pub const CHEVRON_DOWN: &[u8] = include_bytes!("../../../assets/icons/chevron-down.svg");
+pub const BELL: &[u8] = include_bytes!("../../../assets/icons/bell.svg");
+pub const CLOSE: &[u8] = include_bytes!("../../../assets/icons/close.svg");
+pub const AGENT_WORKING: &[u8] = include_bytes!("../../../assets/icons/agent-working.svg");
+pub const AGENT_NEEDS_INPUT: &[u8] = include_bytes!("../../../assets/icons/agent-needs-input.svg");
+pub const AGENT_DONE: &[u8] = include_bytes!("../../../assets/icons/agent-done.svg");
+pub const AGENT_FAILED: &[u8] = include_bytes!("../../../assets/icons/agent-failed.svg");
+pub const AGENT_CLAUDE: &[u8] = include_bytes!("../../../assets/icons/agent-claude.svg");
+pub const AGENT_ANTIGRAVITY: &[u8] = include_bytes!("../../../assets/icons/agent-antigravity.svg");
+pub const AGENT_OPENCODE: &[u8] = include_bytes!("../../../assets/icons/agent-opencode.svg");
+pub const AGENT_CODEX: &[u8] = include_bytes!("../../../assets/icons/agent-codex.svg");
+pub const AGENT_GEMINI: &[u8] = include_bytes!("../../../assets/icons/agent-gemini.svg");
+
+use gpui_kit::Styled as _;
+
+/// Render an embedded planar SVG icon at `size` points, tinted with `color`.
+pub fn icon(data: &'static [u8], size_px: f32, color: u32) -> Svg {
+    svg().data(data).size(px(size_px)).text_color(rgb(color))
+}
+
+/// Render the full-colour Symbiote app mark at `size` points.
+pub fn app_mark(size_px: f32) -> Svg {
+    svg().data(SYMBIOTE).size(px(size_px))
+}
+
+/// Parse `#rrggbb` or `#rgb` into `0xRRGGBB`, falling back to `fallback`.
+pub fn hex_u32(hex: &str, fallback: u32) -> u32 {
+    Rgb::parse(hex)
+        .map(|c| ((c.r as u32) << 16) | ((c.g as u32) << 8) | c.b as u32)
+        .unwrap_or(fallback)
+}
+
+/// Convert a packed `0xRRGGBB` into GPUI `Hsla`.
+pub fn hsla_u32(color: u32, alpha: f32) -> Hsla {
+    let mut hsla: Hsla = rgb(color).into();
+    hsla.a = alpha;
+    hsla
+}
+
+/// Convert `sym_protocol::Rgb` to packed `0xRRGGBB`.
+pub fn rgb_u32(c: Rgb) -> u32 {
+    ((c.r as u32) << 16) | ((c.g as u32) << 8) | c.b as u32
+}
+
+/// Resolve an optional `ColorSpec` against the active theme palette.
+pub fn resolve_color(theme: &Theme, spec: Option<ColorSpec>, default: u32) -> u32 {
+    match spec {
+        None => default,
+        Some(ColorSpec::Rgb { r, g, b }) => ((r as u32) << 16) | ((g as u32) << 8) | b as u32,
+        Some(ColorSpec::Index { index }) => rgb_u32(theme.palette.get(index)),
+    }
+}
+
+/// Resolve a tab-group colour name (`blue`, `cyan`, `violet`, `green`, `amber`, `rose`)
+/// or `#rrggbb` into a packed `0xRRGGBB` using the active theme's ANSI/accent palette.
+pub fn group_color_u32(theme: &Theme, name: &str) -> u32 {
+    match name {
+        "cyan" => rgb_u32(theme.palette.get(6)),
+        "violet" | "purple" => rgb_u32(theme.palette.get(5)),
+        "green" => rgb_u32(theme.palette.get(2)),
+        "amber" | "yellow" => rgb_u32(theme.palette.get(3)),
+        "rose" | "red" => rgb_u32(theme.palette.get(1)),
+        "blue" | "" => hex_u32(&theme.chrome.accent, 0x7aa2f7),
+        other => hex_u32(other, hex_u32(&theme.chrome.accent, 0x7aa2f7)),
+    }
+}
+
+/// Cycle through built-in tab-group accent colours.
+pub fn next_group_color(current: &str) -> &'static str {
+    const RING: &[&str] = &["blue", "cyan", "violet", "green", "amber", "rose"];
+    let idx = RING.iter().position(|c| *c == current).unwrap_or(0);
+    RING[(idx + 1) % RING.len()]
+}
+
+/// Linearly interpolate between two packed `0xRRGGBB` colours.
+pub fn mix_u32(a: u32, b: u32, t: f32) -> u32 {
+    let t = t.clamp(0.0, 1.0);
+    let inv = 1.0 - t;
+    let ar = ((a >> 16) & 0xff) as f32;
+    let ag = ((a >> 8) & 0xff) as f32;
+    let ab = (a & 0xff) as f32;
+    let br = ((b >> 16) & 0xff) as f32;
+    let bg = ((b >> 8) & 0xff) as f32;
+    let bb = (b & 0xff) as f32;
+    let r = (ar * inv + br * t).round().clamp(0.0, 255.0) as u32;
+    let g = (ag * inv + bg * t).round().clamp(0.0, 255.0) as u32;
+    let b = (ab * inv + bb * t).round().clamp(0.0, 255.0) as u32;
+    (r << 16) | (g << 8) | b
+}
+
+/// Stable Herdr-style avatar badge colour for a space by index.
+pub fn space_avatar_color(index: usize) -> u32 {
+    const MARK: &[u32] = &[
+        0x22a99a, // teal
+        0xe3814f, // amber-orange
+        0x5b8def, // blue
+        0x8b7cf6, // violet
+        0x3fae6a, // green
+        0xd9649a, // rose
+    ];
+    MARK[index % MARK.len()]
+}
+
+/// First uppercase character of a space name for its compact square badge.
+pub fn space_avatar_char(name: &str) -> String {
+    name.trim()
+        .chars()
+        .next()
+        .map(|c| c.to_uppercase().collect::<String>())
+        .unwrap_or_else(|| "?".to_string())
+}
+
+/// Derived Herdr-compatible UI colour surface hierarchy for a `Theme`.
+#[derive(Clone, Copy, Debug)]
+pub struct UiPalette {
+    pub canvas: u32,
+    pub chrome: u32,
+    pub term_bg: u32,
+    pub raised: u32,
+    pub hover: u32,
+    pub selected: u32,
+    pub popover: u32,
+    pub border: u32,
+    pub foreground: u32,
+    pub muted: u32,
+    pub dim: u32,
+    pub accent: u32,
+    pub blocked: u32,
+    pub working: u32,
+    pub done: u32,
+}
+
+impl UiPalette {
+    pub fn from_theme(theme: &Theme) -> Self {
+        let term_bg = rgb_u32(theme.palette.background);
+        let surface = hex_u32(&theme.chrome.surface, 0x1f2335);
+        let raised = hex_u32(&theme.chrome.raised, 0x24283b);
+        let border = hex_u32(&theme.chrome.border, 0x2f334d);
+        let foreground = hex_u32(&theme.chrome.text, 0xc0caf5);
+        let muted = hex_u32(&theme.chrome.muted, 0x7d86a8);
+        let accent = hex_u32(&theme.chrome.accent, 0x7aa2f7);
+        let blocked = hex_u32(&theme.chrome.attention, 0xf7768e);
+        let working = rgb_u32(theme.palette.get(3));
+        let done = rgb_u32(theme.palette.get(2));
+        let is_light = theme.palette.background.luminance() > 0.45;
+
+        let chrome = mix_u32(surface, term_bg, if is_light { 0.25 } else { 0.36 });
+        let canvas = mix_u32(chrome, term_bg, if is_light { 0.35 } else { 0.60 });
+        let hover = mix_u32(chrome, foreground, if is_light { 0.05 } else { 0.07 });
+        let selected = mix_u32(chrome, foreground, if is_light { 0.09 } else { 0.13 });
+        let dim = mix_u32(muted, chrome, 0.38);
+
+        Self {
+            canvas,
+            chrome,
+            term_bg,
+            raised,
+            hover,
+            selected,
+            popover: raised,
+            border,
+            foreground,
+            muted,
+            dim,
+            accent,
+            blocked,
+            working,
+            done,
+        }
+    }
+}
+
+pub fn shared(s: impl Into<SharedString>) -> SharedString {
+    s.into()
+}
+
+/// Cached list of installed system font family names.
+pub fn installed_fonts(text_system: &WindowTextSystem) -> &'static [String] {
+    static FONTS: OnceLock<Vec<String>> = OnceLock::new();
+    FONTS.get_or_init(|| text_system.all_font_names())
+}
+
+/// Resolve a monospace font family guaranteed to exist on this machine.
+/// GPUI panics or falls back to a proportional system font when asked for an
+/// uninstalled family name like `JetBrains Mono` on a stock macOS system.
+pub fn resolve_mono_font(requested: &str, text_system: &WindowTextSystem) -> SharedString {
+    let installed = installed_fonts(text_system);
+    if let Ok(env_font) = std::env::var("SYMBIOTE_FONT")
+        && installed.iter().any(|name| name == &env_font)
+    {
+        return SharedString::from(env_font);
+    }
+    if installed.iter().any(|name| name == requested) {
+        return SharedString::from(requested.to_string());
+    }
+    const CANDIDATES: &[&str] = &[
+        "SF Mono",
+        "Google Sans Code",
+        "Menlo",
+        "Monaco",
+        "JetBrainsMono Nerd Font Mono",
+        "JetBrainsMono Nerd Font",
+        "0xProto Nerd Font Mono",
+        "0xProto Nerd Font",
+        "JetBrains Mono",
+        "Fira Code",
+        "Cascadia Mono",
+        "Atkinson Hyperlegible Mono",
+        "DejaVu Sans Mono",
+        "Noto Sans Mono",
+        "Liberation Mono",
+        "Courier New",
+    ];
+    for candidate in CANDIDATES {
+        if installed.iter().any(|name| name == candidate) {
+            return SharedString::from((*candidate).to_string());
+        }
+    }
+    if let Some(nerd) = installed
+        .iter()
+        .find(|n| n.contains("Nerd Font Mono") || n.contains("Nerd Font"))
+    {
+        return SharedString::from(nerd.clone());
+    }
+    SharedString::from(".SystemUIFont")
+}
+
+/// Resolve a UI font family, falling back cleanly to `.SystemUIFont`.
+pub fn resolve_ui_font(requested: &str, text_system: &WindowTextSystem) -> SharedString {
+    let installed = installed_fonts(text_system);
+    if installed.iter().any(|name| name == requested) {
+        SharedString::from(requested.to_string())
+    } else {
+        SharedString::from(".SystemUIFont")
+    }
+}
+
+/// Installed fallback fonts for box drawing, Nerd/patched glyphs, Unicode, and Emoji.
+pub fn mono_fallbacks(text_system: &WindowTextSystem) -> Option<FontFallbacks> {
+    static FALLBACKS: OnceLock<Option<FontFallbacks>> = OnceLock::new();
+    FALLBACKS
+        .get_or_init(|| {
+            let installed = installed_fonts(text_system);
+            let mut list: Vec<String> = Vec::new();
+            let mut push_if = |name: &str| {
+                if !list.iter().any(|existing| existing == name)
+                    && installed.iter().any(|n| n == name)
+                {
+                    list.push(name.to_string());
+                }
+            };
+
+            // Prioritize dedicated symbol/Nerd/patched fonts so PUA glyphs resolve crisply.
+            push_if("Symbols Nerd Font Mono");
+            push_if("Symbols Nerd Font");
+            for name in installed {
+                let lower = name.to_ascii_lowercase();
+                if lower.contains("nerd font mono")
+                    || lower.contains("nerdfontmono")
+                    || lower.contains("nerd font")
+                    || lower.contains("nerdfont")
+                    || lower.contains("powerline")
+                {
+                    push_if(name);
+                }
+            }
+
+            const STANDARD: &[&str] = &[
+                "Menlo",
+                "SF Mono",
+                "Monaco",
+                "Google Sans Code",
+                "Apple Symbols",
+                "Apple Color Emoji",
+                "CJKSymbolsFallback",
+                "Arial Unicode MS",
+                "STIXGeneral",
+                "DejaVu Sans Mono",
+                "Noto Color Emoji",
+                "Noto Sans Symbols",
+                "Noto Sans Symbols2",
+            ];
+            for candidate in STANDARD {
+                push_if(candidate);
+            }
+
+            if list.is_empty() {
+                None
+            } else {
+                Some(FontFallbacks::from_fonts(list))
+            }
+        })
+        .clone()
+}

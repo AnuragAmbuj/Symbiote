@@ -1,0 +1,354 @@
+//! One-click agent discovery and automatic hook / MCP / skill setup.
+//!
+//! Detects installed coding agents (Claude Code, Gemini CLI, Codex, Cursor,
+//! Antigravity) and idempotently installs:
+//! 1. `~/.symbiote/hooks/sym-agent-hook.sh` (embedded, executable)
+//! 2. `~/.agents/skills/symbiote-terminal/SKILL.md` (generated from `COMMANDS`)
+//! 3. `mcpServers.symbiote` (`sym mcp`) and lifecycle hooks in each agent's config.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+use sym_protocol::COMMANDS;
+
+const HOOK_SCRIPT: &str = include_str!("../../../hooks/sym-agent-hook.sh");
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentKind {
+    ClaudeCode,
+    GeminiCli,
+    Antigravity,
+    Codex,
+    Cursor,
+}
+
+impl AgentKind {
+    pub const ALL: [AgentKind; 5] = [
+        AgentKind::ClaudeCode,
+        AgentKind::GeminiCli,
+        AgentKind::Antigravity,
+        AgentKind::Codex,
+        AgentKind::Cursor,
+    ];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            AgentKind::ClaudeCode => "Claude Code",
+            AgentKind::GeminiCli => "Gemini CLI",
+            AgentKind::Antigravity => "Antigravity",
+            AgentKind::Codex => "Codex CLI",
+            AgentKind::Cursor => "Cursor",
+        }
+    }
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            AgentKind::ClaudeCode => "claude-code",
+            AgentKind::GeminiCli => "gemini-cli",
+            AgentKind::Antigravity => "antigravity",
+            AgentKind::Codex => "codex",
+            AgentKind::Cursor => "cursor",
+        }
+    }
+
+    pub const fn capabilities(self) -> &'static str {
+        match self {
+            AgentKind::ClaudeCode => "Hooks + MCP + Skill",
+            AgentKind::GeminiCli => "Hooks + MCP + Skill",
+            AgentKind::Antigravity => "MCP + Skill",
+            AgentKind::Codex => "Skill",
+            AgentKind::Cursor => "MCP + Skill",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DetectedAgent {
+    pub kind: AgentKind,
+    pub installed: bool,
+    pub connected: bool,
+    pub config_path: PathBuf,
+}
+
+pub fn home_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+pub fn setup_marker_path(home: &Path) -> PathBuf {
+    home.join(".symbiote").join("agent_setup_done")
+}
+
+pub fn should_prompt_setup(home: &Path) -> bool {
+    if setup_marker_path(home).exists() {
+        return false;
+    }
+    let agents = detect_agents(home);
+    agents.iter().any(|a| a.installed && !a.connected)
+}
+
+pub fn mark_setup_dismissed(home: &Path) {
+    let marker = setup_marker_path(home);
+    if let Some(parent) = marker.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(marker, "1\n");
+}
+
+fn on_path(bin: &str) -> bool {
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&path_var).any(|dir| dir.join(bin).is_file())
+}
+
+pub fn detect_agents(home: &Path) -> Vec<DetectedAgent> {
+    AgentKind::ALL
+        .iter()
+        .copied()
+        .map(|kind| {
+            let (dir, config_path, bin) = match kind {
+                AgentKind::ClaudeCode => (
+                    home.join(".claude"),
+                    home.join(".claude/settings.json"),
+                    "claude",
+                ),
+                AgentKind::GeminiCli => (
+                    home.join(".gemini"),
+                    home.join(".gemini/settings.json"),
+                    "gemini",
+                ),
+                AgentKind::Antigravity => (
+                    home.join(".gemini/antigravity"),
+                    home.join(".gemini/antigravity/mcp_config.json"),
+                    "agy",
+                ),
+                AgentKind::Codex => (
+                    home.join(".codex"),
+                    home.join(".agents/skills/symbiote-terminal/SKILL.md"),
+                    "codex",
+                ),
+                AgentKind::Cursor => (
+                    home.join(".cursor"),
+                    home.join(".cursor/mcp.json"),
+                    "cursor",
+                ),
+            };
+            let installed = dir.exists() || on_path(bin);
+            let connected = is_agent_connected(kind, &config_path);
+            DetectedAgent {
+                kind,
+                installed,
+                connected,
+                config_path,
+            }
+        })
+        .collect()
+}
+
+fn is_agent_connected(kind: AgentKind, config_path: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(config_path) else {
+        return false;
+    };
+    match kind {
+        AgentKind::Codex => text.contains("symbiote-terminal"),
+        AgentKind::Cursor | AgentKind::Antigravity => text.contains("\"symbiote\""),
+        AgentKind::ClaudeCode | AgentKind::GeminiCli => {
+            text.contains("sym-agent-hook.sh") && text.contains("\"symbiote\"")
+        }
+    }
+}
+
+/// Generate the `SKILL.md` content from `sym_protocol::COMMANDS`.
+pub fn generate_skill_markdown() -> String {
+    let mut out = String::from(
+        "---\nname: symbiote-terminal\ndescription: Control Symbiote workspaces, panes, Chrome-like tab groups, clipboard, themes, and agent status.\n---\n\n# Symbiote Terminal Control\n\nAll actions route identically through `sym` CLI flags or `sym mcp` tools (`sym_<cmd>`).\nUse `$SYMBIOTE_PANE_ID` (or `\"focused\"`) as `--pane` when inside a Symbiote shell.\n\n",
+    );
+    for cmd in COMMANDS {
+        out.push_str(&format!("- **`{}`**: {}\n", cmd.name, cmd.summary));
+    }
+    out
+}
+
+/// Install the hook script, `SKILL.md`, and configure all detected agents in one click.
+pub fn connect_all_detected(home: &Path) -> Result<Vec<String>, String> {
+    let hook_path = home.join(".symbiote/hooks/sym-agent-hook.sh");
+    if let Some(parent) = hook_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("create hooks dir: {e}"))?;
+    }
+    std::fs::write(&hook_path, HOOK_SCRIPT).map_err(|e| format!("write hook script: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&hook_path, std::fs::Permissions::from_mode(0o755));
+    }
+
+    let skill_path = home.join(".agents/skills/symbiote-terminal/SKILL.md");
+    if let Some(parent) = skill_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("create skill dir: {e}"))?;
+    }
+    std::fs::write(&skill_path, generate_skill_markdown())
+        .map_err(|e| format!("write skill: {e}"))?;
+
+    let sym_bin = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("sym")))
+        .filter(|p| p.is_file())
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "sym".to_string());
+
+    let mut connected = Vec::new();
+    for agent in detect_agents(home) {
+        if !agent.installed {
+            continue;
+        }
+        match agent.kind {
+            AgentKind::ClaudeCode => {
+                merge_claude_settings(&agent.config_path, &hook_path, &sym_bin)?;
+                connected.push(agent.kind.name().to_string());
+            }
+            AgentKind::GeminiCli => {
+                merge_gemini_settings(&agent.config_path, &hook_path, &sym_bin)?;
+                connected.push(agent.kind.name().to_string());
+            }
+            AgentKind::Cursor | AgentKind::Antigravity => {
+                merge_mcp_only(&agent.config_path, &sym_bin)?;
+                connected.push(agent.kind.name().to_string());
+            }
+            AgentKind::Codex => {
+                connected.push(agent.kind.name().to_string());
+            }
+        }
+    }
+    mark_setup_dismissed(home);
+    Ok(connected)
+}
+
+fn read_json_obj(path: &Path) -> Result<Value, String> {
+    if !path.exists() {
+        return Ok(json!({}));
+    }
+    let text =
+        std::fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    if text.trim().is_empty() {
+        return Ok(json!({}));
+    }
+    serde_json::from_str(&text).map_err(|e| format!("parse {}: {e}", path.display()))
+}
+
+fn write_json_pretty(path: &Path, val: &Value) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+    }
+    let text = serde_json::to_string_pretty(val).map_err(|e| e.to_string())?;
+    std::fs::write(path, format!("{text}\n")).map_err(|e| format!("write {}: {e}", path.display()))
+}
+
+fn merge_mcp_entry(root: &mut Value, sym_bin: &str) {
+    let obj = root.as_object_mut().expect("json object");
+    let servers = obj
+        .entry("mcpServers")
+        .or_insert_with(|| json!({}))
+        .as_object_mut();
+    if let Some(map) = servers {
+        map.insert(
+            "symbiote".to_string(),
+            json!({ "command": sym_bin, "args": ["mcp"] }),
+        );
+    }
+}
+
+fn merge_claude_settings(path: &Path, hook_path: &Path, sym_bin: &str) -> Result<(), String> {
+    let mut root = read_json_obj(path)?;
+    merge_mcp_entry(&mut root, sym_bin);
+    let hook_cmd = hook_path.display().to_string();
+    let hooks = root
+        .as_object_mut()
+        .expect("json object")
+        .entry("hooks")
+        .or_insert_with(|| json!({}));
+    if let Some(map) = hooks.as_object_mut() {
+        for (event, matcher) in [
+            ("PreToolUse", Some("*")),
+            ("PostToolUse", Some("*")),
+            ("Notification", None),
+            ("Stop", None),
+            ("SessionEnd", None),
+        ] {
+            let entry = if let Some(m) = matcher {
+                json!([{ "matcher": m, "hooks": [{ "type": "command", "command": hook_cmd }] }])
+            } else {
+                json!([{ "hooks": [{ "type": "command", "command": hook_cmd }] }])
+            };
+            map.insert(event.to_string(), entry);
+        }
+    }
+    write_json_pretty(path, &root)
+}
+
+fn merge_gemini_settings(path: &Path, hook_path: &Path, sym_bin: &str) -> Result<(), String> {
+    let mut root = read_json_obj(path)?;
+    merge_mcp_entry(&mut root, sym_bin);
+    let hook_cmd = hook_path.display().to_string();
+    let hooks = root
+        .as_object_mut()
+        .expect("json object")
+        .entry("hooks")
+        .or_insert_with(|| json!({}));
+    if let Some(map) = hooks.as_object_mut() {
+        for event in ["BeforeTool", "AfterTool", "Notification", "SessionEnd"] {
+            map.insert(
+                event.to_string(),
+                json!([{ "hooks": [{ "type": "command", "command": hook_cmd }] }]),
+            );
+        }
+    }
+    write_json_pretty(path, &root)
+}
+
+fn merge_mcp_only(path: &Path, sym_bin: &str) -> Result<(), String> {
+    let mut root = read_json_obj(path)?;
+    merge_mcp_entry(&mut root, sym_bin);
+    write_json_pretty(path, &root)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_click_setup_detects_and_merges_preserving_existing_config() {
+        let base = std::env::temp_dir().join(format!("sym-agent-setup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join(".claude")).unwrap();
+        std::fs::create_dir_all(base.join(".gemini")).unwrap();
+        std::fs::write(
+            base.join(".claude/settings.json"),
+            r#"{"theme":"dark","mcpServers":{"other":{"command":"x"}}}"#,
+        )
+        .unwrap();
+
+        assert!(should_prompt_setup(&base));
+        let connected = connect_all_detected(&base).expect("connect");
+        assert!(connected.contains(&"Claude Code".to_string()));
+        assert!(connected.contains(&"Gemini CLI".to_string()));
+        assert!(!should_prompt_setup(&base));
+
+        let claude: Value = serde_json::from_str(
+            &std::fs::read_to_string(base.join(".claude/settings.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(claude["theme"], "dark");
+        assert_eq!(claude["mcpServers"]["other"]["command"], "x");
+        assert_eq!(claude["mcpServers"]["symbiote"]["args"][0], "mcp");
+        assert!(claude["hooks"]["PreToolUse"].is_array());
+        assert!(
+            base.join(".agents/skills/symbiote-terminal/SKILL.md")
+                .is_file()
+        );
+        assert!(base.join(".symbiote/hooks/sym-agent-hook.sh").is_file());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
