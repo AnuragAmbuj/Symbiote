@@ -1201,11 +1201,13 @@ fn render_theme_inspector(
     }
 
     div()
+        .id("settings-appearance-preview")
         .flex()
         .flex_col()
         .flex_1()
         .min_w_0()
         .h(px(408.0))
+        .overflow_y_scroll()
         .p(px(12.0))
         .gap(px(10.0))
         .rounded(px(9.0))
