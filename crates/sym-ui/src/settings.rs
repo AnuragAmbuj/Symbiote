@@ -676,7 +676,7 @@ fn render_settings_inner<V: 'static>(
     let font_size = clamp_font_size(theme.fonts.mono_size);
 
     let left_pad = if standalone_window && cfg!(target_os = "macos") {
-        80.0
+        88.0
     } else {
         14.0
     };

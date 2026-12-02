@@ -275,7 +275,12 @@ pub fn terminal_canvas(
                     } else {
                         1.0
                     };
-                    match pane.cursor_shape {
+                    let effective_cursor_shape = match theme.terminal.cursor_style.as_str() {
+                        "bar" => CursorShape::Bar,
+                        "underline" => CursorShape::Underline,
+                        _ => pane.cursor_shape,
+                    };
+                    match effective_cursor_shape {
                         CursorShape::Block => {
                             let bounds = Bounds {
                                 origin: point(px(cx_pos), px(row_y)),
@@ -381,6 +386,8 @@ pub fn terminal_canvas(
                         && pane.scrolled_up == 0
                         && row == pane.cursor_row
                         && col == pane.cursor_col
+                        && theme.terminal.cursor_style != "bar"
+                        && theme.terminal.cursor_style != "underline"
                         && pane.cursor_shape == CursorShape::Block
                     {
                         fg = cursor_fg;

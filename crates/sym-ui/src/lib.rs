@@ -764,6 +764,7 @@ impl Shell {
         settings_state.open_on(tab);
 
         let options = WindowOptions {
+            window_background: gpui_kit::WindowBackgroundAppearance::Blurred,
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
                 size(px(680.0), px(540.0)),
@@ -2885,7 +2886,6 @@ impl Shell {
         if !collapsed && !has_any_agents {
             agents_list = agents_list.child(
                 div()
-                    .mx(px(4.0))
                     .my(px(6.0))
                     .p(px(10.0))
                     .rounded(px(8.0))
@@ -3074,7 +3074,7 @@ impl Shell {
                                 .text_size(px(11.0))
                                 .text_color(rgb(p.dim))
                                 .truncate()
-                                .child(shared(bx.host.clone())),
+                                .child(shared(format!("{} · {:?}", bx.host, bx.status))),
                         ),
                 );
             }
@@ -5007,6 +5007,7 @@ fn split_container_span(
 
 pub fn herdr_window_options() -> WindowOptions {
     WindowOptions {
+        window_background: gpui_kit::WindowBackgroundAppearance::Blurred,
         titlebar: Some(TitlebarOptions {
             title: None,
             appears_transparent: true,
@@ -5220,6 +5221,7 @@ pub fn run() {
             cx.set_menus(menus());
         }
         let options = WindowOptions {
+            window_background: gpui_kit::WindowBackgroundAppearance::Blurred,
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
                 size(px(1320.0), px(840.0)),
