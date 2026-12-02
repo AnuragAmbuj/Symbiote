@@ -1478,7 +1478,8 @@ impl Shell {
             .min_w_0()
             .overflow_hidden()
             .when(!self.sidebar_open, |row| {
-                row.child(
+                let mac_inset = cfg!(target_os = "macos") && !window.is_fullscreen();
+                row.pl(px(if mac_inset { 68.0 } else { 2.0 })).child(
                     div()
                         .id("toggle-sidebar-top")
                         .w(px(26.0))
@@ -4575,7 +4576,7 @@ impl Render for Shell {
                 }
                 cx.notify();
             }))
-            .child(sidebar)
+            .when(self.sidebar_open, |root| root.child(sidebar))
             .child(
                 div()
                     .flex()
@@ -5050,8 +5051,6 @@ mod tests {
             window.click("theme-btn", cx);
             window.click("toggle-sidebar", cx);
             window.click("toggle-sidebar-top", cx);
-            window.click("toggle-sidebar", cx);
-            window.click("toggle-sidebar-rail", cx);
             window.click("toggle-sidebar", cx);
             let clicks = drain_invokes();
             assert!(
