@@ -1994,7 +1994,7 @@ impl Shell {
             .flex_row()
             .items_center()
             .justify_between()
-            .h(px(42.0))
+            .h(px(46.0))
             .w_full()
             .flex_shrink_0()
             .px(px(10.0))
