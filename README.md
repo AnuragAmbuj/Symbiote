@@ -105,3 +105,11 @@ Example:
     sym box.add --name prod --host prod.example.com --port 2222
     sym box.list
     sym box.connect --box_id box-1
+
+## TODO
+
+- [ ] Live interactive desktop verification (`Tab` autocomplete, drag-reorder tabs/spaces/groups, split divider dragging, `⌘←/→/↑/↓` & Linux `Ctrl+Shift+Arrows`, live SSH Remote Boxes)
+- [ ] Verify `.github/workflows/ci.yml` on `ubuntu-latest` + `macos-latest` and add Linux `.desktop` / tarball packaging
+- [ ] Wire raw PTY `BEL` (`\x07`) events into the Attention Inbox / pane indicator
+- [ ] Optional remote `symd` socket forwarding (`ssh -L`) for Remote Boxes
+- [ ] Release builds, macOS signing/notarization, and Homebrew/GitHub Release artifacts
