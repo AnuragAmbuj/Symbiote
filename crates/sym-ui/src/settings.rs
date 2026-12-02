@@ -1601,8 +1601,16 @@ fn render_agents_tab<V: 'static>(
 ) -> AnyElement {
     let home = crate::agent_setup::home_dir();
     let detected = crate::agent_setup::detect_agents(&home);
-    let mut rows = div().flex().flex_col().gap(px(6.0));
-    for agent in detected {
+    let total = detected.len();
+    let mut list = div()
+        .flex()
+        .flex_col()
+        .rounded(px(10.0))
+        .bg(rgb(p.raised))
+        .border_1()
+        .border_color(rgb(p.border))
+        .overflow_hidden();
+    for (idx, agent) in detected.into_iter().enumerate() {
         let (status_text, status_color) = if agent.connected {
             ("Connected", p.done)
         } else if agent.installed {
@@ -1623,93 +1631,116 @@ fn render_agents_tab<V: 'static>(
             .map(|rel| format!("~/{}", rel.display()))
             .unwrap_or_else(|_| agent.config_path.display().to_string());
 
-        rows = rows.child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .px(px(12.0))
-                .py(px(8.0))
-                .gap(px(10.0))
-                .rounded(px(8.0))
-                .bg(rgb(p.raised))
-                .border_1()
-                .border_color(rgb(if agent.connected { p.done } else { p.border }))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(px(10.0))
-                        .child(crate::icons::icon(
-                            agent_icon,
-                            16.0,
-                            if agent.installed { p.foreground } else { p.dim },
-                        ))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .flex_1()
-                                .min_w_0()
-                                .gap(px(1.0))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap(px(6.0))
-                                        .child(
-                                            div()
-                                                .text_size(px(12.5))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(rgb(if agent.installed {
-                                                    p.foreground
-                                                } else {
-                                                    p.muted
-                                                }))
-                                                .child(shared(agent.kind.name())),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(10.5))
-                                                .text_color(rgb(p.dim))
-                                                .child(shared(agent.kind.capabilities())),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .truncate()
-                                        .text_size(px(10.5))
-                                        .text_color(rgb(p.dim))
-                                        .child(shared(short_path)),
-                                ),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .px(px(8.0))
-                        .py(px(3.0))
-                        .rounded(px(99.0))
-                        .bg(hsla_u32(status_color, 0.14))
-                        .text_size(px(10.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(status_color))
-                        .child(shared(status_text)),
-                ),
+        let mut row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .px(px(12.0))
+            .py(px(10.0))
+            .gap(px(12.0));
+        if idx + 1 < total {
+            row = row.border_b_1().border_color(hsla_u32(p.border, 0.55));
+        }
+        list = list.child(
+            row.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .w(px(28.0))
+                            .h(px(28.0))
+                            .flex_shrink_0()
+                            .rounded(px(7.0))
+                            .bg(hsla_u32(p.chrome, 0.85))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(crate::icons::icon(
+                                agent_icon,
+                                15.0,
+                                if agent.installed { p.foreground } else { p.dim },
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(1.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(if agent.installed {
+                                                p.foreground
+                                            } else {
+                                                p.muted
+                                            }))
+                                            .child(shared(agent.kind.name())),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .text_color(rgb(p.dim))
+                                            .child(shared(agent.kind.capabilities())),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .truncate()
+                                    .text_size(px(10.5))
+                                    .text_color(rgb(p.dim))
+                                    .child(shared(short_path)),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .w(px(6.0))
+                            .h(px(6.0))
+                            .rounded_full()
+                            .bg(rgb(status_color)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(if agent.connected || agent.installed {
+                                p.muted
+                            } else {
+                                p.dim
+                            }))
+                            .child(shared(status_text)),
+                    ),
+            ),
         );
     }
 
     div()
         .flex()
         .flex_col()
-        .gap(px(10.0))
-        .child(rows)
+        .gap(px(12.0))
+        .child(list)
         .child(
             div()
                 .flex()
