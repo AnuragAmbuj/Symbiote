@@ -1547,8 +1547,8 @@ impl Shell {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .h(px(23.0))
-                    .px(px(9.0))
+                    .h(px(25.0))
+                    .px(px(10.0))
                     .gap(px(4.0))
                     .rounded(px(6.0))
                     .bg(rgb(g_color))
@@ -1596,7 +1596,7 @@ impl Shell {
                     }))
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(px(12.5))
                             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                             .text_color(rgb(pill_fg))
                             .whitespace_nowrap()
@@ -1986,10 +1986,10 @@ impl Shell {
             .items_center()
             .flex_shrink_0()
             .gap(px(7.0))
-            .h(px(29.0))
-            .px(px(10.0))
+            .h(px(30.0))
+            .px(px(11.0))
             .rounded(px(7.0))
-            .text_size(px(12.8))
+            .text_size(px(13.0))
             .border_1()
             .border_color(rgb(if active { p.border } else { p.chrome }))
             .bg(rgb(if active { p.raised } else { p.chrome }))
@@ -2054,7 +2054,7 @@ impl Shell {
             }))
             .child(icon(
                 TERMINAL,
-                13.5,
+                15.0,
                 group_color.unwrap_or(if active { p.muted } else { p.dim }),
             ))
             .child(div().max_w(px(170.0)).truncate().child(shared(title)));
