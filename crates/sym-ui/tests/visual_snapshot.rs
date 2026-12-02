@@ -43,6 +43,7 @@ fn main() {
             agent: AgentState::Idle,
             agent_detail: String::new(),
             running: true,
+            bell_count: 0,
         }
     }
 

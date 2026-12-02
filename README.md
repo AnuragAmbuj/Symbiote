@@ -108,8 +108,9 @@ Example:
 
 ## TODO
 
+- [x] Wire raw PTY `BEL` (`\x07`) events into `PaneSnapshot.bell_count`
+- [x] Add macOS (`scripts/bundle-macos.sh`) and Linux `.desktop` / tarball (`scripts/bundle-linux.sh`) packaging scripts
 - [ ] Live interactive desktop verification (`Tab` autocomplete, drag-reorder tabs/spaces/groups, split divider dragging, `⌘←/→/↑/↓` & Linux `Ctrl+Shift+Arrows`, live SSH Remote Boxes)
-- [ ] Verify `.github/workflows/ci.yml` on `ubuntu-latest` + `macos-latest` and add Linux `.desktop` / tarball packaging
-- [ ] Wire raw PTY `BEL` (`\x07`) events into the Attention Inbox / pane indicator
+- [ ] Verify `.github/workflows/ci.yml` on `ubuntu-latest` + `macos-latest`
 - [ ] Optional remote `symd` socket forwarding (`ssh -L`) for Remote Boxes
-- [ ] Release builds, macOS signing/notarization, and Homebrew/GitHub Release artifacts
+- [ ] Signed/notarized macOS `.dmg` and Homebrew/GitHub Release artifacts

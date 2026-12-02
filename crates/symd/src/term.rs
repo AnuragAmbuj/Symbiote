@@ -6,6 +6,7 @@
 
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use alacritty_terminal::event::{Event as AlacrittyEvent, EventListener};
@@ -55,6 +56,7 @@ struct TermListener {
     palette: Arc<Mutex<Palette>>,
     clipboard: Arc<Mutex<Option<String>>>,
     clipboard_update: Arc<Mutex<Option<String>>>,
+    bell_count: Arc<AtomicU64>,
 }
 
 fn resolve_palette_color(palette: &Palette, idx: usize) -> sym_protocol::Rgb {
@@ -90,6 +92,9 @@ impl EventListener for TermListener {
                 if let Ok(mut guard) = self.pty_writes.lock() {
                     guard.push(text);
                 }
+            }
+            AlacrittyEvent::Bell => {
+                self.bell_count.fetch_add(1, Ordering::Relaxed);
             }
             AlacrittyEvent::ColorRequest(idx, formatter) => {
                 let rgb = self
@@ -322,6 +327,7 @@ impl Term {
             palette,
             clipboard,
             clipboard_update: Arc::new(Mutex::new(None)),
+            bell_count: Arc::new(AtomicU64::new(0)),
         };
         let config = Config {
             scrolling_history: scrollback_limit,
@@ -514,6 +520,7 @@ impl Term {
             agent,
             agent_detail,
             running,
+            bell_count: self.listener.bell_count.load(Ordering::Relaxed),
         }
     }
 

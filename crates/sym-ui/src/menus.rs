@@ -766,6 +766,7 @@ mod tests {
             git_branch: None,
             mouse_mode: MouseMode::None,
             mouse_sgr: false,
+            bell_count: 0,
         }
     }
 

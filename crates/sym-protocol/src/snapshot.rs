@@ -502,6 +502,9 @@ pub struct PaneSnapshot {
     pub agent_detail: String,
     /// Whether the foreground process is still running.
     pub running: bool,
+    /// Number of terminal bell (`\x07`) events seen in this pane.
+    #[serde(default)]
+    pub bell_count: u64,
 }
 
 impl PaneSnapshot {
@@ -854,6 +857,7 @@ mod tests {
             agent: AgentState::Idle,
             agent_detail: String::new(),
             running: true,
+            bell_count: 0,
         }
     }
 

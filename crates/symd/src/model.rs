@@ -245,6 +245,7 @@ impl Pane {
             agent: self.agent,
             agent_detail: self.agent_detail.clone(),
             running: self.running,
+            bell_count: 0,
         }
     }
 
