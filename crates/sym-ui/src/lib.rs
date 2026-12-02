@@ -1506,12 +1506,6 @@ impl Shell {
         if let Some(space) = self.active_space() {
             for (group_idx, group) in space.groups.iter().enumerate() {
                 let g_color = group_color_u32(theme, &group.color);
-                // High-contrast label on solid Chrome group pill.
-                let r = ((g_color >> 16) & 0xff) as f32;
-                let g = ((g_color >> 8) & 0xff) as f32;
-                let b = (g_color & 0xff) as f32;
-                let luma = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0;
-                let pill_fg = if luma > 0.52 { 0x0b0e14 } else { 0xffffff };
 
                 let gid_toggle = group.id.clone();
                 let gid_ren = group.id.clone();
@@ -1528,32 +1522,28 @@ impl Shell {
                     .collect();
                 let member_count = member_tabs.len();
 
-                let pill_label = if group.collapsed && member_count > 0 {
-                    format!("{} · {}", group.title, member_count)
-                } else {
-                    group.title.clone()
-                };
-
                 let gid_over = group.id.clone();
                 let gid_drop_grp = group.id.clone();
                 let drag_group = DraggedGroup {
                     group_id: group.id.clone(),
                     src_index: group_idx,
-                    title: pill_label.clone(),
+                    title: group.title.clone(),
                     color: g_color,
                 };
-                let pill = div()
+                let mut pill = div()
                     .id(SharedString::from(format!("grp-col-{}", group.id.0)))
                     .flex()
                     .flex_row()
                     .items_center()
-                    .h(px(25.0))
-                    .px(px(10.0))
-                    .gap(px(4.0))
+                    .h(px(26.0))
+                    .px(px(9.0))
+                    .gap(px(6.0))
                     .rounded(px(6.0))
-                    .bg(rgb(g_color))
+                    .bg(hsla_u32(g_color, 0.16))
+                    .border_1()
+                    .border_color(hsla_u32(g_color, 0.30))
                     .cursor_pointer()
-                    .hover(|s| s.opacity(0.9))
+                    .hover(|s| s.bg(hsla_u32(g_color, 0.24)))
                     .on_mouse_down(MouseButton::Left, |_, window, _| {
                         window.prevent_default();
                     })
@@ -1562,7 +1552,7 @@ impl Shell {
                             label: drag.title.clone(),
                             bg: drag.color,
                             border: p.accent,
-                            fg: pill_fg,
+                            fg: p.foreground,
                         })
                     })
                     .on_mouse_down(
@@ -1596,20 +1586,42 @@ impl Shell {
                     }))
                     .child(
                         div()
-                            .text_size(px(12.5))
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .text_color(rgb(pill_fg))
-                            .whitespace_nowrap()
-                            .child(shared(pill_label)),
+                            .w(px(7.0))
+                            .h(px(7.0))
+                            .rounded_full()
+                            .bg(rgb(g_color))
+                            .flex_shrink_0(),
                     )
-                    .test_observed();
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.foreground))
+                            .whitespace_nowrap()
+                            .child(shared(group.title.clone())),
+                    );
+
+                if group.collapsed && member_count > 0 {
+                    pill = pill.child(
+                        div()
+                            .px(px(5.0))
+                            .py(px(1.0))
+                            .rounded(px(4.0))
+                            .bg(hsla_u32(g_color, 0.22))
+                            .text_size(px(11.0))
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.foreground))
+                            .child(shared(member_count.to_string())),
+                    );
+                }
+
+                let pill = pill.test_observed();
 
                 let mut group_row = div()
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap(px(3.0))
-                    .px(px(2.0))
                     .child(pill);
 
                 for (tab_idx, tab) in member_tabs {
@@ -1628,12 +1640,17 @@ impl Shell {
                 let grp_container = div()
                     .id(SharedString::from(format!("grp-pill-{}", group.id.0)))
                     .flex()
-                    .flex_col()
+                    .flex_row()
+                    .items_center()
                     .flex_shrink_0()
-                    .justify_end()
-                    .gap(px(2.0))
+                    .px(px(3.0))
+                    .py(px(2.0))
+                    .rounded(px(9.0))
+                    .bg(hsla_u32(g_color, 0.08))
+                    .border_1()
+                    .border_color(hsla_u32(g_color, 0.22))
                     .drag_over::<DraggedTab>(move |style, _, _, _| {
-                        style.bg(hsla_u32(g_color, 0.14)).rounded(px(6.0))
+                        style.bg(hsla_u32(g_color, 0.18)).border_color(rgb(g_color))
                     })
                     .on_drop::<DraggedTab>(cx.listener(move |this, drag: &DraggedTab, _, cx| {
                         this.run_cmd(
@@ -1679,7 +1696,6 @@ impl Shell {
                         },
                     ))
                     .child(group_row)
-                    .child(div().w_full().h(px(2.5)).rounded_full().bg(rgb(g_color)))
                     .test_observed();
 
                 tabs_row = tabs_row.child(grp_container);
@@ -1961,15 +1977,12 @@ impl Shell {
             .iter()
             .find(|p| p.id == tab.focused)
             .and_then(|p| p.git_branch.as_deref())
-            .filter(|b| !b.is_empty());
-        let base_title = match focused_branch {
-            Some(branch) => format!("{} · {branch}", tab.title),
-            None => tab.title.clone(),
-        };
+            .filter(|b| !b.is_empty())
+            .map(str::to_string);
         let title = if tab.zoomed.is_some() {
-            format!("{base_title} Z")
+            format!("{} Z", tab.title)
         } else {
-            base_title
+            tab.title.clone()
         };
 
         let drag_payload = DraggedTab {
@@ -1979,22 +1992,44 @@ impl Shell {
             title: tab.title.clone(),
         };
 
+        let in_group = group_color.is_some();
+        let chip_h = if in_group { 26.0 } else { 30.0 };
+        let chip_px = if in_group { 10.0 } else { 11.0 };
+        let chip_radius = if in_group { 6.0 } else { 7.0 };
+
         let mut chip = div()
             .id(SharedString::from(format!("tab-{}", tab.id.0)))
             .flex()
             .flex_row()
             .items_center()
             .flex_shrink_0()
-            .gap(px(7.0))
-            .h(px(30.0))
-            .px(px(11.0))
-            .rounded(px(7.0))
+            .gap(px(6.5))
+            .h(px(chip_h))
+            .px(px(chip_px))
+            .rounded(px(chip_radius))
             .text_size(px(13.0))
-            .border_1()
-            .border_color(rgb(if active { p.border } else { p.chrome }))
-            .bg(rgb(if active { p.raised } else { p.chrome }))
-            .text_color(rgb(if active { p.foreground } else { p.muted }))
-            .hover(|s| s.bg(rgb(p.hover)))
+            .when(active, |d| {
+                d.font_weight(gpui_kit::FontWeight::MEDIUM)
+                    .bg(rgb(p.raised))
+                    .border_1()
+                    .border_color(if let Some(gc) = group_color {
+                        hsla_u32(gc, 0.45)
+                    } else {
+                        rgb(p.border).into()
+                    })
+                    .text_color(rgb(p.foreground))
+            })
+            .when(!active, |d| {
+                d.border_1()
+                    .border_color(hsla_u32(p.chrome, 0.0))
+                    .bg(if in_group {
+                        hsla_u32(p.chrome, 0.0)
+                    } else {
+                        rgb(p.chrome).into()
+                    })
+                    .text_color(rgb(p.muted))
+                    .hover(|s| s.bg(rgb(p.hover)).text_color(rgb(p.foreground)))
+            })
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, window, _| {
                 window.prevent_default();
@@ -2054,10 +2089,21 @@ impl Shell {
             }))
             .child(icon(
                 TERMINAL,
-                15.0,
-                group_color.unwrap_or(if active { p.muted } else { p.dim }),
+                14.5,
+                group_color.unwrap_or(if active { p.accent } else { p.dim }),
             ))
-            .child(div().max_w(px(170.0)).truncate().child(shared(title)));
+            .child(div().max_w(px(150.0)).truncate().child(shared(title)));
+
+        if let Some(branch) = focused_branch {
+            chip = chip.child(
+                div()
+                    .max_w(px(80.0))
+                    .truncate()
+                    .text_size(px(11.5))
+                    .text_color(rgb(p.dim))
+                    .child(shared(branch)),
+            );
+        }
 
         if needs_you {
             chip = chip.child(
