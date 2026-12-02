@@ -319,6 +319,10 @@ pub struct Shell {
     // Overlays.
     settings: settings::SettingsState,
     settings_window: Option<(gpui_kit::AnyWindowHandle, gpui_kit::Entity<SettingsWindow>)>,
+    cursor_style_override: Option<String>,
+    padding_override: Option<f32>,
+    min_contrast_override: Option<f32>,
+    scrollback_override: Option<usize>,
     prompt: Option<PromptState>,
     palette: Option<PaletteState>,
     context_menu: Option<menus::ContextMenuState>,
@@ -361,6 +365,10 @@ impl Shell {
             window_drag_pending: false,
             settings: settings::SettingsState::default(),
             settings_window: None,
+            cursor_style_override: None,
+            padding_override: None,
+            min_contrast_override: None,
+            scrollback_override: None,
             prompt: None,
             palette: None,
             context_menu: None,
@@ -402,6 +410,18 @@ impl Shell {
         self.daemon_seq = seq;
         self.connected = connected;
         self.snapshot = snapshot;
+        if let Some(style) = &self.cursor_style_override {
+            self.snapshot.theme.terminal.cursor_style = style.clone();
+        }
+        if let Some(pad) = self.padding_override {
+            self.snapshot.theme.terminal.padding = pad;
+        }
+        if let Some(contrast) = self.min_contrast_override {
+            self.snapshot.theme.terminal.min_contrast = contrast;
+        }
+        if let Some(scroll) = self.scrollback_override {
+            self.snapshot.theme.terminal.scrollback = scroll;
+        }
         self.themes = themes;
         self.status = if status == "connected" {
             String::new()
@@ -416,6 +436,15 @@ impl Shell {
         }
         if theme_changed {
             sync_kit_theme(&self.snapshot.theme, cx);
+        }
+        if let Some((_win, entity)) = &self.settings_window {
+            let synced_theme = self.snapshot.theme.clone();
+            let synced_themes = self.themes.clone();
+            entity.update(cx, |win, cx| {
+                win.theme = synced_theme;
+                win.themes = synced_themes;
+                cx.notify();
+            });
         }
         if font_changed {
             self.last_sent_sizes.clear();
@@ -773,7 +802,7 @@ impl Shell {
             titlebar: Some(TitlebarOptions {
                 title: Some("Settings".into()),
                 appears_transparent: true,
-                traffic_light_position: Some(point(px(14.0), px(14.0))),
+                traffic_light_position: Some(point(px(14.0), px(17.0))),
             }),
             is_movable: true,
             focus: true,
@@ -781,12 +810,17 @@ impl Shell {
             ..Default::default()
         };
 
-        if let Ok(handle) = gpui_kit::open_window(options, cx, |_, cx| {
-            cx.new(|_| SettingsWindow {
-                parent,
-                settings: settings_state,
-                theme,
-                themes,
+        if let Ok(handle) = gpui_kit::open_window(options, cx, |window, cx| {
+            cx.new(|cx| {
+                let focus_handle = cx.focus_handle();
+                window.focus(&focus_handle, cx);
+                SettingsWindow {
+                    parent,
+                    focus_handle,
+                    settings: settings_state,
+                    theme,
+                    themes,
+                }
             })
         }) {
             self.settings_window = Some(handle);
@@ -809,20 +843,24 @@ impl Shell {
                 self.sync_pane_sizes();
             }
             settings::SettingsAction::SetCursorStyle(style) => {
+                self.cursor_style_override = Some(style.clone());
                 self.snapshot.theme.terminal.cursor_style = style;
                 cx.notify();
             }
             settings::SettingsAction::SetPadding(padding) => {
+                self.padding_override = Some(padding);
                 self.snapshot.theme.terminal.padding = padding;
                 self.last_sent_sizes.clear();
                 self.sync_pane_sizes();
                 cx.notify();
             }
             settings::SettingsAction::SetMinContrast(contrast) => {
+                self.min_contrast_override = Some(contrast);
                 self.snapshot.theme.terminal.min_contrast = contrast;
                 cx.notify();
             }
             settings::SettingsAction::SetScrollback(lines) => {
+                self.scrollback_override = Some(lines);
                 self.snapshot.theme.terminal.scrollback = lines;
                 cx.notify();
             }
@@ -2242,7 +2280,7 @@ impl Shell {
             .pl(px(if collapsed {
                 6.0
             } else if mac_inset {
-                76.0
+                78.0
             } else {
                 14.0
             }))
@@ -2317,6 +2355,7 @@ impl Shell {
         // 2. Spaces block (top weight 1).
         let multi_space = self.snapshot.spaces.len() > 1;
         let mut spaces_list = div()
+            .id("spaces-scroll")
             .flex()
             .flex_col()
             .flex_1()
@@ -2324,7 +2363,7 @@ impl Shell {
             .px(px(if collapsed { 0.0 } else { 8.0 }))
             .pb(px(14.0))
             .gap(px(1.0))
-            .overflow_hidden();
+            .overflow_y_scroll();
 
         for (idx, space) in self.snapshot.spaces.iter().enumerate() {
             let active = self.ui_space.as_ref() == Some(&space.id);
@@ -2450,6 +2489,7 @@ impl Shell {
                 spaces_list = spaces_list.child(
                     div()
                         .w_full()
+                        .flex_shrink_0()
                         .flex()
                         .justify_center()
                         .child(chip.test_observed()),
@@ -2678,13 +2718,14 @@ impl Shell {
         }
 
         let mut agents_list = div()
+            .id("agents-scroll")
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
             .px(px(if collapsed { 0.0 } else { 8.0 }))
             .gap(px(1.0))
-            .overflow_hidden();
+            .overflow_y_scroll();
 
         if collapsed {
             for (idx, (_, _, pane)) in all_panes.iter().enumerate() {
@@ -2696,6 +2737,7 @@ impl Shell {
                         .id(SharedString::from(format!("agent-card-{}", pane.id.0)))
                         .mx(px(6.0))
                         .h(px(26.0))
+                        .flex_shrink_0()
                         .px(px(4.0))
                         .rounded(px(6.0))
                         .flex()
@@ -2887,6 +2929,7 @@ impl Shell {
             agents_list = agents_list.child(
                 div()
                     .my(px(6.0))
+                    .flex_shrink_0()
                     .p(px(10.0))
                     .rounded(px(8.0))
                     .bg(rgb(p.raised))
@@ -3032,7 +3075,8 @@ impl Shell {
                         .flex()
                         .flex_row()
                         .items_center()
-                        .h(px(26.0))
+                        .h(px(28.0))
+                        .flex_shrink_0()
                         .px(px(8.0))
                         .gap(px(7.0))
                         .rounded(px(6.0))
@@ -3064,17 +3108,26 @@ impl Shell {
                         .child(
                             div()
                                 .text_size(px(12.5))
+                                .font_weight(gpui_kit::FontWeight::MEDIUM)
                                 .text_color(rgb(p.foreground))
-                                .truncate()
+                                .flex_shrink_0()
                                 .child(shared(bx.name.clone())),
                         )
                         .child(
                             div()
                                 .flex_1()
+                                .min_w_0()
                                 .text_size(px(11.0))
                                 .text_color(rgb(p.dim))
                                 .truncate()
-                                .child(shared(format!("{} · {:?}", bx.host, bx.status))),
+                                .child(shared(bx.host.clone())),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(10.5))
+                                .text_color(rgb(dot_color))
+                                .child(shared(format!("{:?}", bx.status))),
                         ),
                 );
             }
@@ -3767,9 +3820,16 @@ impl Shell {
         }
     }
 
-    fn render_attention_popover(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+    fn render_attention_popover(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
         let theme = &self.snapshot.theme;
         let p = UiPalette::from_theme(theme);
+        let vp = window.viewport_size();
+        let vp_w: f32 = vp.width.into();
+        let vp_h: f32 = vp.height.into();
 
         let mut items = Vec::new();
         for space in &self.snapshot.spaces {
@@ -3782,7 +3842,14 @@ impl Shell {
             }
         }
 
-        let mut list = div().flex().flex_col().gap(px(8.0));
+        let mut list = div()
+            .id("attention-list-scroll")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .gap(px(8.0));
         if items.is_empty() {
             list = list.child(
                 div()
@@ -3814,6 +3881,7 @@ impl Shell {
                     div()
                         .flex()
                         .flex_col()
+                        .flex_shrink_0()
                         .gap(px(6.0))
                         .p(px(10.0))
                         .rounded(px(8.0))
@@ -4003,7 +4071,8 @@ impl Shell {
                     .top(px(46.0))
                     .right(px(12.0))
                     .w(px(380.0))
-                    .max_h(px(480.0))
+                    .max_w(px((vp_w - 24.0).max(260.0)))
+                    .max_h(px((vp_h - 64.0).clamp(180.0, 480.0)))
                     .p(px(12.0))
                     .rounded(px(12.0))
                     .bg(rgb(p.popover))
@@ -4081,7 +4150,7 @@ impl Shell {
         }
 
         if self.attention_open {
-            return Some(self.render_attention_popover(cx));
+            return Some(self.render_attention_popover(window, cx));
         }
 
         if let Some(pane_id) = self.confirm_close_pane.clone() {
@@ -4186,13 +4255,14 @@ impl Shell {
             let active_idx = palette.cursor.min(total.saturating_sub(1));
             let window_start = active_idx.saturating_sub(4);
             let window_end = (window_start + 9).min(total);
+            let vp = window.viewport_size();
+            let vp_h: f32 = vp.height.into();
 
             let mut list = div()
                 .id("palette-overlay")
-                .absolute()
-                .top(px(56.0))
-                .left(px(if self.sidebar_open { 290.0 } else { 110.0 }))
-                .w(px(500.0))
+                .w(px(520.0))
+                .max_w_full()
+                .max_h(px((vp_h - 84.0).max(200.0)))
                 .p(px(14.0))
                 .rounded(px(12.0))
                 .bg(rgb(p.popover))
@@ -4202,6 +4272,7 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     div()
                         .flex()
@@ -4304,16 +4375,33 @@ impl Shell {
                 list = list.child(rows);
             }
 
-            return Some(list.into_any_element());
+            return Some(
+                div()
+                    .id("palette-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .justify_center()
+                    .items_start()
+                    .pt(px(56.0))
+                    .px(px(16.0))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.palette = None;
+                            cx.notify();
+                        }),
+                    )
+                    .child(list)
+                    .into_any_element(),
+            );
         }
 
         if let Some(prompt) = &self.prompt {
             let modal = div()
                 .id("prompt-overlay")
-                .absolute()
-                .top(px(52.0))
-                .left(px(if self.sidebar_open { 280.0 } else { 92.0 }))
-                .w(px(360.0))
+                .w(px(380.0))
+                .max_w_full()
                 .p(px(14.0))
                 .rounded(px(10.0))
                 .bg(rgb(p.popover))
@@ -4323,6 +4411,7 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .gap(px(10.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     div()
                         .text_size(px(12.5))
@@ -4352,7 +4441,26 @@ impl Shell {
                         .text_color(rgb(p.dim))
                         .child(shared("Enter to confirm · Esc to cancel")),
                 );
-            return Some(modal.into_any_element());
+            return Some(
+                div()
+                    .id("prompt-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .justify_center()
+                    .items_start()
+                    .pt(px(64.0))
+                    .px(px(16.0))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.prompt = None;
+                            cx.notify();
+                        }),
+                    )
+                    .child(modal)
+                    .into_any_element(),
+            );
         }
 
         if self.settings.open {
@@ -5011,7 +5119,7 @@ pub fn herdr_window_options() -> WindowOptions {
         titlebar: Some(TitlebarOptions {
             title: None,
             appears_transparent: true,
-            traffic_light_position: Some(point(px(12.0), px(16.0))),
+            traffic_light_position: Some(point(px(14.0), px(17.0))),
         }),
         app_owns_titlebar_drag: true,
         ..Default::default()
@@ -5134,6 +5242,7 @@ pub fn bindings() -> Vec<KeyBinding> {
 
 struct SettingsWindow {
     parent: gpui_kit::WeakEntity<Shell>,
+    focus_handle: FocusHandle,
     settings: settings::SettingsState,
     theme: Theme,
     themes: Vec<String>,
@@ -5145,9 +5254,21 @@ impl Render for SettingsWindow {
         let themes = self.themes.clone();
         let settings_state = self.settings.clone();
         div()
+            .id("settings-window-root")
+            .track_focus(&self.focus_handle)
             .w_full()
             .h_full()
             .bg(rgb(UiPalette::from_theme(&theme).canvas))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let res = this.settings.handle_key(event);
+                if res.consumed {
+                    if let Some(settings::SettingsAction::Close) = res.action {
+                        window.remove_window();
+                        return;
+                    }
+                    cx.notify();
+                }
+            }))
             .child(settings::render_settings_window(
                 &settings_state,
                 &theme,

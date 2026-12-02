@@ -676,7 +676,7 @@ fn render_settings_inner<V: 'static>(
     let font_size = clamp_font_size(theme.fonts.mono_size);
 
     let left_pad = if standalone_window && cfg!(target_os = "macos") {
-        88.0
+        82.0
     } else {
         14.0
     };
@@ -747,12 +747,14 @@ fn render_settings_inner<V: 'static>(
     }
 
     let mut tab_bar = div()
+        .id("settings-tab-bar")
         .flex()
         .flex_row()
         .items_center()
         .gap(px(6.0))
         .px(px(14.0))
         .pb(px(10.0))
+        .overflow_x_scroll()
         .border_b_1()
         .border_color(rgb(p.border))
         .flex_shrink_0();
@@ -762,6 +764,7 @@ fn render_settings_inner<V: 'static>(
         tab_bar = tab_bar.child(
             div()
                 .id(tab.id())
+                .flex_shrink_0()
                 .px(px(10.0))
                 .py(px(5.0))
                 .rounded(px(7.0))
@@ -967,7 +970,8 @@ fn render_appearance_tab<V: 'static>(
     let mut list_col = div()
         .id("settings-themes-scroll")
         .w(px(214.0))
-        .h(px(408.0))
+        .h_full()
+        .min_h_0()
         .flex_shrink_0()
         .overflow_y_scroll()
         .p(px(6.0))
@@ -1050,6 +1054,8 @@ fn render_appearance_tab<V: 'static>(
     div()
         .flex()
         .flex_col()
+        .flex_1()
+        .min_h_0()
         .gap(px(10.0))
         .p(px(14.0))
         .child(toolbar)
@@ -1076,6 +1082,8 @@ fn render_appearance_tab<V: 'static>(
             div()
                 .flex()
                 .flex_row()
+                .flex_1()
+                .min_h_0()
                 .gap(px(12.0))
                 .min_w_0()
                 .child(list_col)
@@ -1200,20 +1208,11 @@ fn render_theme_inspector(
         ansi_bright_row = ansi_bright_row.child(render_swatch_cell(sw, p, true));
     }
 
-    div()
-        .id("settings-appearance-preview")
+    let content = div()
         .flex()
         .flex_col()
-        .flex_1()
-        .min_w_0()
-        .h(px(408.0))
-        .overflow_y_scroll()
-        .p(px(12.0))
+        .flex_shrink_0()
         .gap(px(10.0))
-        .rounded(px(9.0))
-        .bg(rgb(p.chrome))
-        .border_1()
-        .border_color(rgb(p.border))
         .child(
             div()
                 .flex()
@@ -1324,7 +1323,23 @@ fn render_theme_inspector(
                         )
                         .child(div().text_color(rgb(term_fg)).child(shared("· theme/v1"))),
                 ),
-        )
+        );
+
+    div()
+        .id("settings-appearance-preview")
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .min_h_0()
+        .overflow_y_scroll()
+        .p(px(12.0))
+        .rounded(px(9.0))
+        .bg(rgb(p.chrome))
+        .border_1()
+        .border_color(rgb(p.border))
+        .child(content)
         .into_any_element()
 }
 
@@ -1560,8 +1575,8 @@ fn render_typography_tab<V: 'static>(
 
     let mut font_list = div()
         .id("settings-fonts-scroll")
-        .h(px(244.0))
-        .flex_shrink_0()
+        .flex_1()
+        .min_h_0()
         .overflow_y_scroll()
         .p(px(6.0))
         .rounded(px(9.0))
@@ -1659,6 +1674,8 @@ fn render_typography_tab<V: 'static>(
     div()
         .flex()
         .flex_col()
+        .flex_1()
+        .min_h_0()
         .gap(px(10.0))
         .p(px(14.0))
         .child(controls_row)
@@ -1681,7 +1698,12 @@ fn render_terminal_tab<V: 'static>(
         ("bar", "Bar"),
         ("underline", "Underline"),
     ];
-    let mut cursor_row = div().flex().flex_row().items_center().gap(px(6.0));
+    let mut cursor_row = div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.0));
     for (val, label) in cursor_options {
         let active = term.cursor_style == val;
         let val_owned = val.to_string();
@@ -1712,7 +1734,12 @@ fn render_terminal_tab<V: 'static>(
     }
 
     let padding_options = [0.0_f32, 4.0, 8.0, 12.0, 16.0];
-    let mut padding_row = div().flex().flex_row().items_center().gap(px(6.0));
+    let mut padding_row = div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.0));
     for val in padding_options {
         let active = (term.padding - val).abs() < 0.1;
         padding_row = padding_row.child(
@@ -1748,7 +1775,12 @@ fn render_terminal_tab<V: 'static>(
         (4.5, "4.5:1"),
         (7.0, "7.0:1"),
     ];
-    let mut contrast_row = div().flex().flex_row().items_center().gap(px(6.0));
+    let mut contrast_row = div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.0));
     for (val, label) in contrast_options {
         let active = (term.min_contrast - val).abs() < 0.05;
         contrast_row = contrast_row.child(
@@ -1785,7 +1817,12 @@ fn render_terminal_tab<V: 'static>(
         (50_000, "50k"),
         (100_000, "100k"),
     ];
-    let mut scrollback_row = div().flex().flex_row().items_center().gap(px(6.0));
+    let mut scrollback_row = div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.0));
     for (val, label) in scrollback_options {
         let active = term.scrollback == val;
         scrollback_row = scrollback_row.child(
@@ -1818,6 +1855,7 @@ fn render_terminal_tab<V: 'static>(
         div()
             .flex()
             .flex_col()
+            .flex_shrink_0()
             .gap(px(8.0))
             .p(px(14.0))
             .rounded(px(9.0))
@@ -2020,15 +2058,22 @@ fn render_agents_tab<V: 'static>(
         );
     }
 
+    let list = list.flex_shrink_0();
     div()
+        .id("settings-agents-scroll")
         .flex()
         .flex_col()
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .p(px(14.0))
         .gap(px(12.0))
         .child(list)
         .child(
             div()
                 .flex()
                 .flex_row()
+                .flex_shrink_0()
                 .items_center()
                 .justify_between()
                 .pt(px(4.0))
@@ -2071,7 +2116,8 @@ fn render_agents_tab<V: 'static>(
 fn render_shortcuts_tab(p: &UiPalette) -> AnyElement {
     let mut scroll = div()
         .id("settings-shortcuts-scroll")
-        .h(px(416.0))
+        .flex_1()
+        .min_h_0()
         .overflow_y_scroll()
         .p(px(14.0))
         .flex()
@@ -2082,6 +2128,7 @@ fn render_shortcuts_tab(p: &UiPalette) -> AnyElement {
         let mut card = div()
             .flex()
             .flex_col()
+            .flex_shrink_0()
             .p(px(10.0))
             .gap(px(4.0))
             .rounded(px(9.0))
