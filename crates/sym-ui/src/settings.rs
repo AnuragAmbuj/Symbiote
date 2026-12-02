@@ -199,8 +199,14 @@ impl SettingsState {
                     action: Some(SettingsAction::Close),
                 };
             }
-            "tab" => {
+            "tab" if event.keystroke.modifiers.control => {
                 self.tab = self.tab.next();
+            }
+            "tab" => {
+                return SettingsKeyResult {
+                    consumed: false,
+                    action: None,
+                };
             }
             "backspace" => {
                 if let Some(query) = self.active_query_mut() {
@@ -2282,15 +2288,9 @@ mod tests {
         state.handle_key(&key_event("backspace", None));
         assert_eq!(state.theme_query, "t");
 
-        state.handle_key(&key_event("tab", None));
-        assert_eq!(state.tab, SettingsTab::Typography);
-        state.handle_key(&key_event("s", Some("s")));
-        assert_eq!(state.font_query, "s");
-
-        state.handle_key(&key_event("tab", None));
-        assert_eq!(state.tab, SettingsTab::Terminal);
-        state.handle_key(&key_event("tab", None));
-        assert_eq!(state.tab, SettingsTab::Agents);
+        let tab_res = state.handle_key(&key_event("tab", None));
+        assert!(!tab_res.consumed);
+        assert_eq!(state.tab, SettingsTab::Appearance);
 
         let res = state.handle_key(&key_event("escape", None));
         assert!(res.consumed);
