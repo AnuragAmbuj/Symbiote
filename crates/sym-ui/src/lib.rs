@@ -5007,7 +5007,7 @@ impl Render for SettingsWindow {
             .w_full()
             .h_full()
             .bg(rgb(UiPalette::from_theme(&theme).canvas))
-            .child(settings::render_settings_modal(
+            .child(settings::render_settings_window(
                 &settings_state,
                 &theme,
                 &themes,

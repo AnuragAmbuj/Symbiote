@@ -624,18 +624,52 @@ pub fn render_settings_modal<V: 'static>(
     on_state: impl Fn(&mut V) -> &mut SettingsState + Copy + 'static,
     on_action: impl Fn(&mut V, SettingsAction, &mut Context<V>) + Copy + 'static,
 ) -> AnyElement {
+    render_settings_inner(state, theme, themes, window, cx, on_state, on_action, false)
+}
+
+/// Render Settings filling a dedicated native OS window.
+pub fn render_settings_window<V: 'static>(
+    state: &SettingsState,
+    theme: &Theme,
+    themes: &[String],
+    window: &Window,
+    cx: &mut Context<V>,
+    on_state: impl Fn(&mut V) -> &mut SettingsState + Copy + 'static,
+    on_action: impl Fn(&mut V, SettingsAction, &mut Context<V>) + Copy + 'static,
+) -> AnyElement {
+    render_settings_inner(state, theme, themes, window, cx, on_state, on_action, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_settings_inner<V: 'static>(
+    state: &SettingsState,
+    theme: &Theme,
+    themes: &[String],
+    window: &Window,
+    cx: &mut Context<V>,
+    on_state: impl Fn(&mut V) -> &mut SettingsState + Copy + 'static,
+    on_action: impl Fn(&mut V, SettingsAction, &mut Context<V>) + Copy + 'static,
+    standalone_window: bool,
+) -> AnyElement {
     let p = UiPalette::from_theme(theme);
     let text_sys = window.text_system();
     let resolved_font = resolve_mono_font(&theme.fonts.mono, text_sys).to_string();
     let font_size = clamp_font_size(theme.fonts.mono_size);
 
-    let header = div()
+    let left_pad = if standalone_window && cfg!(target_os = "macos") {
+        80.0
+    } else {
+        14.0
+    };
+
+    let mut header = div()
         .flex()
         .flex_row()
         .items_center()
         .justify_between()
         .h(px(46.0))
-        .px(px(14.0))
+        .pl(px(left_pad))
+        .pr(px(14.0))
         .flex_shrink_0()
         .child(
             div()
@@ -669,8 +703,10 @@ pub fn render_settings_modal<V: 'static>(
                             theme.name, resolved_font, font_size
                         ))),
                 ),
-        )
-        .child(
+        );
+
+    if !standalone_window {
+        header = header.child(
             div()
                 .id("settings-close-btn")
                 .w(px(26.0))
@@ -689,6 +725,7 @@ pub fn render_settings_modal<V: 'static>(
                 .child(icon(CLOSE, 12.0, p.dim))
                 .test_observed(),
         );
+    }
 
     let mut tab_bar = div()
         .flex()
@@ -756,6 +793,21 @@ pub fn render_settings_modal<V: 'static>(
         SettingsTab::Agents => render_agents_tab(&p, cx, on_action),
         SettingsTab::Shortcuts => render_shortcuts_tab(&p),
     };
+
+    if standalone_window {
+        return div()
+            .id("settings-window")
+            .w_full()
+            .h_full()
+            .bg(rgb(p.popover))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(header)
+            .child(tab_bar)
+            .child(body)
+            .into_any_element();
+    }
 
     div()
         .id("settings-modal")
