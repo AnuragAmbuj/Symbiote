@@ -2874,6 +2874,64 @@ impl Shell {
             }
         }
 
+        let has_any_agents = !self.snapshot.spaces.is_empty()
+            && self
+                .snapshot
+                .spaces
+                .iter()
+                .flat_map(|s| &s.tabs)
+                .flat_map(|t| &t.panes)
+                .any(|p| p.agent != AgentState::Idle);
+        if !collapsed && !has_any_agents {
+            agents_list = agents_list.child(
+                div()
+                    .mx(px(4.0))
+                    .my(px(6.0))
+                    .p(px(10.0))
+                    .rounded(px(8.0))
+                    .bg(rgb(p.raised))
+                    .border_1()
+                    .border_color(rgb(p.border))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.foreground))
+                            .child(shared("No active agents")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(p.dim))
+                            .child(shared("Connect an AI coding agent or start one in a pane.")),
+                    )
+                    .child(
+                        div()
+                            .id("empty-connect-agents-btn")
+                            .mt(px(2.0))
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .rounded(px(6.0))
+                            .bg(hsla_u32(p.accent, 0.16))
+                            .border_1()
+                            .border_color(hsla_u32(p.accent, 0.35))
+                            .text_size(px(11.5))
+                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                            .text_color(rgb(p.foreground))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(hsla_u32(p.accent, 0.24)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_settings_window(settings::SettingsTab::Agents, cx);
+                                cx.notify();
+                            }))
+                            .child(shared("Connect Agents")),
+                    ),
+            );
+        }
+
         let agents_section = div()
             .flex()
             .flex_col()
@@ -3017,6 +3075,55 @@ impl Shell {
                                 .text_color(rgb(p.dim))
                                 .truncate()
                                 .child(shared(bx.host.clone())),
+                        ),
+                );
+            }
+
+            if self.snapshot.boxes.is_empty() {
+                rows = rows.child(
+                    div()
+                        .mt(px(4.0))
+                        .p(px(10.0))
+                        .rounded(px(8.0))
+                        .bg(rgb(p.raised))
+                        .border_1()
+                        .border_color(rgb(p.border))
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                .text_color(rgb(p.foreground))
+                                .child(shared("No remote boxes")),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(rgb(p.dim))
+                                .child(shared("Add an SSH host to run spaces remotely.")),
+                        )
+                        .child(
+                            div()
+                                .id("empty-add-box-btn")
+                                .mt(px(2.0))
+                                .px(px(10.0))
+                                .py(px(5.0))
+                                .rounded(px(6.0))
+                                .bg(hsla_u32(p.accent, 0.16))
+                                .border_1()
+                                .border_color(hsla_u32(p.accent, 0.35))
+                                .text_size(px(11.5))
+                                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                .text_color(rgb(p.foreground))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(hsla_u32(p.accent, 0.24)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.open_prompt(PromptKind::NewBoxName, "Remote box name", "");
+                                    cx.notify();
+                                }))
+                                .child(shared("Add Remote Box")),
                         ),
                 );
             }
