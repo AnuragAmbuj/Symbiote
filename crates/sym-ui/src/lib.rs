@@ -1542,13 +1542,14 @@ impl Shell {
         let attention_count = self.snapshot.needing_input();
 
         let mut tabs_row = div()
+            .id("tabs-scroll-row")
             .flex()
             .flex_row()
             .flex_1()
             .items_center()
             .gap(px(5.0))
             .min_w_0()
-            .overflow_hidden()
+            .overflow_x_scroll()
             .when(!self.sidebar_open, |row| {
                 let mac_inset = cfg!(target_os = "macos") && !window.is_fullscreen();
                 row.pl(px(if mac_inset { 78.0 } else { 4.0 })).child(
@@ -3768,97 +3769,111 @@ impl Shell {
                                     .child(shared(snippet)),
                             )
                         })
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(6.0))
-                                .child(
-                                    div()
-                                        .id(SharedString::from(format!("attn-yes-{}", pane.id.0)))
-                                        .px(px(10.0))
-                                        .py(px(4.0))
-                                        .rounded(px(6.0))
-                                        .bg(rgb(p.done))
-                                        .text_size(px(11.5))
-                                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                        .text_color(rgb(0x0b0e14))
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.run_cmd(
-                                                "pane.send",
-                                                &[
-                                                    ("pane", pid_yes.0.clone()),
-                                                    ("text", "y\r".to_string()),
-                                                ],
-                                            );
-                                            this.run_cmd(
-                                                "agent.status",
-                                                &[
-                                                    ("pane", pid_yes.0.clone()),
-                                                    ("state", "working".to_string()),
-                                                    ("detail", "approved".to_string()),
-                                                ],
-                                            );
-                                            cx.notify();
-                                        }))
-                                        .child(shared("Approve (y)")),
-                                )
-                                .child(
-                                    div()
-                                        .id(SharedString::from(format!("attn-no-{}", pane.id.0)))
-                                        .px(px(10.0))
-                                        .py(px(4.0))
-                                        .rounded(px(6.0))
-                                        .bg(hsla_u32(p.blocked, 0.2))
-                                        .text_size(px(11.5))
-                                        .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                        .text_color(rgb(p.blocked))
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.run_cmd(
-                                                "pane.send",
-                                                &[
-                                                    ("pane", pid_no.0.clone()),
-                                                    ("text", "n\r".to_string()),
-                                                ],
-                                            );
-                                            this.run_cmd(
-                                                "agent.status",
-                                                &[
-                                                    ("pane", pid_no.0.clone()),
-                                                    ("state", "working".to_string()),
-                                                    ("detail", "rejected".to_string()),
-                                                ],
-                                            );
-                                            cx.notify();
-                                        }))
-                                        .child(shared("Reject (n)")),
-                                )
-                                .child(
-                                    div()
-                                        .id(SharedString::from(format!("attn-enter-{}", pane.id.0)))
-                                        .px(px(8.0))
-                                        .py(px(4.0))
-                                        .rounded(px(6.0))
-                                        .bg(rgb(p.hover))
-                                        .text_size(px(11.5))
-                                        .text_color(rgb(p.foreground))
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.run_cmd(
-                                                "pane.send_keys",
-                                                &[
-                                                    ("pane", pid_enter.0.clone()),
-                                                    ("keys", "enter".to_string()),
-                                                ],
-                                            );
-                                            cx.notify();
-                                        }))
-                                        .child(shared("⏎")),
-                                ),
-                        ),
+                        .when(pane.agent == AgentState::NeedsInput, |col| {
+                            col.child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "attn-yes-{}",
+                                                pane.id.0
+                                            )))
+                                            .px(px(10.0))
+                                            .py(px(4.0))
+                                            .rounded(px(6.0))
+                                            .bg(rgb(p.done))
+                                            .text_size(px(11.5))
+                                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                            .text_color(rgb(0x0b0e14))
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.run_cmd(
+                                                    "pane.send",
+                                                    &[
+                                                        ("pane", pid_yes.0.clone()),
+                                                        ("text", "y\r".to_string()),
+                                                    ],
+                                                );
+                                                this.run_cmd(
+                                                    "agent.status",
+                                                    &[
+                                                        ("pane", pid_yes.0.clone()),
+                                                        ("state", "working".to_string()),
+                                                        ("detail", "approved".to_string()),
+                                                    ],
+                                                );
+                                                cx.notify();
+                                            }))
+                                            .child(shared("Approve (y)")),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "attn-no-{}",
+                                                pane.id.0
+                                            )))
+                                            .px(px(10.0))
+                                            .py(px(4.0))
+                                            .rounded(px(6.0))
+                                            .bg(hsla_u32(p.blocked, 0.2))
+                                            .text_size(px(11.5))
+                                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                            .text_color(rgb(p.blocked))
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.run_cmd(
+                                                    "pane.send",
+                                                    &[
+                                                        ("pane", pid_no.0.clone()),
+                                                        ("text", "n\r".to_string()),
+                                                    ],
+                                                );
+                                                this.run_cmd(
+                                                    "agent.status",
+                                                    &[
+                                                        ("pane", pid_no.0.clone()),
+                                                        ("state", "working".to_string()),
+                                                        ("detail", "rejected".to_string()),
+                                                    ],
+                                                );
+                                                cx.notify();
+                                            }))
+                                            .child(shared("Reject (n)")),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "attn-enter-{}",
+                                                pane.id.0
+                                            )))
+                                            .px(px(8.0))
+                                            .py(px(4.0))
+                                            .rounded(px(6.0))
+                                            .bg(rgb(p.hover))
+                                            .text_size(px(11.5))
+                                            .text_color(rgb(p.foreground))
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.run_cmd(
+                                                    "pane.send_keys",
+                                                    &[
+                                                        ("pane", pid_enter.0.clone()),
+                                                        ("keys", "enter".to_string()),
+                                                    ],
+                                                );
+                                                cx.notify();
+                                            }))
+                                            .child(shared("⏎")),
+                                    ),
+                            )
+                        }),
                 );
             }
         }
