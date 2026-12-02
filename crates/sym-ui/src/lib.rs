@@ -1956,10 +1956,20 @@ impl Shell {
         let tab_title_init = tab.title.clone();
         let tab_id_close = tab.id.clone();
 
+        let focused_branch = tab
+            .panes
+            .iter()
+            .find(|p| p.id == tab.focused)
+            .and_then(|p| p.git_branch.as_deref())
+            .filter(|b| !b.is_empty());
+        let base_title = match focused_branch {
+            Some(branch) => format!("{} · {branch}", tab.title),
+            None => tab.title.clone(),
+        };
         let title = if tab.zoomed.is_some() {
-            format!("{} Z", tab.title)
+            format!("{base_title} Z")
         } else {
-            tab.title.clone()
+            base_title
         };
 
         let drag_payload = DraggedTab {
@@ -2934,41 +2944,102 @@ impl Shell {
                 .child(rows)
         });
 
-        // 4. Footer block (69px high).
+        // 4. Footer icon-first action bar.
         let footer = div()
             .flex()
-            .flex_col()
-            .h(px(69.0))
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .h(px(40.0))
             .flex_shrink_0()
             .bg(rgb(p.chrome))
             .border_t_1()
             .border_color(rgb(p.border))
-            .px(px(if collapsed { 0.0 } else { 8.0 }))
-            .pt(px(4.0))
-            .pb(px(8.0))
-            .when(collapsed, |el| el.items_center())
+            .px(px(10.0))
             .child(
                 div()
                     .id("footer-new-space-btn")
-                    .flex()
-                    .flex_row()
-                    .items_center()
+                    .w(px(30.0))
                     .h(px(28.0))
-                    .px(px(if collapsed { 0.0 } else { 8.0 }))
-                    .w(px(if collapsed { 32.0 } else { 252.0 }))
-                    .when(collapsed, |el| el.justify_center())
-                    .gap(px(9.0))
-                    .rounded(px(8.0))
-                    .text_size(px(13.0))
-                    .text_color(rgb(p.dim))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(7.0))
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(p.hover)).text_color(rgb(p.foreground)))
+                    .hover(|s| s.bg(rgb(p.hover)))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.open_prompt(PromptKind::NewSpace, "New space", "");
                         cx.notify();
                     }))
-                    .child(icon(PLUS, 14.0, p.dim))
-                    .when(!collapsed, |el| el.child(shared("New space"))),
+                    .child(icon(PLUS, 14.0, p.muted)),
+            )
+            .child(
+                div()
+                    .id("footer-new-box-btn")
+                    .w(px(30.0))
+                    .h(px(28.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(7.0))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(p.hover)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_prompt(PromptKind::NewBoxName, "New remote box (name)", "");
+                        cx.notify();
+                    }))
+                    .child(icon(MONITOR, 14.0, p.muted)),
+            )
+            .child(
+                div()
+                    .id("footer-split-right-btn")
+                    .w(px(30.0))
+                    .h(px(28.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(7.0))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(p.hover)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.split_pane(None, "right");
+                        cx.notify();
+                    }))
+                    .child(icon(SPLIT_RIGHT, 14.0, p.muted)),
+            )
+            .child(
+                div()
+                    .id("footer-split-down-btn")
+                    .w(px(30.0))
+                    .h(px(28.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(7.0))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(p.hover)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.split_pane(None, "down");
+                        cx.notify();
+                    }))
+                    .child(icon(SPLIT_DOWN, 14.0, p.muted)),
+            )
+            .child(
+                div()
+                    .id("footer-palette-btn")
+                    .w(px(30.0))
+                    .h(px(28.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(7.0))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(p.hover)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_palette();
+                        cx.notify();
+                    }))
+                    .child(icon(SEARCH, 14.0, p.muted)),
             );
 
         div()
@@ -3377,7 +3448,7 @@ impl Shell {
                     cx.notify();
                 }),
             )
-            .child(header.test_observed())
+            .when(multi_pane, |card| card.child(header.test_observed()))
             .child(grid_wrap)
             .into_any_element()
     }
@@ -5196,7 +5267,7 @@ mod tests {
             );
 
             // 3. Pane header right-click -> Escape dismiss.
-            window.right_click("pane-head-p1", cx);
+            window.right_click("grid-p1", cx);
             assert!(window.try_find("context-menu-card").is_some());
             window.press("escape", cx);
             assert!(window.try_find("context-menu-card").is_none());
