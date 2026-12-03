@@ -514,6 +514,9 @@ impl Workspace {
                 name: b.name.clone(),
                 host: b.host.clone(),
                 port: b.port,
+                identity_file: b.identity_file.clone(),
+                has_password: b.has_password,
+                auto_reconnect: b.auto_reconnect,
             })
             .collect();
         PersistedState {
@@ -550,6 +553,9 @@ impl Workspace {
                 port: p_box.port,
                 status: sym_protocol::RemoteBoxStatus::Disconnected,
                 detail: String::new(),
+                identity_file: p_box.identity_file,
+                has_password: p_box.has_password,
+                auto_reconnect: p_box.auto_reconnect,
             });
         }
 
@@ -1086,7 +1092,7 @@ impl Workspace {
         cwd: Option<PathBuf>,
         remote_box: Option<&str>,
     ) -> Result<Pane, String> {
-        let (program, args) = match remote_box {
+        let (program, args, env) = match remote_box {
             Some(box_id) => {
                 let b = self
                     .boxes
@@ -1098,10 +1104,47 @@ impl Workspace {
                     args.push("-p".to_string());
                     args.push(port.to_string());
                 }
+                if let Some(key) = b.identity_file.as_deref().filter(|s| !s.trim().is_empty()) {
+                    let expanded = if let Some(rest) = key.strip_prefix("~/") {
+                        let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+                        format!("{home}/{rest}")
+                    } else {
+                        key.to_string()
+                    };
+                    args.push("-i".to_string());
+                    args.push(expanded);
+                }
+                if b.auto_reconnect {
+                    let ctrl_dir = crate::keyring::ensure_control_dir();
+                    args.extend([
+                        "-o".to_string(),
+                        "ServerAliveInterval=30".to_string(),
+                        "-o".to_string(),
+                        "ServerAliveCountMax=3".to_string(),
+                        "-o".to_string(),
+                        "ControlMaster=auto".to_string(),
+                        "-o".to_string(),
+                        format!("ControlPath={}/%C", ctrl_dir.display()),
+                        "-o".to_string(),
+                        "ControlPersist=10m".to_string(),
+                    ]);
+                }
                 args.push(b.host.clone());
-                (Some("ssh".to_string()), args)
+                let mut env = Vec::new();
+                if b.has_password
+                    && let Ok(askpass) = crate::keyring::ensure_askpass_script()
+                {
+                    env.push((
+                        "SSH_ASKPASS".to_string(),
+                        askpass.to_string_lossy().into_owned(),
+                    ));
+                    env.push(("SSH_ASKPASS_REQUIRE".to_string(), "force".to_string()));
+                    env.push(("DISPLAY".to_string(), "symbiote:0".to_string()));
+                    env.push(("SYMBIOTE_KEYRING_BOX".to_string(), b.id.clone()));
+                }
+                (Some("ssh".to_string()), args, env)
             }
-            None => (None, Vec::new()),
+            None => (None, Vec::new(), Vec::new()),
         };
         let spec = SpawnSpec {
             cols: DEFAULT_COLS as u16,
@@ -1111,6 +1154,7 @@ impl Workspace {
             args,
             pane_id: Some(id.0.clone()),
             socket: Some(self.socket.clone()),
+            env,
         };
         let mut spawned = self.host.spawn(&spec)?;
         let reader = spawned.reader.take();
@@ -1300,7 +1344,21 @@ impl Workspace {
                             .map_err(|_| format!("invalid port `{port_str}`"))?,
                     )
                 };
+                let identity_raw = arg("identity_file");
+                let identity_file = if identity_raw.trim().is_empty() {
+                    None
+                } else {
+                    Some(identity_raw.trim().to_string())
+                };
+                let password = arg("password");
+                let auto_reconnect = arg("auto_reconnect") == "true";
                 let id = self.id("box");
+                let has_password = if !password.is_empty() {
+                    crate::keyring::store_password(&id, &password)?;
+                    true
+                } else {
+                    false
+                };
                 let entry = RemoteBoxSnapshot {
                     id: id.clone(),
                     name,
@@ -1308,6 +1366,9 @@ impl Workspace {
                     port,
                     status: RemoteBoxStatus::Disconnected,
                     detail: String::new(),
+                    identity_file,
+                    has_password,
+                    auto_reconnect,
                 };
                 self.boxes.push(entry);
                 self.touch();
@@ -1326,6 +1387,7 @@ impl Workspace {
                     .position(|b| b.id == box_id)
                     .ok_or_else(|| format!("unknown box `{box_id}`"))?;
                 self.boxes.remove(idx);
+                crate::keyring::delete_password(&box_id);
                 for space in &mut self.spaces {
                     if space.remote_box.as_deref() == Some(box_id.as_str()) {
                         space.remote_box = None;

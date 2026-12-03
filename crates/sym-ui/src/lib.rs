@@ -132,8 +132,6 @@ enum PromptKind {
     RenameTabGroup(TabGroupId),
     RenameTab(TabId),
     RenamePane(PaneId),
-    NewBoxName,
-    NewBoxHost(String),
 }
 
 #[derive(Clone, Debug)]
@@ -142,6 +140,97 @@ struct PromptState {
     label: String,
     value: String,
     color: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RemoteBoxAuthMode {
+    Key,
+    Password,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RemoteBoxField {
+    Name,
+    Host,
+    Port,
+    IdentityFile,
+    Password,
+}
+
+#[derive(Clone, Debug)]
+struct RemoteBoxDialogState {
+    name: String,
+    host: String,
+    port: String,
+    auth: RemoteBoxAuthMode,
+    identity_file: String,
+    password: String,
+    auto_reconnect: bool,
+    focused: RemoteBoxField,
+    error: Option<String>,
+}
+
+impl Default for RemoteBoxDialogState {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            host: String::new(),
+            port: "22".to_string(),
+            auth: RemoteBoxAuthMode::Key,
+            identity_file: String::new(),
+            password: String::new(),
+            auto_reconnect: true,
+            focused: RemoteBoxField::Name,
+            error: None,
+        }
+    }
+}
+
+impl RemoteBoxDialogState {
+    fn next_field(&mut self, forward: bool) {
+        let order: &[RemoteBoxField] = match self.auth {
+            RemoteBoxAuthMode::Key => &[
+                RemoteBoxField::Name,
+                RemoteBoxField::Host,
+                RemoteBoxField::Port,
+                RemoteBoxField::IdentityFile,
+            ],
+            RemoteBoxAuthMode::Password => &[
+                RemoteBoxField::Name,
+                RemoteBoxField::Host,
+                RemoteBoxField::Port,
+                RemoteBoxField::Password,
+            ],
+        };
+        let pos = order.iter().position(|f| *f == self.focused).unwrap_or(0);
+        let next = if forward {
+            (pos + 1) % order.len()
+        } else {
+            (pos + order.len() - 1) % order.len()
+        };
+        self.focused = order[next];
+    }
+
+    fn active_value_mut(&mut self) -> &mut String {
+        match self.focused {
+            RemoteBoxField::Name => &mut self.name,
+            RemoteBoxField::Host => &mut self.host,
+            RemoteBoxField::Port => &mut self.port,
+            RemoteBoxField::IdentityFile => &mut self.identity_file,
+            RemoteBoxField::Password => &mut self.password,
+        }
+    }
+
+    fn push_str(&mut self, text: &str) {
+        self.error = None;
+        let clean: String = text.chars().filter(|c| *c != '\r' && *c != '\n').collect();
+        if self.focused == RemoteBoxField::Port {
+            let digits: String = clean.chars().filter(|c| c.is_ascii_digit()).collect();
+            self.port.push_str(&digits);
+        } else {
+            self.active_value_mut().push_str(&clean);
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -326,6 +415,7 @@ pub struct Shell {
     padding_override: Option<f32>,
     min_contrast_override: Option<f32>,
     scrollback_override: Option<usize>,
+    remote_box_dialog: Option<RemoteBoxDialogState>,
     prompt: Option<PromptState>,
     palette: Option<PaletteState>,
     context_menu: Option<menus::ContextMenuState>,
@@ -372,6 +462,7 @@ impl Shell {
             padding_override: None,
             min_contrast_override: None,
             scrollback_override: None,
+            remote_box_dialog: None,
             prompt: None,
             palette: None,
             context_menu: None,
@@ -803,11 +894,31 @@ impl Shell {
         }
     }
 
+    fn open_remote_box_dialog(&mut self) {
+        self.settings.close();
+        self.palette = None;
+        self.prompt = None;
+        self.context_menu = None;
+        self.attention_open = false;
+        self.remote_box_dialog = Some(RemoteBoxDialogState::default());
+    }
+
     fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
         if let Some(item) = cx.read_from_clipboard()
             && let Some(text) = item.text()
         {
-            self.send_text(&text);
+            if let Some(dialog) = self.remote_box_dialog.as_mut() {
+                dialog.push_str(&text);
+            } else if let Some(prompt) = self.prompt.as_mut() {
+                let clean: String = text.chars().filter(|c| *c != '\r' && *c != '\n').collect();
+                prompt.value.push_str(&clean);
+            } else if let Some(palette) = self.palette.as_mut() {
+                let clean: String = text.chars().filter(|c| *c != '\r' && *c != '\n').collect();
+                palette.query.push_str(&clean);
+                palette.cursor = 0;
+            } else {
+                self.send_text(&text);
+            }
         }
     }
 
@@ -1464,7 +1575,7 @@ impl Shell {
                 self.open_settings(settings::SettingsTab::Appearance);
             }
             PaletteAction::AddRemoteBox => {
-                self.open_prompt(PromptKind::NewBoxName, "Remote box name", "");
+                self.open_remote_box_dialog();
             }
             PaletteAction::SetTheme(name) => self.run_cmd("theme.set", &[("name", name)]),
         }
@@ -1550,13 +1661,88 @@ impl Shell {
             PromptKind::RenamePane(pane) => {
                 self.run_cmd("pane.rename", &[("pane", pane.0), ("title", value)]);
             }
-            PromptKind::NewBoxName => {
-                self.open_prompt(PromptKind::NewBoxHost(value), "Remote host (user@host)", "");
+        }
+    }
+
+    fn submit_remote_box_dialog(&mut self) {
+        let Some(mut dialog) = self.remote_box_dialog.take() else {
+            return;
+        };
+        let name = dialog.name.trim().to_string();
+        let host = dialog.host.trim().to_string();
+        let port = dialog.port.trim().to_string();
+        if name.is_empty() || host.is_empty() {
+            dialog.error = Some("Name and SSH host are required.".to_string());
+            dialog.focused = if name.is_empty() {
+                RemoteBoxField::Name
+            } else {
+                RemoteBoxField::Host
+            };
+            self.remote_box_dialog = Some(dialog);
+            return;
+        }
+        let port_val = if port.is_empty() {
+            "22".to_string()
+        } else if port.parse::<u16>().is_ok() {
+            port
+        } else {
+            dialog.error = Some("Port must be between 1 and 65535.".to_string());
+            dialog.focused = RemoteBoxField::Port;
+            self.remote_box_dialog = Some(dialog);
+            return;
+        };
+        let mut args = vec![
+            ("name", name),
+            ("host", host),
+            ("port", port_val),
+            (
+                "auto_reconnect",
+                if dialog.auto_reconnect {
+                    "true"
+                } else {
+                    "false"
+                }
+                .to_string(),
+            ),
+        ];
+        match dialog.auth {
+            RemoteBoxAuthMode::Key => {
+                let key = dialog.identity_file.trim().to_string();
+                if !key.is_empty() {
+                    args.push(("identity_file", key));
+                }
             }
-            PromptKind::NewBoxHost(name) => {
-                self.run_cmd("box.add", &[("name", name), ("host", value)]);
+            RemoteBoxAuthMode::Password => {
+                if !dialog.password.is_empty() {
+                    args.push(("password", dialog.password));
+                }
             }
         }
+        self.run_cmd("box.add", &args);
+    }
+
+    fn handle_remote_box_key(&mut self, event: &KeyDownEvent) -> bool {
+        let Some(dialog) = self.remote_box_dialog.as_mut() else {
+            return false;
+        };
+        match event.keystroke.key.as_str() {
+            "escape" => self.remote_box_dialog = None,
+            "tab" => dialog.next_field(!event.keystroke.modifiers.shift),
+            "enter" => self.submit_remote_box_dialog(),
+            "backspace" => {
+                dialog.error = None;
+                dialog.active_value_mut().pop();
+            }
+            _ => {
+                if !event.keystroke.modifiers.platform
+                    && !event.keystroke.modifiers.control
+                    && let Some(ch) = event.keystroke.key_char.as_deref()
+                {
+                    dialog.push_str(ch);
+                }
+            }
+        }
+        true
     }
 
     fn handle_prompt_key(&mut self, event: &KeyDownEvent) -> bool {
@@ -3288,7 +3474,7 @@ impl Shell {
                                 .cursor_pointer()
                                 .hover(|s| s.bg(hsla_u32(p.accent, 0.24)))
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.open_prompt(PromptKind::NewBoxName, "Remote box name", "");
+                                    this.open_remote_box_dialog();
                                     cx.notify();
                                 }))
                                 .child(shared("Add Remote Box")),
@@ -3329,7 +3515,7 @@ impl Shell {
                                 .cursor_pointer()
                                 .hover(|s| s.bg(rgb(p.hover)))
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.open_prompt(PromptKind::NewBoxName, "Remote box name", "");
+                                    this.open_remote_box_dialog();
                                     cx.notify();
                                 }))
                                 .child(icon(PLUS, 12.0, p.dim)),
@@ -3379,7 +3565,7 @@ impl Shell {
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(p.hover)))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.open_prompt(PromptKind::NewBoxName, "New remote box (name)", "");
+                        this.open_remote_box_dialog();
                         cx.notify();
                     }))
                     .child(icon(MONITOR, 14.0, p.muted)),
@@ -4544,6 +4730,461 @@ impl Shell {
             );
         }
 
+        if let Some(dialog) = &self.remote_box_dialog {
+            let render_field = |id: &'static str,
+                                label: &'static str,
+                                value: String,
+                                placeholder: &'static str,
+                                field: RemoteBoxField,
+                                masked: bool,
+                                cx: &mut Context<Self>| {
+                let is_focused = dialog.focused == field;
+                let empty = value.is_empty();
+                let display = if empty {
+                    placeholder.to_string()
+                } else if masked {
+                    "•".repeat(value.chars().count())
+                } else {
+                    value
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                            .text_color(rgb(p.muted))
+                            .child(shared(label)),
+                    )
+                    .child(
+                        div()
+                            .id(id)
+                            .h(px(34.0))
+                            .px(px(10.0))
+                            .rounded(px(7.0))
+                            .bg(rgb(p.chrome))
+                            .border_1()
+                            .border_color(rgb(if is_focused { p.accent } else { p.border }))
+                            .cursor_text()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .overflow_hidden()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(d) = &mut this.remote_box_dialog {
+                                    d.focused = field;
+                                    cx.notify();
+                                }
+                            }))
+                            .when(is_focused && empty, |row| {
+                                row.child(
+                                    div()
+                                        .w(px(1.5))
+                                        .h(px(15.0))
+                                        .mr(px(2.0))
+                                        .flex_shrink_0()
+                                        .rounded_full()
+                                        .bg(rgb(p.accent)),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(12.5))
+                                        .text_color(rgb(p.dim))
+                                        .child(shared(display.clone())),
+                                )
+                            })
+                            .when(!is_focused && empty, |row| {
+                                row.child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(12.5))
+                                        .text_color(rgb(p.dim))
+                                        .child(shared(display.clone())),
+                                )
+                            })
+                            .when(!empty, |row| {
+                                row.child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(12.5))
+                                        .text_color(rgb(p.foreground))
+                                        .child(shared(display.clone())),
+                                )
+                                .when(is_focused, |r| {
+                                    r.child(
+                                        div()
+                                            .w(px(1.5))
+                                            .h(px(15.0))
+                                            .ml(px(1.0))
+                                            .flex_shrink_0()
+                                            .rounded_full()
+                                            .bg(rgb(p.accent)),
+                                    )
+                                })
+                            }),
+                    )
+            };
+
+            let name_field = render_field(
+                "rbox-field-name",
+                "Display Name",
+                dialog.name.clone(),
+                "e.g. prod-gpu",
+                RemoteBoxField::Name,
+                false,
+                cx,
+            );
+            let host_field = render_field(
+                "rbox-field-host",
+                "SSH User & Host",
+                dialog.host.clone(),
+                "e.g. ubuntu@10.0.1.42 or host-alias",
+                RemoteBoxField::Host,
+                false,
+                cx,
+            );
+            let port_field = render_field(
+                "rbox-field-port",
+                "Port",
+                dialog.port.clone(),
+                "22",
+                RemoteBoxField::Port,
+                false,
+                cx,
+            );
+            let key_field = render_field(
+                "rbox-field-key",
+                "SSH Private Key (optional)",
+                dialog.identity_file.clone(),
+                "~/.ssh/id_ed25519 (leave blank for ssh-agent)",
+                RemoteBoxField::IdentityFile,
+                false,
+                cx,
+            );
+            let pw_field = render_field(
+                "rbox-field-password",
+                "SSH Password (stored in OS Keychain / Keyring)",
+                dialog.password.clone(),
+                "Enter SSH password…",
+                RemoteBoxField::Password,
+                true,
+                cx,
+            );
+
+            let key_active = dialog.auth == RemoteBoxAuthMode::Key;
+            let pw_active = dialog.auth == RemoteBoxAuthMode::Password;
+            let auto_relogin = dialog.auto_reconnect;
+
+            let mut modal = div()
+                .id("remote-box-dialog")
+                .w(px(460.0))
+                .max_w_full()
+                .p(px(16.0))
+                .rounded(px(12.0))
+                .bg(rgb(p.popover))
+                .border_1()
+                .border_color(rgb(p.border))
+                .shadow_lg()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(14.0))
+                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                .text_color(rgb(p.foreground))
+                                .child(shared("Add Remote Box")),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(rgb(p.dim))
+                                .child(shared("Tab between fields · Cmd/Ctrl+V to paste")),
+                        ),
+                )
+                .child(name_field)
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(10.0))
+                        .child(div().flex_1().min_w_0().child(host_field))
+                        .child(div().w(px(86.0)).flex_shrink_0().child(port_field)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                .text_color(rgb(p.muted))
+                                .child(shared("Authentication")),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .id("rbox-auth-key")
+                                        .flex_1()
+                                        .h(px(30.0))
+                                        .rounded(px(7.0))
+                                        .border_1()
+                                        .border_color(rgb(if key_active {
+                                            p.accent
+                                        } else {
+                                            p.border
+                                        }))
+                                        .bg(rgb(if key_active { p.selected } else { p.chrome }))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_size(px(12.0))
+                                        .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                        .text_color(rgb(if key_active {
+                                            p.foreground
+                                        } else {
+                                            p.muted
+                                        }))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if let Some(d) = &mut this.remote_box_dialog {
+                                                d.auth = RemoteBoxAuthMode::Key;
+                                                d.focused = RemoteBoxField::IdentityFile;
+                                                cx.notify();
+                                            }
+                                        }))
+                                        .child(shared("SSH Key / Agent")),
+                                )
+                                .child(
+                                    div()
+                                        .id("rbox-auth-password")
+                                        .flex_1()
+                                        .h(px(30.0))
+                                        .rounded(px(7.0))
+                                        .border_1()
+                                        .border_color(rgb(if pw_active {
+                                            p.accent
+                                        } else {
+                                            p.border
+                                        }))
+                                        .bg(rgb(if pw_active { p.selected } else { p.chrome }))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_size(px(12.0))
+                                        .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                        .text_color(rgb(if pw_active {
+                                            p.foreground
+                                        } else {
+                                            p.muted
+                                        }))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if let Some(d) = &mut this.remote_box_dialog {
+                                                d.auth = RemoteBoxAuthMode::Password;
+                                                d.focused = RemoteBoxField::Password;
+                                                cx.notify();
+                                            }
+                                        }))
+                                        .child(shared("Password (Keychain)")),
+                                ),
+                        ),
+                );
+
+            if key_active {
+                modal = modal.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_end()
+                        .gap(px(8.0))
+                        .child(div().flex_1().min_w_0().child(key_field))
+                        .child(
+                            div()
+                                .id("rbox-browse-key")
+                                .h(px(34.0))
+                                .px(px(10.0))
+                                .rounded(px(7.0))
+                                .bg(rgb(p.chrome))
+                                .border_1()
+                                .border_color(rgb(p.border))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(12.0))
+                                .text_color(rgb(p.foreground))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(rgb(p.hover)))
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    let rx = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+                                        files: true,
+                                        directories: false,
+                                        multiple: false,
+                                        prompt: Some(shared("Select SSH Private Key")),
+                                    });
+                                    cx.spawn(async move |view, cx| {
+                                        if let Ok(Ok(Some(paths))) = rx.await
+                                            && let Some(path) = paths.into_iter().next()
+                                        {
+                                            let _ = view.update(cx, |this, cx| {
+                                                if let Some(d) = &mut this.remote_box_dialog {
+                                                    d.identity_file = path.display().to_string();
+                                                    cx.notify();
+                                                }
+                                            });
+                                        }
+                                    })
+                                    .detach();
+                                }))
+                                .child(shared("Browse…")),
+                        ),
+                );
+            } else {
+                modal = modal.child(pw_field);
+            }
+
+            modal = modal.child(
+                div()
+                    .id("rbox-auto-reconnect")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .py(px(4.0))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(d) = &mut this.remote_box_dialog {
+                            d.auto_reconnect = !d.auto_reconnect;
+                            cx.notify();
+                        }
+                    }))
+                    .child(
+                        div()
+                            .w(px(16.0))
+                            .h(px(16.0))
+                            .rounded(px(4.0))
+                            .border_1()
+                            .border_color(rgb(if auto_relogin { p.accent } else { p.border }))
+                            .bg(rgb(if auto_relogin { p.accent } else { p.chrome }))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(11.0))
+                            .font_weight(gpui_kit::FontWeight::BOLD)
+                            .text_color(rgb(0x0b0e14))
+                            .child(shared(if auto_relogin { "✓" } else { "" })),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(rgb(p.foreground))
+                            .child(shared("Auto-relogin & keep SSH connection alive")),
+                    ),
+            );
+
+            if let Some(err) = &dialog.error {
+                modal = modal.child(
+                    div()
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(6.0))
+                        .bg(hsla_u32(p.blocked, 0.14))
+                        .border_1()
+                        .border_color(hsla_u32(p.blocked, 0.4))
+                        .text_size(px(11.5))
+                        .text_color(rgb(p.blocked))
+                        .child(shared(err.clone())),
+                );
+            }
+
+            modal = modal.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .pt(px(2.0))
+                    .child(
+                        div()
+                            .id("rbox-cancel")
+                            .px(px(12.0))
+                            .py(px(6.0))
+                            .rounded(px(7.0))
+                            .bg(rgb(p.chrome))
+                            .border_1()
+                            .border_color(rgb(p.border))
+                            .text_size(px(12.5))
+                            .text_color(rgb(p.muted))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(p.hover)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.remote_box_dialog = None;
+                                cx.notify();
+                            }))
+                            .child(shared("Cancel")),
+                    )
+                    .child(
+                        div()
+                            .id("rbox-submit")
+                            .px(px(14.0))
+                            .py(px(6.0))
+                            .rounded(px(7.0))
+                            .bg(rgb(p.accent))
+                            .text_size(px(12.5))
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .text_color(rgb(0x0b0e14))
+                            .cursor_pointer()
+                            .hover(|s| s.opacity(0.9))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.submit_remote_box_dialog();
+                                cx.notify();
+                            }))
+                            .child(shared("Add Remote Box")),
+                    ),
+            );
+
+            return Some(
+                div()
+                    .id("remote-box-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .bg(hsla_u32(0x000000, 0.45))
+                    .flex()
+                    .justify_center()
+                    .items_start()
+                    .pt(px(56.0))
+                    .px(px(16.0))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.remote_box_dialog = None;
+                            cx.notify();
+                        }),
+                    )
+                    .child(modal)
+                    .into_any_element(),
+            );
+        }
+
         if let Some(prompt) = &self.prompt {
             let is_new_group = matches!(prompt.kind, PromptKind::NewTabGroup(..));
             let mut modal = div()
@@ -5128,6 +5769,10 @@ impl Render for Shell {
                 cx.notify();
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if this.handle_remote_box_key(event) {
+                    cx.notify();
+                    return;
+                }
                 if this.handle_palette_key(event) {
                     cx.notify();
                     return;
@@ -5495,6 +6140,23 @@ impl Render for SettingsWindow {
             .w_full()
             .h_full()
             .bg(rgb(UiPalette::from_theme(&theme).canvas))
+            .on_action(cx.listener(|this, _: &PasteClipboard, _, cx| {
+                if let Some(item) = cx.read_from_clipboard()
+                    && let Some(text) = item.text()
+                {
+                    let clean: String = text.chars().filter(|c| *c != '\r' && *c != '\n').collect();
+                    match this.settings.tab {
+                        settings::SettingsTab::Appearance | settings::SettingsTab::Agents => {
+                            this.settings.theme_query.push_str(&clean);
+                        }
+                        settings::SettingsTab::Typography => {
+                            this.settings.font_query.push_str(&clean);
+                        }
+                        _ => {}
+                    }
+                    cx.notify();
+                }
+            }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let res = this.settings.handle_key(event);
                 if res.consumed {

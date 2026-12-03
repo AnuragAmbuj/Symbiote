@@ -25,6 +25,8 @@ pub struct SpawnSpec {
     pub pane_id: Option<String>,
     /// Daemon socket path exposed to the child process as `SYMBIOTE_SOCKET`.
     pub socket: Option<PathBuf>,
+    /// Extra environment variables (e.g. `SSH_ASKPASS` for Remote Box auth).
+    pub env: Vec<(String, String)>,
 }
 
 /// A spawned pty, split into the handles the daemon needs.
@@ -87,6 +89,9 @@ impl PtySpawn for SystemSpawner {
         }
         if let Some(socket) = &spec.socket {
             command.env("SYMBIOTE_SOCKET", socket);
+        }
+        for (k, v) in &spec.env {
+            command.env(k, v);
         }
         if let Some(cwd) = &spec.cwd {
             if cwd.is_dir() {

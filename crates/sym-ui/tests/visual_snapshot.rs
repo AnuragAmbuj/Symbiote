@@ -109,6 +109,9 @@ fn main() {
                 port: None,
                 status: sym_protocol::RemoteBoxStatus::Connected,
                 detail: String::new(),
+                identity_file: None,
+                has_password: false,
+                auto_reconnect: true,
             },
             sym_protocol::RemoteBoxSnapshot {
                 id: "b2".into(),
@@ -117,6 +120,9 @@ fn main() {
                 port: Some(2222),
                 status: sym_protocol::RemoteBoxStatus::Disconnected,
                 detail: String::new(),
+                identity_file: None,
+                has_password: false,
+                auto_reconnect: true,
             },
         ],
         spaces: vec![

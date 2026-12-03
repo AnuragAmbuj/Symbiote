@@ -45,6 +45,12 @@ pub struct PersistedBox {
     pub host: String,
     #[serde(default)]
     pub port: Option<u16>,
+    #[serde(default)]
+    pub identity_file: Option<String>,
+    #[serde(default)]
+    pub has_password: bool,
+    #[serde(default)]
+    pub auto_reconnect: bool,
 }
 
 /// Persisted representation of a single space.

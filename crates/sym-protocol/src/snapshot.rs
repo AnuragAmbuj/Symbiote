@@ -615,6 +615,15 @@ pub struct RemoteBoxSnapshot {
     /// Human-readable status detail or error message.
     #[serde(default)]
     pub detail: String,
+    /// Optional SSH identity file (`-i`).
+    #[serde(default)]
+    pub identity_file: Option<String>,
+    /// Whether a password is stored in the OS native keyring.
+    #[serde(default)]
+    pub has_password: bool,
+    /// Whether to keep SSH ControlMaster alive and auto-relogin.
+    #[serde(default)]
+    pub auto_reconnect: bool,
 }
 
 /// One space: a named group of tabs, the unit the sidebar shows.
@@ -1028,6 +1037,9 @@ mod tests {
             port: Some(2222),
             status: RemoteBoxStatus::Connected,
             detail: "connected".into(),
+            identity_file: Some("~/.ssh/id_ed25519".into()),
+            has_password: false,
+            auto_reconnect: true,
         };
         let json = serde_json::to_string(&box_snap).expect("serialize RemoteBoxSnapshot");
         let back: RemoteBoxSnapshot =
