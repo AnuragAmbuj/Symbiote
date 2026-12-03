@@ -593,14 +593,6 @@ pub fn render_context_menu(
                 group_id,
                 active_color,
             } => {
-                const SWATCHES: &[(&str, u32)] = &[
-                    ("blue", 0x3b82f6),
-                    ("cyan", 0x06b6d4),
-                    ("violet", 0x8b5cf6),
-                    ("green", 0x22c55e),
-                    ("amber", 0xf59e0b),
-                    ("rose", 0xf43f5e),
-                ];
                 let mut row = div()
                     .w_full()
                     .h(px(32.0))
@@ -609,7 +601,7 @@ pub fn render_context_menu(
                     .flex_row()
                     .items_center()
                     .justify_between();
-                for (name, hex) in SWATCHES {
+                for (name, hex) in crate::icons::GROUP_SWATCHES {
                     let is_active = active_color.eq_ignore_ascii_case(name);
                     let gid = group_id.clone();
                     let color_name = (*name).to_string();

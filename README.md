@@ -6,17 +6,17 @@ so a human and an agent can do exactly the same things.
 
 ## Screenshots
 
-| Workspace, Chrome Tab Groups & Agents | Remote Boxes |
+| Workspace, Pill-Track Tab Groups & Remote Boxes | Settings · Appearance |
 | --- | --- |
-| ![Workspace](assets/screenshots/workspace.png) | ![Remote Boxes](assets/screenshots/remote-boxes.png) |
+| ![Workspace](assets/screenshots/workspace.png) | ![Settings Appearance](assets/screenshots/settings-appearance.png) |
 
-| Context Menu | Settings · Appearance |
+| Settings · Typography | Settings · Terminal |
 | --- | --- |
-| ![Context Menu](assets/screenshots/context-menu.png) | ![Settings Appearance](assets/screenshots/settings-appearance.png) |
+| ![Settings Typography](assets/screenshots/settings-typography.png) | ![Settings Terminal](assets/screenshots/settings-terminal.png) |
 
-| Settings · Typography | Settings · Shortcuts |
+| Settings · Agents | Settings · Shortcuts |
 | --- | --- |
-| ![Settings Typography](assets/screenshots/settings-typography.png) | ![Settings Shortcuts](assets/screenshots/settings-shortcuts.png) |
+| ![Settings Agents](assets/screenshots/settings-agents.png) | ![Settings Shortcuts](assets/screenshots/settings-shortcuts.png) |
 
 ## Why it is shaped this way
 
@@ -73,9 +73,11 @@ Then talk to it from anywhere:
     sym mcp                        # stdio JSON-RPC 2.0 MCP server (sym_<cmd> tools)
     sym skill                      # print generated Markdown skill reference
 
-`cargo run -p sym-ui` opens the desktop window, which paints the same daemon with
-Chrome-like tab groups, 4-way `Cmd+Arrow` / `Ctrl+Shift+Arrow` splits, mouse
-reporting, Settings/Theme/Font picker, OSC 52 clipboard & color queries, and
+`cargo run -p sym-ui` opens the desktop window with Liquid Glass translucency,
+macOS/Safari-style solid pill-track tab groups (with color picker and random
+default colors), 4-way `Cmd+Arrow` / `Ctrl+Shift+Arrow` splits, mouse reporting,
+a native Settings window (Appearance, Typography, Terminal, Agents, Shortcuts),
+macOS & Ubuntu OS menu bar integration, OSC 52 clipboard & color queries, and
 live `cwd`/`git_branch` tracking.
 
 ## Agents in panes

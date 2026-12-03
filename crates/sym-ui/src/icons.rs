@@ -72,25 +72,59 @@ pub fn resolve_color(theme: &Theme, spec: Option<ColorSpec>, default: u32) -> u3
     }
 }
 
+/// Curated solid colour swatches for tab groups (`(name, 0xRRGGBB)`).
+pub const GROUP_SWATCHES: &[(&str, u32)] = &[
+    ("blue", 0x3b82f6),
+    ("cyan", 0x06b6d4),
+    ("violet", 0x8b5cf6),
+    ("green", 0x22c55e),
+    ("amber", 0xf59e0b),
+    ("rose", 0xf43f5e),
+];
+
 /// Resolve a tab-group colour name (`blue`, `cyan`, `violet`, `green`, `amber`, `rose`)
-/// or `#rrggbb` into a packed `0xRRGGBB` using the active theme's ANSI/accent palette.
+/// or `#rrggbb` into a crisp solid `0xRRGGBB`.
 pub fn group_color_u32(theme: &Theme, name: &str) -> u32 {
-    match name {
-        "cyan" => rgb_u32(theme.palette.get(6)),
-        "violet" | "purple" => rgb_u32(theme.palette.get(5)),
-        "green" => rgb_u32(theme.palette.get(2)),
-        "amber" | "yellow" => rgb_u32(theme.palette.get(3)),
-        "rose" | "red" => rgb_u32(theme.palette.get(1)),
-        "blue" | "" => hex_u32(&theme.chrome.accent, 0x7aa2f7),
-        other => hex_u32(other, hex_u32(&theme.chrome.accent, 0x7aa2f7)),
+    let lower = name.trim().to_ascii_lowercase();
+    for (swatch, hex) in GROUP_SWATCHES {
+        if lower == *swatch {
+            return *hex;
+        }
+    }
+    match lower.as_str() {
+        "purple" => 0x8b5cf6,
+        "yellow" => 0xf59e0b,
+        "red" => 0xf43f5e,
+        "" => 0x3b82f6,
+        _ => hex_u32(name, hex_u32(&theme.chrome.accent, 0x3b82f6)),
     }
 }
 
 /// Cycle through built-in tab-group accent colours.
 pub fn next_group_color(current: &str) -> &'static str {
-    const RING: &[&str] = &["blue", "cyan", "violet", "green", "amber", "rose"];
-    let idx = RING.iter().position(|c| *c == current).unwrap_or(0);
-    RING[(idx + 1) % RING.len()]
+    let idx = GROUP_SWATCHES
+        .iter()
+        .position(|(c, _)| *c == current)
+        .unwrap_or(0);
+    GROUP_SWATCHES[(idx + 1) % GROUP_SWATCHES.len()].0
+}
+
+/// Pick a random default tab-group colour, avoiding `used` colours when possible.
+pub fn random_group_color(used: &[&str]) -> &'static str {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos() as usize)
+        .unwrap_or(0);
+    let unused: Vec<&'static str> = GROUP_SWATCHES
+        .iter()
+        .map(|(name, _)| *name)
+        .filter(|name| !used.iter().any(|u| u.eq_ignore_ascii_case(name)))
+        .collect();
+    if !unused.is_empty() {
+        unused[nanos % unused.len()]
+    } else {
+        GROUP_SWATCHES[nanos % GROUP_SWATCHES.len()].0
+    }
 }
 
 /// Linearly interpolate between two packed `0xRRGGBB` colours.

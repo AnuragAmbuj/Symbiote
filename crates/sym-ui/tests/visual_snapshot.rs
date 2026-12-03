@@ -209,6 +209,8 @@ fn main() {
                         if let Ok(mode) = std::env::var("SYMBIOTE_SNAPSHOT_SETTINGS") {
                             let tab = match mode.to_ascii_lowercase().as_str() {
                                 "typography" | "fonts" => sym_ui::settings::SettingsTab::Typography,
+                                "terminal" => sym_ui::settings::SettingsTab::Terminal,
+                                "agents" => sym_ui::settings::SettingsTab::Agents,
                                 "shortcuts" => sym_ui::settings::SettingsTab::Shortcuts,
                                 _ => sym_ui::settings::SettingsTab::Appearance,
                             };

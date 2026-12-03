@@ -1661,7 +1661,19 @@ impl Workspace {
                 .ok_or_else(|| "no spaces exist yet".to_string())?;
                 let id = TabGroupId(self.id("group"));
                 let name = arg("name");
-                let color = normalize_group_color(&arg("color"));
+                let color_arg = arg("color");
+                let color = if color_arg.trim().is_empty() {
+                    const COLORS: &[&str] = &["blue", "cyan", "violet", "green", "amber", "rose"];
+                    let nanos = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.subsec_nanos() as usize)
+                        .unwrap_or(0);
+                    let idx =
+                        (nanos.wrapping_add(self.spaces[space_idx].groups.len())) % COLORS.len();
+                    COLORS[idx].to_string()
+                } else {
+                    normalize_group_color(&color_arg)
+                };
                 let title = if name.is_empty() {
                     format!("group {}", self.spaces[space_idx].groups.len() + 1)
                 } else {

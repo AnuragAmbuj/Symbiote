@@ -139,6 +139,7 @@ struct PromptState {
     kind: PromptKind,
     label: String,
     value: String,
+    color: String,
 }
 
 #[derive(Clone, Debug)]
@@ -731,10 +732,16 @@ impl Shell {
         self.settings.close();
         self.palette = None;
         self.context_menu = None;
+        let used: Vec<&str> = self
+            .active_space()
+            .map(|s| s.groups.iter().map(|g| g.color.as_str()).collect())
+            .unwrap_or_default();
+        let default_color = icons::random_group_color(&used).to_string();
         self.prompt = Some(PromptState {
             kind,
             label: label.to_string(),
             value: initial.to_string(),
+            color: default_color,
         });
     }
 
@@ -1445,7 +1452,7 @@ impl Shell {
                 self.run_cmd("space.rename", &[("space", space.0), ("name", value)]);
             }
             PromptKind::NewTabGroup(space, tab) => {
-                let mut args = vec![("name", value), ("space", space.0)];
+                let mut args = vec![("name", value), ("space", space.0), ("color", prompt.color)];
                 if let Some(t) = tab {
                     args.push(("tab", t.0));
                 }
@@ -1647,6 +1654,12 @@ impl Shell {
                 } else {
                     icons::CHEVRON_DOWN
                 };
+                let r = ((g_color >> 16) & 0xff) as f32;
+                let g = ((g_color >> 8) & 0xff) as f32;
+                let b = (g_color & 0xff) as f32;
+                let luma = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0;
+                let pill_fg = if luma > 0.58 { 0x0b0e14 } else { 0xffffff };
+
                 let mut pill = div()
                     .id(SharedString::from(format!("grp-col-{}", group.id.0)))
                     .flex()
@@ -1656,9 +1669,10 @@ impl Shell {
                     .px(px(10.0))
                     .gap(px(5.5))
                     .rounded_full()
-                    .bg(hsla_u32(g_color, 0.22))
+                    .bg(rgb(g_color))
+                    .shadow_sm()
                     .cursor_pointer()
-                    .hover(|s| s.bg(hsla_u32(g_color, 0.32)))
+                    .hover(|s| s.opacity(0.9))
                     .on_mouse_down(MouseButton::Left, |_, window, _| {
                         window.prevent_default();
                     })
@@ -1667,7 +1681,7 @@ impl Shell {
                             label: drag.title.clone(),
                             bg: drag.color,
                             border: p.accent,
-                            fg: p.foreground,
+                            fg: pill_fg,
                         })
                     })
                     .on_mouse_down(
@@ -1701,17 +1715,9 @@ impl Shell {
                     }))
                     .child(
                         div()
-                            .w(px(7.0))
-                            .h(px(7.0))
-                            .rounded_full()
-                            .bg(rgb(g_color))
-                            .flex_shrink_0(),
-                    )
-                    .child(
-                        div()
                             .text_size(px(12.5))
-                            .font_weight(gpui_kit::FontWeight::MEDIUM)
-                            .text_color(rgb(p.foreground))
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .text_color(rgb(pill_fg))
                             .whitespace_nowrap()
                             .child(shared(group.title.clone())),
                     );
@@ -1721,16 +1727,16 @@ impl Shell {
                         div()
                             .px(px(5.0))
                             .py(px(0.5))
-                            .rounded(px(4.0))
-                            .bg(hsla_u32(g_color, 0.22))
+                            .rounded_full()
+                            .bg(hsla_u32(pill_fg, 0.2))
                             .text_size(px(11.0))
                             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .text_color(rgb(p.foreground))
+                            .text_color(rgb(pill_fg))
                             .child(shared(member_count.to_string())),
                     );
                 }
 
-                pill = pill.child(icon(chevron_icon, 11.0, p.muted));
+                pill = pill.child(icon(chevron_icon, 11.0, pill_fg));
 
                 let pill = pill.test_observed();
 
@@ -1774,11 +1780,10 @@ impl Shell {
                     .h(px(32.0))
                     .px(px(3.0))
                     .rounded_full()
-                    .bg(hsla_u32(g_color, 0.12))
-                    .border_1()
-                    .border_color(hsla_u32(g_color, 0.26))
+                    .bg(hsla_u32(p.raised, 0.55))
+                    .shadow_sm()
                     .drag_over::<DraggedTab>(move |style, _, _, _| {
-                        style.bg(hsla_u32(g_color, 0.20)).border_color(rgb(g_color))
+                        style.bg(hsla_u32(g_color, 0.25))
                     })
                     .on_drop::<DraggedTab>(cx.listener(move |this, drag: &DraggedTab, _, cx| {
                         this.run_cmd(
@@ -1847,9 +1852,8 @@ impl Shell {
                     .px(px(3.0))
                     .gap(px(2.0))
                     .rounded_full()
-                    .bg(hsla_u32(p.raised, 0.35))
-                    .border_1()
-                    .border_color(hsla_u32(p.border, 0.45));
+                    .bg(hsla_u32(p.raised, 0.45))
+                    .shadow_sm();
 
                 for (pos, (tab_idx, tab)) in ungrouped.iter().enumerate() {
                     if pos > 0 {
@@ -2163,21 +2167,13 @@ impl Shell {
             .when(active, |d| {
                 d.font_weight(gpui_kit::FontWeight::MEDIUM)
                     .bg(rgb(p.raised))
-                    .border_1()
-                    .border_color(if let Some(gc) = group_color {
-                        hsla_u32(gc, 0.45)
-                    } else {
-                        hsla_u32(p.border, 0.85)
-                    })
                     .shadow_sm()
                     .text_color(rgb(p.foreground))
             })
             .when(!active, |d| {
-                d.border_1()
-                    .border_color(hsla_u32(p.chrome, 0.0))
-                    .bg(hsla_u32(p.chrome, 0.0))
+                d.bg(hsla_u32(p.chrome, 0.0))
                     .text_color(rgb(p.muted))
-                    .hover(|s| s.bg(hsla_u32(p.hover, 0.65)).text_color(rgb(p.foreground)))
+                    .hover(|s| s.bg(rgb(p.hover)).text_color(rgb(p.foreground)))
             })
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, window, _| {
@@ -4467,7 +4463,8 @@ impl Shell {
         }
 
         if let Some(prompt) = &self.prompt {
-            let modal = div()
+            let is_new_group = matches!(prompt.kind, PromptKind::NewTabGroup(..));
+            let mut modal = div()
                 .id("prompt-overlay")
                 .w(px(380.0))
                 .max_w_full()
@@ -4539,13 +4536,51 @@ impl Shell {
                                     .bg(rgb(p.accent)),
                             )
                         }),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(rgb(p.dim))
-                        .child(shared("Enter to confirm · Esc to cancel")),
                 );
+
+            if is_new_group {
+                let mut swatches = div().flex().flex_row().items_center().gap(px(8.0)).child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(rgb(p.muted))
+                        .child(shared("Color")),
+                );
+                for (name, hex) in icons::GROUP_SWATCHES {
+                    let selected = prompt.color.eq_ignore_ascii_case(name);
+                    let picked = (*name).to_string();
+                    swatches = swatches.child(
+                        div()
+                            .id(SharedString::from(format!("prompt-grp-swatch-{name}")))
+                            .w(px(20.0))
+                            .h(px(20.0))
+                            .rounded_full()
+                            .bg(rgb(*hex))
+                            .shadow_sm()
+                            .border_2()
+                            .border_color(if selected {
+                                hsla_u32(p.foreground, 1.0)
+                            } else {
+                                hsla_u32(p.popover, 0.0)
+                            })
+                            .cursor_pointer()
+                            .hover(|s| s.opacity(0.85))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(pr) = &mut this.prompt {
+                                    pr.color = picked.clone();
+                                    cx.notify();
+                                }
+                            })),
+                    );
+                }
+                modal = modal.child(swatches);
+            }
+
+            let modal = modal.child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(rgb(p.dim))
+                    .child(shared("Enter to confirm · Esc to cancel")),
+            );
             return Some(
                 div()
                     .id("prompt-backdrop")
