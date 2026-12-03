@@ -181,7 +181,8 @@ pub fn connect_all_detected(home: &Path) -> Result<Vec<String>, String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&hook_path, std::fs::Permissions::from_mode(0o755));
+        std::fs::set_permissions(&hook_path, std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| format!("make hook executable {}: {e}", hook_path.display()))?;
     }
 
     let skill_path = home.join(".agents/skills/symbiote-terminal/SKILL.md");

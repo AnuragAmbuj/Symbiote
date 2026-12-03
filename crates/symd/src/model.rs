@@ -22,7 +22,7 @@ use sym_protocol::{
 use crate::keys;
 use crate::pty::{PtySpawn, SpawnSpec, SystemSpawner};
 use crate::term::{Osc7Scanner, Term};
-use crate::themes::{load_theme, theme_names, themes_dir};
+use crate::themes::{load_theme, save_user_theme, theme_names, themes_dir};
 
 /// What the daemon's thread has to react to.
 pub enum Event {
@@ -276,6 +276,8 @@ pub struct Tab {
     pub id: TabId,
     /// Title for the strip.
     pub title: String,
+    /// Whether the title follows the active pane until a user or agent renames it.
+    pub auto_title: bool,
     /// Optional tab group owning this tab.
     pub group: Option<TabGroupId>,
     /// Optional zoomed pane occupying the tab.
@@ -489,6 +491,7 @@ impl Workspace {
                     .map(|tab| PersistedTab {
                         id: tab.id.clone(),
                         title: tab.title.clone(),
+                        auto_title: tab.auto_title,
                         group: tab.group.clone(),
                         zoomed: tab.zoomed.clone(),
                         layout: tab.layout.clone(),
@@ -592,9 +595,11 @@ impl Workspace {
                 } else {
                     panes.keys().next().unwrap().clone()
                 };
+                let auto_title = p_tab.auto_title || p_tab.title.starts_with("tab ");
                 tabs.push(Tab {
                     id: p_tab.id,
                     title: p_tab.title,
+                    auto_title,
                     group: p_tab.group,
                     zoomed: p_tab.zoomed.filter(|z| panes.contains_key(z)),
                     layout: p_tab.layout,
@@ -685,6 +690,10 @@ impl Workspace {
             }
 
             pane.grid.advance(bytes);
+            let osc_title = pane.grid.title();
+            if !osc_title.trim().is_empty() {
+                pane.title = osc_title.trim().to_string();
+            }
             clipboard_update = pane.grid.take_clipboard_update();
             let replies = pane.grid.take_pty_writes();
             if !replies.is_empty()
@@ -700,11 +709,52 @@ impl Workspace {
             false
         };
         if found {
+            self.refresh_auto_tab_title(pane_id);
             if let Some(clip) = clipboard_update {
                 self.clipboard = Some(clip);
                 self.clipboard_seq += 1;
             }
             self.touch();
+        }
+    }
+
+    fn refresh_auto_tab_title(&mut self, pane_id: &PaneId) {
+        let Some(tab) = self
+            .spaces
+            .iter_mut()
+            .flat_map(|space| &mut space.tabs)
+            .find(|tab| tab.focused == *pane_id)
+        else {
+            return;
+        };
+        if !tab.auto_title {
+            return;
+        }
+        let Some(pane) = tab.panes.get(pane_id) else {
+            return;
+        };
+        if matches!(pane.agent, AgentState::Working | AgentState::NeedsInput) {
+            return;
+        }
+        let osc_title = pane.grid.title();
+        let title = if !osc_title.trim().is_empty() {
+            osc_title.trim().to_string()
+        } else if pane.title != "shell" {
+            pane.title.clone()
+        } else {
+            let project = pane
+                .cwd
+                .as_ref()
+                .and_then(|cwd| cwd.file_name())
+                .and_then(|name| name.to_str())
+                .unwrap_or("Terminal");
+            match pane.git_branch.as_deref() {
+                Some(branch) => format!("{project} · {branch}"),
+                None => project.to_string(),
+            }
+        };
+        if !title.is_empty() {
+            tab.title = title;
         }
     }
 
@@ -1216,6 +1266,7 @@ impl Workspace {
         let tab = Tab {
             id: tab_id.clone(),
             title: format!("tab {}", self.spaces[space].tabs.len() + 1),
+            auto_title: true,
             group,
             zoomed: None,
             layout: Layout::Leaf {
@@ -1641,6 +1692,7 @@ impl Workspace {
                     .find(|tab| tab.id == tab_id)
                     .ok_or_else(|| format!("no tab `{tab_id}`"))?;
                 tab.title = title.clone();
+                tab.auto_title = false;
                 self.touch();
                 Ok(Outcome::Text(format!("renamed {tab_id} to {title}")))
             }
@@ -2312,7 +2364,8 @@ impl Workspace {
                     .file_stem()
                     .map(|stem| stem.to_string_lossy().to_string())
                     .ok_or_else(|| "the path has no file name".to_string())?;
-                let theme = Theme::parse(&name, &text).map_err(|err| err.to_string())?;
+                let mut theme = Theme::parse(&name, &text).map_err(|err| err.to_string())?;
+                theme.name = name.clone();
                 let target = themes_dir().join(format!("{name}.conf"));
                 if let Some(parent) = target.parent() {
                     std::fs::create_dir_all(parent)
@@ -2336,11 +2389,25 @@ impl Workspace {
                 let size = arg("size")
                     .parse::<f32>()
                     .map_err(|_| "size must be a number".to_string())?
-                    .clamp(8.0, 48.0);
-                self.theme.fonts.mono = family.clone();
-                self.theme.fonts.mono_size = size;
-                self.touch();
+                    .clamp(9.0, 32.0);
+                let mut theme = self.theme.clone();
+                theme.fonts.mono = family.clone();
+                theme.fonts.mono_size = size;
+                theme.validate().map_err(|err| err.to_string())?;
+                save_user_theme(&theme)?;
+                self.apply_theme(theme);
                 Ok(Outcome::Text(format!("terminal font is {family} {size}")))
+            }
+            "theme.terminal.set" => {
+                let key = arg("key");
+                let value = arg("value");
+                let mut theme = self.theme.clone();
+                theme
+                    .set_terminal_option(&key, &value)
+                    .map_err(|err| err.to_string())?;
+                save_user_theme(&theme)?;
+                self.apply_theme(theme);
+                Ok(Outcome::Text(format!("terminal {key} is now {value}")))
             }
             other => Err(format!(
                 "`{other}` is in the manifest but not implemented yet: {other}"
@@ -2755,6 +2822,98 @@ mod tests {
         ws.dispatch_builtin("tab.new", &[]).expect("tab.new");
         ws.dispatch_builtin("pane.split", &[("dir".into(), "right".into())])
             .expect("pane.split");
+        let active_tab_id = ws.spaces[0]
+            .active_tab
+            .clone()
+            .expect("active tab after split");
+        let active_pane_id = ws.spaces[0]
+            .tabs
+            .iter()
+            .find(|tab| tab.id == active_tab_id)
+            .expect("active tab")
+            .focused
+            .clone();
+        let pane = ws.pane_mut(&active_pane_id).expect("focused pane exists");
+        pane.cwd = Some(PathBuf::from("/tmp/project"));
+        ws.feed(&active_pane_id, b"working");
+        assert_eq!(
+            ws.spaces[0]
+                .tabs
+                .iter()
+                .find(|tab| tab.id == active_tab_id)
+                .expect("active tab")
+                .title,
+            "project"
+        );
+        ws.feed(&active_pane_id, b"\x1b]0;editor\x07");
+        assert_eq!(
+            ws.spaces[0]
+                .tabs
+                .iter()
+                .find(|tab| tab.id == active_tab_id)
+                .expect("active tab")
+                .title,
+            "editor"
+        );
+        ws.dispatch_builtin(
+            "agent.status",
+            &[
+                ("pane".into(), active_pane_id.0.clone()),
+                ("state".into(), "working".into()),
+            ],
+        )
+        .expect("agent.status");
+        ws.feed(&active_pane_id, b"\x1b]0;agent review\x07");
+        assert_eq!(
+            ws.spaces[0]
+                .tabs
+                .iter()
+                .find(|tab| tab.id == active_tab_id)
+                .expect("active tab")
+                .title,
+            "editor"
+        );
+        ws.dispatch_builtin(
+            "tab.rename",
+            &[
+                ("tab".into(), active_tab_id.0.clone()),
+                ("title".into(), "Agent review".into()),
+            ],
+        )
+        .expect("agent tab.rename");
+        ws.feed(&active_pane_id, b"\x1b]0;later title\x07");
+        assert_eq!(
+            ws.spaces[0]
+                .tabs
+                .iter()
+                .find(|tab| tab.id == active_tab_id)
+                .expect("active tab")
+                .title,
+            "Agent review"
+        );
+        ws.theme.name = format!("model-test-{}", std::process::id());
+        ws.dispatch_builtin(
+            "theme.terminal.set",
+            &[
+                ("key".into(), "padding".into()),
+                ("value".into(), "12".into()),
+            ],
+        )
+        .expect("set terminal padding");
+        assert_eq!(ws.theme.terminal.padding, 12.0);
+        assert_eq!(ws.to_persisted().theme.terminal.padding, 12.0);
+        assert!(
+            ws.dispatch_builtin(
+                "theme.terminal.set",
+                &[
+                    ("key".into(), "padding".into()),
+                    ("value".into(), "NaN".into()),
+                ],
+            )
+            .is_err(),
+            "invalid runtime setting should be rejected"
+        );
+        assert_eq!(ws.theme.terminal.padding, 12.0);
         {
             let recorded = specs.lock().unwrap();
             assert_eq!(recorded.len(), 3);

@@ -63,6 +63,22 @@ pub fn rgb_u32(c: Rgb) -> u32 {
     ((c.r as u32) << 16) | ((c.g as u32) << 8) | c.b as u32
 }
 
+/// Choose black or white text for the strongest contrast on a solid fill.
+pub fn contrast_text(background: u32) -> u32 {
+    let background = Rgb::new(
+        ((background >> 16) & 0xff) as u8,
+        ((background >> 8) & 0xff) as u8,
+        (background & 0xff) as u8,
+    );
+    let light = Rgb::new(0xff, 0xff, 0xff);
+    let dark = Rgb::new(0x0b, 0x0e, 0x14);
+    rgb_u32(if light.contrast(background) >= dark.contrast(background) {
+        light
+    } else {
+        dark
+    })
+}
+
 /// Resolve an optional `ColorSpec` against the active theme palette.
 pub fn resolve_color(theme: &Theme, spec: Option<ColorSpec>, default: u32) -> u32 {
     match spec {
@@ -410,4 +426,27 @@ pub fn mono_fallbacks(text_system: &WindowTextSystem) -> Option<FontFallbacks> {
             }
         })
         .clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accent_text_uses_the_higher_contrast_foreground() {
+        for background in [0x1e_40_af, 0xfacc15, 0x7aa2f7] {
+            let foreground = contrast_text(background);
+            let bg = Rgb::new(
+                ((background >> 16) & 0xff) as u8,
+                ((background >> 8) & 0xff) as u8,
+                (background & 0xff) as u8,
+            );
+            let fg = Rgb::new(
+                ((foreground >> 16) & 0xff) as u8,
+                ((foreground >> 8) & 0xff) as u8,
+                (foreground & 0xff) as u8,
+            );
+            assert!(fg.contrast(bg) >= 4.5);
+        }
+    }
 }

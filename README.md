@@ -84,6 +84,53 @@ a native Settings window (Appearance, Typography, Terminal, Agents, Shortcuts),
 macOS & Ubuntu OS menu bar integration, OSC 52 clipboard & color queries, and
 live `cwd`/`git_branch` tracking.
 
+## Terminal completion and configuration
+
+Press **Tab** to request completion from the shell running in the focused pane.
+Symbiote sends the key through the PTY unchanged; completion suggestions and
+shortcuts therefore depend on the configured shell and its completion plugins.
+Symbiote does not parse command lines or replace shell-native completion.
+
+Settings exposes the terminal options the renderer and daemon currently support:
+cursor shape, pane padding, minimum contrast, scrollback limit, and monospace
+font. The scrollback limit is applied to new panes. Presets and imported themes
+serve as appearance profiles; a separate terminal-profile layer is not needed.
+
+For advanced appearance settings, import a Ghostty-compatible `.conf` theme
+from **Settings → Appearance → Import Theme**. In addition to Ghostty palette
+keys, Symbiote accepts `[ui]`, `[ui.fonts]`, and `[terminal]` sections; the
+supported keys and renderer-supported numeric ranges are validated, and
+unknown keys are rejected.
+For example:
+
+```conf
+background = #16161e
+foreground = #c0caf5
+
+[ui]
+accent = #7aa2f7
+on-accent = #16161e
+
+[terminal]
+cursor-style = bar
+padding = 12
+min-contrast = 4.5
+scrollback = 25000
+```
+
+Imported themes are saved under `$XDG_CONFIG_HOME/symbiote/themes/` (or
+`~/.config/symbiote/themes/`). Settings edits update the active imported theme
+file; the current full workspace state, including the resolved theme, is saved
+to `~/.symbiote/state.json` (or `$SYMBIOTE_STATE`) and takes precedence on
+restart. Importing or selecting another theme replaces the current theme.
+Tab titles follow the active pane's OSC title, or its working directory and
+Git branch when no title is supplied. A user or agent can set a persistent
+title with the existing `tab.rename` command.
+
+The **Connect Detected Agents** action installs the shared hook and skill,
+updates detected agent configurations, and reports progress and errors in
+Settings and the status bar.
+
 ## Agents in panes
 
 An agent reports itself with `agent.status`, which is what the sidebar and the

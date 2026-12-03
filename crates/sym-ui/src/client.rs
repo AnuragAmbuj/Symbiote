@@ -37,6 +37,7 @@ pub struct DaemonState {
     pub snapshot: WorkspaceSnapshot,
     pub themes: Vec<String>,
     pub status: String,
+    pub status_is_error: bool,
 }
 
 impl Default for DaemonState {
@@ -47,6 +48,7 @@ impl Default for DaemonState {
             snapshot: WorkspaceSnapshot::empty(Theme::default()),
             themes: vec!["symbiote-night".into(), "symbiote-day".into()],
             status: "connecting…".into(),
+            status_is_error: false,
         }
     }
 }
@@ -77,6 +79,7 @@ impl DaemonHandle {
             snapshot,
             themes: vec!["symbiote-night".into(), "symbiote-day".into()],
             status: "connected".into(),
+            status_is_error: false,
         }));
         (Self { tx, state }, rx)
     }
@@ -198,7 +201,10 @@ fn open_subscription(
                         });
                     }
                     Ok(Response::Error { message }) => {
-                        publish(&state, |s| s.status = message);
+                        publish(&state, |s| {
+                            s.status = message;
+                            s.status_is_error = true;
+                        });
                     }
                     Ok(_) => {}
                     Err(_) => {
@@ -229,6 +235,7 @@ fn run_worker(rx: Receiver<WorkerMsg>, state: Arc<Mutex<DaemonState>>) {
             publish(&state, |s| {
                 s.connected = false;
                 s.status = "daemon disconnected".into();
+                s.status_is_error = true;
             });
         }
 
@@ -264,6 +271,7 @@ fn run_worker(rx: Receiver<WorkerMsg>, state: Arc<Mutex<DaemonState>>) {
                     last_rev = 0;
                     publish(&state, |s| {
                         s.connected = true;
+                        s.status_is_error = false;
                         if !themes.is_empty() {
                             s.themes = themes;
                         }
@@ -275,6 +283,7 @@ fn run_worker(rx: Receiver<WorkerMsg>, state: Arc<Mutex<DaemonState>>) {
                     publish(&state, |s| {
                         s.connected = false;
                         s.status = err;
+                        s.status_is_error = true;
                     });
                 }
             }
@@ -343,22 +352,29 @@ fn run_worker(rx: Receiver<WorkerMsg>, state: Arc<Mutex<DaemonState>>) {
                             let Some(c) = client.as_mut() else {
                                 publish(&state, |s| {
                                     s.status = "no daemon: start it with `symd`".into();
+                                    s.status_is_error = true;
                                 });
                                 continue;
                             };
                             match c.invoke(&command, args) {
                                 Ok(Response::Ok { output }) => {
                                     let trimmed = output.trim();
-                                    if !trimmed.is_empty() && !command.starts_with("pane.send") {
-                                        let msg = trimmed.to_string();
-                                        publish(&state, |s| s.status = msg);
-                                    }
+                                    let msg = trimmed.to_string();
+                                    publish(&state, |s| {
+                                        s.status_is_error = false;
+                                        if !msg.is_empty() && !command.starts_with("pane.send") {
+                                            s.status = msg;
+                                        }
+                                    });
                                     if sub.is_none() {
                                         force_poll = true;
                                     }
                                 }
                                 Ok(Response::Error { message }) => {
-                                    publish(&state, |s| s.status = message);
+                                    publish(&state, |s| {
+                                        s.status = message;
+                                        s.status_is_error = true;
+                                    });
                                 }
                                 Ok(_) => {
                                     if sub.is_none() {
@@ -372,6 +388,7 @@ fn run_worker(rx: Receiver<WorkerMsg>, state: Arc<Mutex<DaemonState>>) {
                                     publish(&state, |s| {
                                         s.connected = false;
                                         s.status = format!("daemon disconnected: {err}");
+                                        s.status_is_error = true;
                                     });
                                 }
                             }
@@ -399,7 +416,10 @@ fn run_worker(rx: Receiver<WorkerMsg>, state: Arc<Mutex<DaemonState>>) {
                     }
                 }
                 Ok(Response::Error { message }) => {
-                    publish(&state, |s| s.status = message);
+                    publish(&state, |s| {
+                        s.status = message;
+                        s.status_is_error = true;
+                    });
                 }
                 Ok(_) => {}
                 Err(err) => {
@@ -409,6 +429,7 @@ fn run_worker(rx: Receiver<WorkerMsg>, state: Arc<Mutex<DaemonState>>) {
                     publish(&state, |s| {
                         s.connected = false;
                         s.status = format!("daemon disconnected: {err}");
+                        s.status_is_error = true;
                     });
                 }
             }

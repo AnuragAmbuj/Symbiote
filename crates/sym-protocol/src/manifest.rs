@@ -770,6 +770,20 @@ pub const COMMANDS: &[CommandSpec] = &[
         args: &[ArgSpec::required("name", ArgKind::Text, "Theme name")],
         mutates: true,
     },
+    CommandSpec {
+        name: "theme.terminal.set",
+        category: "theme",
+        summary: "Set a supported terminal appearance or behavior option",
+        args: &[
+            ArgSpec::required(
+                "key",
+                ArgKind::Enum(&["cursor-style", "padding", "min-contrast", "scrollback"]),
+                "Terminal option to change",
+            ),
+            ArgSpec::required("value", ArgKind::Text, "New option value"),
+        ],
+        mutates: true,
+    },
 ];
 
 /// Look up a command by name.

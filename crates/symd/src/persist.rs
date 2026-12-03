@@ -70,6 +70,8 @@ pub struct PersistedSpace {
 pub struct PersistedTab {
     pub id: TabId,
     pub title: String,
+    #[serde(default)]
+    pub auto_title: bool,
     pub group: Option<TabGroupId>,
     pub zoomed: Option<PaneId>,
     pub layout: Layout,
@@ -167,6 +169,7 @@ mod tests {
                 tabs: vec![PersistedTab {
                     id: TabId("tab-1".into()),
                     title: "api".into(),
+                    auto_title: false,
                     group: Some(TabGroupId("group-1".into())),
                     zoomed: None,
                     layout: Layout::Split {
@@ -228,6 +231,7 @@ mod tests {
                     tabs: vec![PersistedTab {
                         id: TabId("tab-1".into()),
                         title: "shell".into(),
+                        auto_title: true,
                         group: None,
                         zoomed: None,
                         layout: Layout::Leaf {
@@ -255,6 +259,7 @@ mod tests {
                     tabs: vec![PersistedTab {
                         id: TabId("tab-3".into()),
                         title: "runner".into(),
+                        auto_title: false,
                         group: Some(TabGroupId("group-5".into())),
                         zoomed: None,
                         layout: Layout::Split {
