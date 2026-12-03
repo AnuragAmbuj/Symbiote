@@ -4322,22 +4322,54 @@ impl Shell {
                         .bg(rgb(p.term_bg))
                         .border_1()
                         .border_color(rgb(p.accent))
-                        .child(icon(SEARCH, 15.0, p.dim))
+                        .cursor_text()
+                        .child(icon(SEARCH, 15.0, p.accent))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_size(px(12.8))
-                                .text_color(rgb(if palette.query.is_empty() {
-                                    p.dim
-                                } else {
-                                    p.foreground
-                                }))
-                                .child(shared(if palette.query.is_empty() {
-                                    "Type a command, space, tab, or theme…".to_string()
-                                } else {
-                                    format!("{}|", palette.query)
-                                })),
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .overflow_hidden()
+                                .when(palette.query.is_empty(), |row| {
+                                    row.child(
+                                        div()
+                                            .w(px(1.5))
+                                            .h(px(15.0))
+                                            .mr(px(2.0))
+                                            .flex_shrink_0()
+                                            .rounded_full()
+                                            .bg(rgb(p.accent)),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(px(12.8))
+                                            .text_color(rgb(p.dim))
+                                            .child(shared("Type a command, space, tab, or theme…")),
+                                    )
+                                })
+                                .when(!palette.query.is_empty(), |row| {
+                                    row.child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(px(12.8))
+                                            .text_color(rgb(p.foreground))
+                                            .child(shared(palette.query.clone())),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(1.5))
+                                            .h(px(15.0))
+                                            .ml(px(1.0))
+                                            .flex_shrink_0()
+                                            .rounded_full()
+                                            .bg(rgb(p.accent)),
+                                    )
+                                }),
                         )
                         .child(
                             div()
@@ -4464,13 +4496,49 @@ impl Shell {
                         .bg(rgb(p.chrome))
                         .border_1()
                         .border_color(rgb(p.accent))
-                        .text_size(px(13.0))
-                        .text_color(rgb(p.foreground))
-                        .child(shared(if prompt.value.is_empty() {
-                            "type name…".to_string()
-                        } else {
-                            format!("{}|", prompt.value)
-                        })),
+                        .cursor_text()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .overflow_hidden()
+                        .when(prompt.value.is_empty(), |row| {
+                            row.child(
+                                div()
+                                    .w(px(1.5))
+                                    .h(px(15.0))
+                                    .mr(px(2.0))
+                                    .flex_shrink_0()
+                                    .rounded_full()
+                                    .bg(rgb(p.accent)),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(13.0))
+                                    .text_color(rgb(p.dim))
+                                    .child(shared("type name…")),
+                            )
+                        })
+                        .when(!prompt.value.is_empty(), |row| {
+                            row.child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(13.0))
+                                    .text_color(rgb(p.foreground))
+                                    .child(shared(prompt.value.clone())),
+                            )
+                            .child(
+                                div()
+                                    .w(px(1.5))
+                                    .h(px(15.0))
+                                    .ml(px(1.0))
+                                    .flex_shrink_0()
+                                    .rounded_full()
+                                    .bg(rgb(p.accent)),
+                            )
+                        }),
                 )
                 .child(
                     div()

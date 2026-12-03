@@ -879,20 +879,55 @@ fn render_search_box<V: 'static>(
         .rounded(px(8.0))
         .bg(rgb(p.term_bg))
         .border_1()
-        .border_color(rgb(p.border))
-        .child(icon(SEARCH, 14.0, p.dim))
+        .border_color(hsla_u32(p.accent, 0.7))
+        .cursor_text()
+        .child(icon(SEARCH, 14.0, p.accent))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .truncate()
-                .text_size(px(12.2))
-                .text_color(rgb(if empty { p.dim } else { p.foreground }))
-                .child(shared(if empty {
-                    placeholder.to_string()
-                } else {
-                    format!("{query}|")
-                })),
+                .flex()
+                .flex_row()
+                .items_center()
+                .overflow_hidden()
+                .when(empty, |row| {
+                    row.child(
+                        div()
+                            .w(px(1.5))
+                            .h(px(14.0))
+                            .mr(px(2.0))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .bg(rgb(p.accent)),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.2))
+                            .text_color(rgb(p.dim))
+                            .child(shared(placeholder.to_string())),
+                    )
+                })
+                .when(!empty, |row| {
+                    row.child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.2))
+                            .text_color(rgb(p.foreground))
+                            .child(shared(query.to_string())),
+                    )
+                    .child(
+                        div()
+                            .w(px(1.5))
+                            .h(px(14.0))
+                            .ml(px(1.0))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .bg(rgb(p.accent)),
+                    )
+                }),
         )
         .when(!empty, |row| {
             row.child(
