@@ -12,6 +12,7 @@ pub fn encode(keys: &str) -> Result<Vec<u8>, String> {
         match lower.as_str() {
             "enter" | "return" | "cr" => out.push(b'\r'),
             "tab" => out.push(b'\t'),
+            "backtab" | "shift-tab" => out.extend_from_slice(b"\x1b[Z"),
             "esc" | "escape" => out.push(0x1b),
             "space" => out.push(b' '),
             "backspace" | "bs" => out.push(0x7f),

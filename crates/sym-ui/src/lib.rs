@@ -92,6 +92,8 @@ actions!(
         SelectSpace9,
         CopySelection,
         PasteClipboard,
+        SendTab,
+        SendBackTab,
         Refresh
     ]
 );
@@ -5768,7 +5770,29 @@ impl Render for Shell {
                 this.paste_clipboard(cx);
                 cx.notify();
             }))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+            .on_action(cx.listener(|this, _: &SendTab, _, cx| {
+                if let Some(dialog) = this.remote_box_dialog.as_mut() {
+                    dialog.next_field(true);
+                } else if this.palette.is_none()
+                    && this.prompt.is_none()
+                    && !this.settings.open
+                {
+                    this.send_key("tab");
+                }
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &SendBackTab, _, cx| {
+                if let Some(dialog) = this.remote_box_dialog.as_mut() {
+                    dialog.next_field(false);
+                } else if this.palette.is_none()
+                    && this.prompt.is_none()
+                    && !this.settings.open
+                {
+                    this.send_key("backtab");
+                }
+                cx.notify();
+            }))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if this.handle_remote_box_key(event) {
                     cx.notify();
                     return;
@@ -5859,9 +5883,16 @@ impl Render for Shell {
                     && let Some(named) = named
                 {
                     if named == "tab" {
+                        window.prevent_default();
                         cx.stop_propagation();
+                        if event.keystroke.modifiers.shift {
+                            this.send_key("backtab");
+                        } else {
+                            this.send_key("tab");
+                        }
+                    } else {
+                        this.send_key(named);
                     }
-                    this.send_key(named);
                 } else if !event.keystroke.modifiers.platform
                     && !linux_mod
                     && let Some(text) = event.keystroke.key_char.as_deref()
@@ -6050,6 +6081,8 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new(quit, Quit, None),
         KeyBinding::new(mod_chord!("c"), CopySelection, None),
         KeyBinding::new(mod_chord!("v"), PasteClipboard, None),
+        KeyBinding::new("tab", SendTab, None),
+        KeyBinding::new("shift-tab", SendBackTab, None),
         KeyBinding::new(mod_chord!("\\"), ToggleSidebar, None),
         KeyBinding::new(mod_chord!("b"), ToggleSidebar, None),
         KeyBinding::new(mod_chord!("t"), NewTab, None),
