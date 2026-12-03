@@ -1780,8 +1780,9 @@ impl Shell {
                     .h(px(32.0))
                     .px(px(3.0))
                     .rounded_full()
-                    .bg(hsla_u32(p.raised, 0.55))
-                    .shadow_sm()
+                    .bg(hsla_u32(p.term_bg, 0.48))
+                    .border_1()
+                    .border_color(hsla_u32(p.border, 0.45))
                     .drag_over::<DraggedTab>(move |style, _, _, _| {
                         style.bg(hsla_u32(g_color, 0.25))
                     })
@@ -1852,8 +1853,9 @@ impl Shell {
                     .px(px(3.0))
                     .gap(px(2.0))
                     .rounded_full()
-                    .bg(hsla_u32(p.raised, 0.45))
-                    .shadow_sm();
+                    .bg(hsla_u32(p.term_bg, 0.48))
+                    .border_1()
+                    .border_color(hsla_u32(p.border, 0.45));
 
                 for (pos, (tab_idx, tab)) in ungrouped.iter().enumerate() {
                     if pos > 0 {
@@ -2165,13 +2167,17 @@ impl Shell {
             .rounded_full()
             .text_size(px(12.5))
             .when(active, |d| {
-                d.font_weight(gpui_kit::FontWeight::MEDIUM)
-                    .bg(rgb(p.raised))
+                d.font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .bg(rgb(p.selected))
+                    .border_1()
+                    .border_color(hsla_u32(p.foreground, 0.14))
                     .shadow_sm()
                     .text_color(rgb(p.foreground))
             })
             .when(!active, |d| {
-                d.bg(hsla_u32(p.chrome, 0.0))
+                d.border_1()
+                    .border_color(hsla_u32(p.chrome, 0.0))
+                    .bg(hsla_u32(p.chrome, 0.0))
                     .text_color(rgb(p.muted))
                     .hover(|s| s.bg(rgb(p.hover)).text_color(rgb(p.foreground)))
             })

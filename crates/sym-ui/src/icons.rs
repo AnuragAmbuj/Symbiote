@@ -165,6 +165,47 @@ pub fn space_avatar_char(name: &str) -> String {
         .unwrap_or_else(|| "?".to_string())
 }
 
+fn channel_linear(c: u32) -> f32 {
+    let s = (c & 0xff) as f32 / 255.0;
+    if s <= 0.04045 {
+        s / 12.92
+    } else {
+        ((s + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn luminance_u32(c: u32) -> f32 {
+    0.2126 * channel_linear(c >> 16) + 0.7152 * channel_linear(c >> 8) + 0.0722 * channel_linear(c)
+}
+
+/// Compute WCAG 2.x contrast ratio (`1.0`..`21.0`) between two `0xRRGGBB` colours.
+pub fn contrast_ratio_u32(a: u32, b: u32) -> f32 {
+    let la = luminance_u32(a);
+    let lb = luminance_u32(b);
+    let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// Nudge `fg` toward high-contrast `target` (white/foreground on dark, black/foreground on light)
+/// until it achieves at least `min_ratio` contrast against `bg`.
+pub fn ensure_contrast_u32(fg: u32, bg: u32, target: u32, min_ratio: f32) -> u32 {
+    if contrast_ratio_u32(fg, bg) >= min_ratio {
+        return fg;
+    }
+    let mut lo = 0.0_f32;
+    let mut hi = 1.0_f32;
+    for _ in 0..12 {
+        let mid = 0.5 * (lo + hi);
+        let candidate = mix_u32(fg, target, mid);
+        if contrast_ratio_u32(candidate, bg) >= min_ratio {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    mix_u32(fg, target, hi)
+}
+
 /// Derived Herdr-compatible UI colour surface hierarchy for a `Theme`.
 #[derive(Clone, Copy, Debug)]
 pub struct UiPalette {
@@ -201,9 +242,19 @@ impl UiPalette {
 
         let chrome = mix_u32(surface, term_bg, if is_light { 0.25 } else { 0.36 });
         let canvas = mix_u32(chrome, term_bg, if is_light { 0.35 } else { 0.60 });
-        let hover = mix_u32(chrome, foreground, if is_light { 0.05 } else { 0.07 });
-        let selected = mix_u32(chrome, foreground, if is_light { 0.09 } else { 0.13 });
-        let dim = mix_u32(muted, chrome, 0.38);
+        let hover = mix_u32(chrome, foreground, if is_light { 0.06 } else { 0.09 });
+        let selected = mix_u32(chrome, foreground, if is_light { 0.11 } else { 0.15 });
+        let pole = if is_light { 0x0b0e14 } else { 0xf4f6fb };
+
+        let foreground = ensure_contrast_u32(foreground, selected, pole, 7.0);
+        let muted = ensure_contrast_u32(muted, selected, foreground, 4.6);
+        let dim_raw = mix_u32(muted, chrome, 0.18);
+        let dim = ensure_contrast_u32(dim_raw, selected, foreground, 3.6);
+        let accent = ensure_contrast_u32(accent, selected, pole, 4.5);
+        let blocked = ensure_contrast_u32(blocked, selected, pole, 4.5);
+        let working = ensure_contrast_u32(working, selected, pole, 4.5);
+        let done = ensure_contrast_u32(done, selected, pole, 4.5);
+        let border = ensure_contrast_u32(border, chrome, foreground, 1.35);
 
         Self {
             canvas,
