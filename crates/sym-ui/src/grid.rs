@@ -156,7 +156,7 @@ pub fn terminal_canvas(
                     let w: f32 = probe.width.into();
                     w.max(font_size * 0.6)
                 });
-            let padding = prepaint_padding.clamp(12.0, 24.0);
+            let padding = prepaint_padding.clamp(0.0, 64.0);
             let bw: f32 = bounds.size.width.into();
             let bh: f32 = bounds.size.height.into();
             let usable_w = (bw - padding * 2.0).max(cell_w * 2.0);

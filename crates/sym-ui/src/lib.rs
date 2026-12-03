@@ -386,6 +386,8 @@ pub struct Shell {
     snapshot: WorkspaceSnapshot,
     themes: Vec<String>,
     status: String,
+    status_is_error: bool,
+    settings_status_pending: bool,
     sidebar_open: bool,
     agents_by_priority: bool,
     agent_setup_prompt: bool,
@@ -413,10 +415,6 @@ pub struct Shell {
     // Overlays.
     settings: settings::SettingsState,
     settings_window: Option<(gpui_kit::AnyWindowHandle, gpui_kit::Entity<SettingsWindow>)>,
-    cursor_style_override: Option<String>,
-    padding_override: Option<f32>,
-    min_contrast_override: Option<f32>,
-    scrollback_override: Option<usize>,
     remote_box_dialog: Option<RemoteBoxDialogState>,
     prompt: Option<PromptState>,
     palette: Option<PaletteState>,
@@ -439,6 +437,8 @@ impl Shell {
             snapshot: WorkspaceSnapshot::empty(Theme::default()),
             themes: vec!["symbiote-night".into(), "symbiote-day".into()],
             status: String::new(),
+            status_is_error: false,
+            settings_status_pending: false,
             sidebar_open: true,
             agents_by_priority: true,
             agent_setup_prompt: agent_setup::should_prompt_setup(&agent_setup::home_dir()),
@@ -460,10 +460,6 @@ impl Shell {
             window_drag_pending: false,
             settings: settings::SettingsState::default(),
             settings_window: None,
-            cursor_style_override: None,
-            padding_override: None,
-            min_contrast_override: None,
-            scrollback_override: None,
             remote_box_dialog: None,
             prompt: None,
             palette: None,
@@ -494,6 +490,7 @@ impl Shell {
             snapshot,
             themes,
             status,
+            status_is_error,
         }) = self.daemon.read_if_newer(self.daemon_seq)
         else {
             self.sync_pane_sizes();
@@ -506,24 +503,17 @@ impl Shell {
         self.daemon_seq = seq;
         self.connected = connected;
         self.snapshot = snapshot;
-        if let Some(style) = &self.cursor_style_override {
-            self.snapshot.theme.terminal.cursor_style = style.clone();
-        }
-        if let Some(pad) = self.padding_override {
-            self.snapshot.theme.terminal.padding = pad;
-        }
-        if let Some(contrast) = self.min_contrast_override {
-            self.snapshot.theme.terminal.min_contrast = contrast;
-        }
-        if let Some(scroll) = self.scrollback_override {
-            self.snapshot.theme.terminal.scrollback = scroll;
-        }
         self.themes = themes;
+        self.status_is_error = status_is_error;
         self.status = if status == "connected" {
             String::new()
         } else {
-            status
+            status.clone()
         };
+        if self.settings_status_pending && status != "connected" {
+            self.settings.set_status(status, status_is_error);
+            self.settings_status_pending = false;
+        }
         if self.snapshot.clipboard_seq > self.last_clipboard_seq {
             self.last_clipboard_seq = self.snapshot.clipboard_seq;
             if let Some(text) = self.snapshot.clipboard.as_deref() {
@@ -536,9 +526,15 @@ impl Shell {
         if let Some((_win, entity)) = &self.settings_window {
             let synced_theme = self.snapshot.theme.clone();
             let synced_themes = self.themes.clone();
+            let synced_status = self.settings.status_note.clone();
+            let synced_status_is_error = self.settings.status_is_error;
+            let agents_connecting = self.settings.agents_connecting;
             entity.update(cx, |win, cx| {
                 win.theme = synced_theme;
                 win.themes = synced_themes;
+                win.settings.status_note = synced_status;
+                win.settings.status_is_error = synced_status_is_error;
+                win.settings.agents_connecting = agents_connecting;
                 cx.notify();
             });
         }
@@ -1039,33 +1035,25 @@ impl Shell {
                 self.snapshot.theme.fonts.mono = family.clone();
                 self.snapshot.theme.fonts.mono_size = size;
                 self.last_sent_sizes.clear();
+                self.sync_pane_sizes();
+                self.settings.set_status("Saving terminal font…", false);
+                self.settings_status_pending = true;
                 self.run_cmd(
                     "theme.font",
                     &[("family", family), ("size", format!("{size:.0}"))],
                 );
-                self.sync_pane_sizes();
             }
             settings::SettingsAction::SetCursorStyle(style) => {
-                self.cursor_style_override = Some(style.clone());
-                self.snapshot.theme.terminal.cursor_style = style;
-                cx.notify();
+                self.set_terminal_option("cursor-style", style);
             }
             settings::SettingsAction::SetPadding(padding) => {
-                self.padding_override = Some(padding);
-                self.snapshot.theme.terminal.padding = padding;
-                self.last_sent_sizes.clear();
-                self.sync_pane_sizes();
-                cx.notify();
+                self.set_terminal_option("padding", format!("{padding}"));
             }
             settings::SettingsAction::SetMinContrast(contrast) => {
-                self.min_contrast_override = Some(contrast);
-                self.snapshot.theme.terminal.min_contrast = contrast;
-                cx.notify();
+                self.set_terminal_option("min-contrast", format!("{contrast}"));
             }
             settings::SettingsAction::SetScrollback(lines) => {
-                self.scrollback_override = Some(lines);
-                self.snapshot.theme.terminal.scrollback = lines;
-                cx.notify();
+                self.set_terminal_option("scrollback", lines.to_string());
             }
             settings::SettingsAction::ImportTheme => {
                 let rx = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
@@ -1088,32 +1076,99 @@ impl Shell {
                         .unwrap_or("theme")
                         .to_string();
                     let _ = weak.update(cx, |this, cx| {
+                        this.settings
+                            .set_status(format!("Importing {label}…"), false);
+                        this.settings_status_pending = true;
                         this.run_cmd("theme.import", &[("path", path_str)]);
                         this.daemon.refresh_themes();
-                        this.settings.set_status(format!("Imported {label}"), false);
                         cx.notify();
                     });
                 })
                 .detach();
             }
             settings::SettingsAction::ConnectAgents => {
-                match agent_setup::connect_all_detected(&agent_setup::home_dir()) {
-                    Ok(list) => {
-                        self.agent_setup_prompt = false;
-                        let msg = if list.is_empty() {
-                            "Installed ~/.symbiote/hooks and SKILL.md".to_string()
-                        } else {
-                            format!("Connected: {}", list.join(", "))
-                        };
-                        self.settings.set_status(msg, false);
-                    }
-                    Err(err) => {
-                        self.settings.set_status(err, true);
-                    }
+                if self.settings.agents_connecting {
+                    return;
                 }
+                self.settings.agents_connecting = true;
+                self.settings
+                    .set_status("Connecting detected agents…", false);
+                self.status = "Connecting detected agents…".into();
+                self.status_is_error = false;
+                let home = agent_setup::home_dir();
+                let task = cx
+                    .background_executor()
+                    .spawn(async move { agent_setup::connect_all_detected(&home) });
+                cx.spawn(async move |weak, cx| {
+                    let result = task.await;
+                    let _ = weak.update(cx, |this, cx| {
+                        let (message, is_error) = match result {
+                            Ok(list) if list.is_empty() => (
+                                "Installed the shared hook and skill; no supported agents were detected."
+                                    .to_string(),
+                                false,
+                            ),
+                            Ok(list) => {
+                                this.agent_setup_prompt = false;
+                                (format!("Connected: {}", list.join(", ")), false)
+                            }
+                            Err(err) => (err, true),
+                        };
+                        this.settings.agents_connecting = false;
+                        if !is_error {
+                            this.agent_setup_prompt = false;
+                        }
+                        this.status = message.clone();
+                        this.status_is_error = is_error;
+                        this.settings.set_status(message, is_error);
+                        if let Some((_, entity)) = this.settings_window.as_ref() {
+                            let status_note = this.settings.status_note.clone();
+                            let status_is_error = this.settings.status_is_error;
+                            entity.update(cx, |win, cx| {
+                                win.settings.status_note = status_note;
+                                win.settings.status_is_error = status_is_error;
+                                win.settings.agents_connecting = false;
+                                cx.notify();
+                            });
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
             }
             settings::SettingsAction::Close => self.settings.close(),
         }
+    }
+
+    fn set_terminal_option(&mut self, key: &str, value: impl Into<String>) {
+        let value = value.into();
+        match key {
+            "cursor-style" => self.snapshot.theme.terminal.cursor_style = value.clone(),
+            "padding" => {
+                if let Ok(padding) = value.parse() {
+                    self.snapshot.theme.terminal.padding = padding;
+                    self.last_sent_sizes.clear();
+                    self.sync_pane_sizes();
+                }
+            }
+            "min-contrast" => {
+                if let Ok(contrast) = value.parse() {
+                    self.snapshot.theme.terminal.min_contrast = contrast;
+                }
+            }
+            "scrollback" => {
+                if let Ok(lines) = value.parse() {
+                    self.snapshot.theme.terminal.scrollback = lines;
+                }
+            }
+            _ => {}
+        }
+        self.settings.set_status("Saving terminal settings…", false);
+        self.settings_status_pending = true;
+        self.run_cmd(
+            "theme.terminal.set",
+            &[("key", key.to_string()), ("value", value)],
+        );
     }
 
     pub fn open_context_menu(&mut self, target: menus::MenuTarget, pos: Point<Pixels>) {
@@ -5414,7 +5469,11 @@ impl Shell {
             .when(!self.status.is_empty(), |el| {
                 el.child(
                     div()
-                        .text_color(rgb(p.dim))
+                        .text_color(rgb(if self.status_is_error {
+                            p.blocked
+                        } else {
+                            p.dim
+                        }))
                         .child(shared(format!("· {}", self.status))),
                 )
             })
@@ -5943,7 +6002,7 @@ impl Render for Shell {
                                                 .bg(rgb(p.accent))
                                                 .text_size(px(11.5))
                                                 .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                                .text_color(rgb(0x0b0e14))
+                                                .text_color(rgb(icons::contrast_text(p.accent)))
                                                 .cursor_pointer()
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.handle_settings_action(
@@ -5952,7 +6011,11 @@ impl Render for Shell {
                                                     );
                                                     cx.notify();
                                                 }))
-                                                .child(shared("Connect Agents")),
+                                                .child(shared(if self.settings.agents_connecting {
+                                                    "Connecting…"
+                                                } else {
+                                                    "Connect Agents"
+                                                })),
                                         )
                                         .child(
                                             div()
@@ -6213,6 +6276,9 @@ impl Render for SettingsWindow {
                             view.handle_settings_action(action, cx);
                             this.theme = view.snapshot.theme.clone();
                             this.themes = view.themes.clone();
+                            this.settings.status_note = view.settings.status_note.clone();
+                            this.settings.status_is_error = view.settings.status_is_error;
+                            this.settings.agents_connecting = view.settings.agents_connecting;
                         });
                     }
                 },

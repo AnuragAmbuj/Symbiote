@@ -71,3 +71,27 @@ jobs:
           python3 -m json.tool hooks/claude-code-settings.example.json >/dev/null
           python3 -m json.tool hooks/gemini-cli-settings.example.json >/dev/null
           ./hooks/hook_smoke.sh
+
+      - name: Smoke-test macOS app bundle
+        if: runner.os == 'macOS'
+        run: |
+          ./scripts/bundle-macos.sh debug
+          test -x target/Symbiote.app/Contents/MacOS/sym-ui
+          test -x target/Symbiote.app/Contents/MacOS/symd
+          test -x target/Symbiote.app/Contents/MacOS/sym
+
+      - name: Smoke-test Linux package and installer
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          ./scripts/bundle-linux.sh debug
+          target_triple="$(rustc -vV | sed -n 's/^host: //p')"
+          package_dir="target/symbiote-linux-$target_triple"
+          test -x "$package_dir/install.sh"
+          HOME="$RUNNER_TEMP/symbiote-home" \
+            XDG_DATA_HOME="$RUNNER_TEMP/symbiote-data" \
+            "$package_dir/install.sh"
+          test -x "$RUNNER_TEMP/symbiote-home/.local/bin/sym-ui"
+          test -x "$RUNNER_TEMP/symbiote-home/.local/bin/symd"
+          test -x "$RUNNER_TEMP/symbiote-home/.local/bin/sym"
+          test -f "$RUNNER_TEMP/symbiote-data/applications/symbiote.desktop"

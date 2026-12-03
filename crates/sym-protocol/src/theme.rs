@@ -416,7 +416,51 @@ impl Theme {
         for (slot, colour) in palette {
             theme.palette.set(slot, colour);
         }
+        theme.validate()?;
         Ok(theme)
+    }
+
+    /// Validate numeric appearance values that come from an imported config.
+    pub fn validate(&self) -> Result<(), ThemeError> {
+        let valid_range =
+            |value: f32, min: f32, max: f32| value.is_finite() && (min..=max).contains(&value);
+        for (key, value, min, max) in [
+            ("radius", self.chrome.radius, 0.0, 32.0),
+            ("ui-size", self.fonts.ui_size, 9.0, 32.0),
+            ("mono-size", self.fonts.mono_size, 9.0, 32.0),
+            ("line-height", self.fonts.line_height, 1.0, 2.0),
+            ("padding", self.terminal.padding, 0.0, 64.0),
+            ("min-contrast", self.terminal.min_contrast, 0.0, 21.0),
+        ] {
+            if !valid_range(value, min, max) {
+                return Err(ThemeError::BadValue {
+                    key: key.into(),
+                    value: value.to_string(),
+                });
+            }
+        }
+        if self.terminal.scrollback > 1_000_000 {
+            return Err(ThemeError::BadValue {
+                key: "scrollback".into(),
+                value: self.terminal.scrollback.to_string(),
+            });
+        }
+        if !matches!(
+            self.terminal.cursor_style.as_str(),
+            "block" | "bar" | "underline"
+        ) {
+            return Err(ThemeError::BadValue {
+                key: "cursor-style".into(),
+                value: self.terminal.cursor_style.clone(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Set a supported terminal option and validate the resulting configuration.
+    pub fn set_terminal_option(&mut self, key: &str, value: &str) -> Result<(), ThemeError> {
+        self.set_terminal(key, value)?;
+        self.validate()
     }
 
     fn set_chrome(&mut self, key: &str, value: &str) -> Result<(), ThemeError> {
@@ -673,6 +717,22 @@ selection-foreground = #c0caf5
     fn rejects_a_bad_cursor_style() {
         let err = Theme::parse("t", "[terminal]\ncursor-style = sparkle").expect_err("must reject");
         assert!(matches!(err, ThemeError::BadValue { .. }));
+    }
+
+    #[test]
+    fn rejects_non_finite_or_out_of_range_terminal_settings() {
+        for config in [
+            "[terminal]\npadding = NaN",
+            "[terminal]\npadding = 65",
+            "[terminal]\nmin-contrast = 22",
+            "[terminal]\nscrollback = 1000001",
+            "[ui.fonts]\nmono-size = inf",
+        ] {
+            assert!(
+                Theme::parse("invalid", config).is_err(),
+                "accepted invalid config {config:?}"
+            );
+        }
     }
 
     #[test]

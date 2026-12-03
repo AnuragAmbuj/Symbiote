@@ -19,6 +19,27 @@ pub fn themes_dir() -> PathBuf {
     home.join(".config").join("symbiote").join("themes")
 }
 
+/// Rewrite an imported theme after a Settings edit; built-in themes stay read-only.
+pub fn save_user_theme(theme: &Theme) -> Result<(), String> {
+    let name = &theme.name;
+    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\']) {
+        return Err("theme name must be a single file name".into());
+    }
+    let path = themes_dir().join(format!("{name}.conf"));
+    if !path.exists() {
+        return Ok(());
+    }
+    let mut document = theme.to_ghostty();
+    document.push_str(&theme.to_extensions());
+    let temp = path.with_extension(format!("conf.tmp.{}", std::process::id()));
+    std::fs::write(&temp, document)
+        .map_err(|err| format!("cannot write theme config {}: {err}", temp.display()))?;
+    std::fs::rename(&temp, &path).map_err(|err| {
+        let _ = std::fs::remove_file(&temp);
+        format!("cannot update theme config {}: {err}", path.display())
+    })
+}
+
 struct Preset {
     name: &'static str,
     body: &'static str,
@@ -511,7 +532,9 @@ pub fn load_theme(name: &str) -> Option<Theme> {
     }
     let path = themes_dir().join(format!("{name}.conf"));
     let text = std::fs::read_to_string(path).ok()?;
-    Theme::parse(name, &text).ok()
+    let mut theme = Theme::parse(name, &text).ok()?;
+    theme.name = name.to_string();
+    Some(theme)
 }
 
 #[cfg(test)]

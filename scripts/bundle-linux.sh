@@ -2,15 +2,21 @@
 set -euo pipefail
 
 PROFILE="${1:-release}"
-if [[ "$PROFILE" == "release" ]]; then
-  cargo build --workspace --release
-  BIN_DIR="target/release"
-else
-  cargo build --workspace
-  BIN_DIR="target/debug"
-fi
+case "$PROFILE" in
+  release|debug) ;;
+  *) echo "Usage: $0 [release|debug]" >&2; exit 2 ;;
+esac
 
-OUT_DIR="target/symbiote-linux"
+TARGET_TRIPLE="${TARGET_TRIPLE:-$(rustc -vV | sed -n 's/^host: //p')}"
+VERSION="${SYMBIOTE_VERSION:-$(cargo pkgid -p sym-ui | sed 's/.*[#@]//')}"
+if [[ "$PROFILE" == "release" ]]; then
+  cargo build --locked --workspace --release --target "$TARGET_TRIPLE"
+else
+  cargo build --locked --workspace --target "$TARGET_TRIPLE"
+fi
+BIN_DIR="target/$TARGET_TRIPLE/$PROFILE"
+
+OUT_DIR="target/symbiote-linux-$TARGET_TRIPLE"
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR/bin" "$OUT_DIR/share/applications" "$OUT_DIR/share/icons/hicolor/256x256/apps"
 
@@ -31,5 +37,14 @@ Categories=System;TerminalEmulator;Development;
 StartupWMClass=sym-ui
 EOF
 
-tar -C target -czf "target/symbiote-linux-${PROFILE}.tar.gz" symbiote-linux
-echo "Packaged target/symbiote-linux-${PROFILE}.tar.gz"
+cp "scripts/install-linux.sh" "$OUT_DIR/install.sh"
+chmod 755 "$OUT_DIR/install.sh"
+
+PROFILE_SUFFIX=""
+if [[ "$PROFILE" == "debug" ]]; then
+  PROFILE_SUFFIX="-debug"
+fi
+ARCHIVE="target/symbiote-${VERSION}${PROFILE_SUFFIX}-linux-${TARGET_TRIPLE}.tar.gz"
+tar -C target -czf "$ARCHIVE" "$(basename "$OUT_DIR")"
+tar -tzf "$ARCHIVE" >/dev/null
+echo "Packaged $ARCHIVE ($PROFILE)"

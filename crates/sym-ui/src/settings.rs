@@ -149,6 +149,7 @@ pub struct SettingsState {
     pub font_query: String,
     pub status_note: Option<String>,
     pub status_is_error: bool,
+    pub agents_connecting: bool,
 }
 
 impl SettingsState {
@@ -817,8 +818,8 @@ fn render_settings_inner<V: 'static>(
             on_state,
             on_action,
         ),
-        SettingsTab::Terminal => render_terminal_tab(theme, &p, cx, on_action),
-        SettingsTab::Agents => render_agents_tab(&p, cx, on_action),
+        SettingsTab::Terminal => render_terminal_tab(state, theme, &p, cx, on_action),
+        SettingsTab::Agents => render_agents_tab(state, &p, cx, on_action),
         SettingsTab::Shortcuts => render_shortcuts_tab(&p),
     };
 
@@ -1726,6 +1727,7 @@ fn render_typography_tab<V: 'static>(
 }
 
 fn render_terminal_tab<V: 'static>(
+    state: &SettingsState,
     theme: &Theme,
     p: &UiPalette,
     cx: &mut Context<V>,
@@ -1924,7 +1926,7 @@ fn render_terminal_tab<V: 'static>(
             .child(control)
     };
 
-    div()
+    let mut body = div()
         .id("settings-terminal-body")
         .flex()
         .flex_col()
@@ -1932,7 +1934,11 @@ fn render_terminal_tab<V: 'static>(
         .min_h_0()
         .p(px(16.0))
         .gap(px(12.0))
-        .overflow_y_scroll()
+        .overflow_y_scroll();
+    if let Some(note) = state.status_note.as_ref() {
+        body = body.child(render_settings_status(note, state.status_is_error, p));
+    }
+    body
         .child(section(
             "Cursor Style",
             "Shape of the terminal cursor in active panes.",
@@ -1945,18 +1951,50 @@ fn render_terminal_tab<V: 'static>(
         ))
         .child(section(
             "Minimum Contrast",
-            "Enforce minimum WCAG contrast between foreground and background.",
+            "Warn when terminal colors fall below this contrast ratio.",
             contrast_row,
         ))
         .child(section(
             "Scrollback History",
-            "Maximum number of lines retained in scrollback per pane.",
+            "Maximum history retained by new panes.",
             scrollback_row,
+        ))
+        .child(section(
+            "Shell Completion",
+            "Tab asks your shell for completion. Suggestions and behavior follow its configuration.",
+            div()
+                .text_size(px(11.5))
+                .text_color(rgb(p.dim))
+                .child(shared("Symbiote passes Tab through to the PTY and does not replace shell completion.")),
+        ))
+        .child(section(
+            "Advanced Configuration",
+            "Import a Ghostty-compatible .conf theme from Appearance. Unsupported options are rejected.",
+            div()
+                .text_size(px(11.5))
+                .text_color(rgb(p.dim))
+                .child(shared("Theme settings are applied from the active workspace and saved with its state.")),
         ))
         .into_any_element()
 }
 
+fn render_settings_status(note: &str, is_error: bool, p: &UiPalette) -> AnyElement {
+    let tone = if is_error { p.blocked } else { p.done };
+    div()
+        .px(px(10.0))
+        .py(px(6.0))
+        .rounded(px(7.0))
+        .bg(hsla_u32(tone, 0.12))
+        .border_1()
+        .border_color(hsla_u32(tone, 0.45))
+        .text_size(px(11.5))
+        .text_color(rgb(tone))
+        .child(shared(note.to_string()))
+        .into_any_element()
+}
+
 fn render_agents_tab<V: 'static>(
+    state: &SettingsState,
     p: &UiPalette,
     cx: &mut Context<V>,
     on_action: impl Fn(&mut V, SettingsAction, &mut Context<V>) + Copy + 'static,
@@ -2099,7 +2137,8 @@ fn render_agents_tab<V: 'static>(
     }
 
     let list = list.flex_shrink_0();
-    div()
+    let connecting = state.agents_connecting;
+    let mut body = div()
         .id("settings-agents-scroll")
         .flex()
         .flex_col()
@@ -2108,49 +2147,56 @@ fn render_agents_tab<V: 'static>(
         .overflow_y_scroll()
         .p(px(14.0))
         .gap(px(12.0))
-        .child(list)
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .flex_shrink_0()
-                .items_center()
-                .justify_between()
-                .pt(px(4.0))
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .text_size(px(11.0))
-                        .text_color(rgb(p.dim))
-                        .child(shared("Installs sym-agent-hook.sh, SKILL.md, and sym mcp.")),
-                )
-                .child(
-                    div()
-                        .id("settings-connect-agents-btn")
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .px(px(14.0))
-                        .h(px(32.0))
-                        .rounded(px(8.0))
-                        .bg(rgb(p.accent))
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(0x0b0e14))
-                        .cursor_pointer()
-                        .hover(|s| s.opacity(0.9))
-                        .on_mouse_down(MouseButton::Left, |_, window, _| {
-                            window.prevent_default();
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            on_action(this, SettingsAction::ConnectAgents, cx);
-                        }))
-                        .child(shared("Connect Detected Agents")),
-                ),
-        )
-        .into_any_element()
+        .child(list);
+    if let Some(note) = state.status_note.as_ref() {
+        body = body.child(render_settings_status(note, state.status_is_error, p));
+    }
+    body.child(
+        div()
+            .flex()
+            .flex_row()
+            .flex_shrink_0()
+            .items_center()
+            .justify_between()
+            .pt(px(4.0))
+            .gap(px(12.0))
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(px(11.0))
+                    .text_color(rgb(p.dim))
+                    .child(shared("Installs sym-agent-hook.sh, SKILL.md, and sym mcp.")),
+            )
+            .child(
+                div()
+                    .id("settings-connect-agents-btn")
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .px(px(14.0))
+                    .h(px(32.0))
+                    .rounded(px(8.0))
+                    .bg(rgb(p.accent))
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(crate::icons::contrast_text(p.accent)))
+                    .cursor_pointer()
+                    .hover(|s| s.opacity(0.9))
+                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                        window.prevent_default();
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        on_action(this, SettingsAction::ConnectAgents, cx);
+                    }))
+                    .child(shared(if connecting {
+                        "Connecting…"
+                    } else {
+                        "Connect Detected Agents"
+                    })),
+            ),
+    )
+    .into_any_element()
 }
 
 fn render_shortcuts_tab(p: &UiPalette) -> AnyElement {

@@ -50,6 +50,25 @@
 macOS 13 or newer, or Linux with X11/Wayland, plus a Rust toolchain (edition
 2024, so Rust 1.85 or newer; developed on 1.100). Windows is out of scope.
 
+## Install a release
+
+The release workflow packages Apple Silicon and Intel macOS app bundles, plus
+Ubuntu x86-64 and ARM64 tarballs. Packages are attached to GitHub Releases when
+a version tag matching the workspace version (for example, `v0.1.0`) is pushed.
+Ubuntu archives include a per-user installer for the binaries, desktop entry,
+and icon. macOS bundles are currently unsigned and not notarized.
+
+See the [installation guide](docs/installation.md) for platform requirements
+and installation steps.
+
+## Documentation
+
+Detailed guides live in [`docs/`](docs/). A GitHub Pages workflow will publish
+them at <https://anuragambuj.github.io/Symbiote/> after it is merged to
+`mainline` and a deployment succeeds; the site is not live until that happens.
+The site uses Jekyll and Markdown with no paid service or theme dependency.
+Preview it locally with `jekyll serve --source docs --baseurl ''`.
+
 ## Build and test
 
     cargo build --workspace
@@ -83,6 +102,55 @@ default colors), 4-way `Cmd+Arrow` / `Ctrl+Shift+Arrow` splits, mouse reporting,
 a native Settings window (Appearance, Typography, Terminal, Agents, Shortcuts),
 macOS & Ubuntu OS menu bar integration, OSC 52 clipboard & color queries, and
 live `cwd`/`git_branch` tracking.
+
+## Terminal completion and configuration
+
+Press **Tab** to request completion from the shell running in the focused pane.
+Symbiote sends the key through the PTY unchanged; completion suggestions and
+shortcuts therefore depend on the configured shell and its completion plugins.
+Symbiote does not parse command lines or replace shell-native completion.
+
+Settings exposes the terminal options the renderer and daemon currently support:
+cursor shape, pane padding, minimum contrast, scrollback limit, and monospace
+font. The scrollback limit is applied to new panes. Presets and imported themes
+serve as appearance profiles; a separate terminal-profile layer is not needed.
+
+For advanced appearance settings, import a Ghostty-compatible `.conf` theme
+from **Settings → Appearance → Import Theme**. In addition to Ghostty palette
+keys, Symbiote accepts `[ui]`, `[ui.fonts]`, and `[terminal]` sections; the
+supported keys and renderer-supported numeric ranges are validated, and
+unknown keys are rejected.
+For example:
+
+```conf
+background = #16161e
+foreground = #c0caf5
+
+[ui]
+accent = #7aa2f7
+on-accent = #16161e
+
+[terminal]
+cursor-style = bar
+padding = 12
+min-contrast = 4.5
+scrollback = 25000
+```
+
+Imported themes are saved under `$XDG_CONFIG_HOME/symbiote/themes/` (or
+`~/.config/symbiote/themes/`). Settings edits update the active imported theme
+file for font and terminal options; built-in themes stay read-only. The current
+full workspace state, including the resolved theme, is saved to
+`~/.symbiote/state.json` (or `$SYMBIOTE_STATE`) and restored at startup, taking
+precedence over the imported theme defaults. Importing or selecting another
+theme replaces the current theme.
+Tab titles follow the active pane's OSC title, or its working directory and
+Git branch when no title is supplied. A user or agent can set a persistent
+title with the existing `tab.rename` command.
+
+The **Connect Detected Agents** action installs the shared hook and skill,
+updates detected agent configurations, and reports progress and errors in
+Settings and the status bar.
 
 ## Agents in panes
 
@@ -119,4 +187,4 @@ Example:
 - [ ] Live interactive desktop verification (`Tab` autocomplete, drag-reorder tabs/spaces/groups, split divider dragging, `⌘←/→/↑/↓` & Linux `Ctrl+Shift+Arrows`, live SSH Remote Boxes)
 - [ ] Verify `.github/workflows/ci.yml` on `ubuntu-latest` + `macos-latest`
 - [ ] Optional remote `symd` socket forwarding (`ssh -L`) for Remote Boxes
-- [ ] Signed/notarized macOS `.dmg` and Homebrew/GitHub Release artifacts
+- [ ] Signed/notarized macOS packages and Homebrew distribution
