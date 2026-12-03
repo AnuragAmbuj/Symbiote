@@ -572,7 +572,12 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
             ShortcutItem {
                 keys: "⌘G / ⌘⇧G",
                 label: "New Tab Group",
-                detail: "Group related tabs with a Chrome-style colour pill",
+                detail: "Group related tabs in a Safari-style colour pill track",
+            },
+            ShortcutItem {
+                keys: "⌃⌥⇥ / ⌘⌃G",
+                label: "Next / Previous Tab Group",
+                detail: "Jump between tab groups (auto-expands collapsed groups)",
             },
             ShortcutItem {
                 keys: "⌘←/→/↑/↓",

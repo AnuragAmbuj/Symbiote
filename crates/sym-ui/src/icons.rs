@@ -213,6 +213,8 @@ pub struct UiPalette {
     pub chrome: u32,
     pub term_bg: u32,
     pub raised: u32,
+    pub tab_track: u32,
+    pub tab_active: u32,
     pub hover: u32,
     pub selected: u32,
     pub popover: u32,
@@ -243,13 +245,22 @@ impl UiPalette {
         let chrome = mix_u32(surface, term_bg, if is_light { 0.25 } else { 0.36 });
         let canvas = mix_u32(chrome, term_bg, if is_light { 0.35 } else { 0.60 });
         let hover = mix_u32(chrome, foreground, if is_light { 0.06 } else { 0.09 });
-        let selected = mix_u32(chrome, foreground, if is_light { 0.11 } else { 0.15 });
+        let selected = mix_u32(chrome, foreground, if is_light { 0.10 } else { 0.16 });
+        let tab_track = if is_light {
+            mix_u32(chrome, foreground, 0.065)
+        } else {
+            mix_u32(chrome, term_bg, 0.45)
+        };
+        let tab_active = if is_light {
+            mix_u32(term_bg, 0xffffff, 0.78)
+        } else {
+            selected
+        };
         let pole = if is_light { 0x0b0e14 } else { 0xf4f6fb };
 
-        let foreground = ensure_contrast_u32(foreground, selected, pole, 7.0);
-        let muted = ensure_contrast_u32(muted, selected, foreground, 4.6);
-        let dim_raw = mix_u32(muted, chrome, 0.18);
-        let dim = ensure_contrast_u32(dim_raw, selected, foreground, 3.6);
+        let foreground = ensure_contrast_u32(foreground, selected, pole, 7.2);
+        let muted = ensure_contrast_u32(muted, tab_track, pole, 5.0);
+        let dim = ensure_contrast_u32(muted, tab_track, pole, 4.3);
         let accent = ensure_contrast_u32(accent, selected, pole, 4.5);
         let blocked = ensure_contrast_u32(blocked, selected, pole, 4.5);
         let working = ensure_contrast_u32(working, selected, pole, 4.5);
@@ -261,6 +272,8 @@ impl UiPalette {
             chrome,
             term_bg,
             raised,
+            tab_track,
+            tab_active,
             hover,
             selected,
             popover: raised,

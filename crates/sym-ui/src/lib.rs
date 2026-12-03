@@ -64,6 +64,8 @@ actions!(
         FocusPaneDown,
         NextTab,
         PrevTab,
+        NextTabGroup,
+        PrevTabGroup,
         FontIncrease,
         FontDecrease,
         FontReset,
@@ -643,12 +645,93 @@ impl Shell {
         );
     }
 
+    fn ordered_space_tabs<'a>(&self, space: &'a SpaceSnapshot) -> Vec<&'a TabSnapshot> {
+        let mut ordered = Vec::with_capacity(space.tabs.len());
+        for group in &space.groups {
+            for tab in &space.tabs {
+                if tab.group.as_ref() == Some(&group.id) {
+                    ordered.push(tab);
+                }
+            }
+        }
+        for tab in &space.tabs {
+            if tab.group.is_none() {
+                ordered.push(tab);
+            }
+        }
+        ordered
+    }
+
     fn cycle_tab(&mut self, dir: &str) {
-        let space = self
-            .active_space()
-            .map(|s| s.id.0.clone())
-            .unwrap_or_default();
-        self.run_cmd("tab.cycle", &[("space", space), ("dir", dir.to_string())]);
+        let Some(space) = self.active_space().cloned() else {
+            return;
+        };
+        let ordered = self.ordered_space_tabs(&space);
+        if ordered.is_empty() {
+            return;
+        }
+        let cur_idx = self
+            .ui_tab
+            .as_ref()
+            .and_then(|cur| ordered.iter().position(|t| &t.id == cur))
+            .unwrap_or(0);
+        let forward = dir != "prev";
+        let next_idx = if forward {
+            (cur_idx + 1) % ordered.len()
+        } else {
+            (cur_idx + ordered.len() - 1) % ordered.len()
+        };
+        let target = ordered[next_idx];
+        if let Some(gid) = &target.group
+            && space.groups.iter().any(|g| &g.id == gid && g.collapsed)
+        {
+            self.run_cmd(
+                "tab_group.collapse",
+                &[("group", gid.0.clone()), ("collapsed", "false".to_string())],
+            );
+        }
+        self.select_tab(space.id.clone(), target.id.clone());
+    }
+
+    fn cycle_tab_group(&mut self, forward: bool) {
+        let Some(space) = self.active_space().cloned() else {
+            return;
+        };
+        let populated: Vec<&sym_protocol::TabGroupSnapshot> = space
+            .groups
+            .iter()
+            .filter(|g| space.tabs.iter().any(|t| t.group.as_ref() == Some(&g.id)))
+            .collect();
+        if populated.is_empty() {
+            return;
+        }
+        let active_gid = self.active_tab().and_then(|t| t.group.clone());
+        let cur_idx = active_gid
+            .as_ref()
+            .and_then(|gid| populated.iter().position(|g| &g.id == gid));
+        let next_idx = match cur_idx {
+            Some(i) if forward => (i + 1) % populated.len(),
+            Some(i) => (i + populated.len() - 1) % populated.len(),
+            None if forward => 0,
+            None => populated.len() - 1,
+        };
+        let target_group = populated[next_idx];
+        if target_group.collapsed {
+            self.run_cmd(
+                "tab_group.collapse",
+                &[
+                    ("group", target_group.id.0.clone()),
+                    ("collapsed", "false".to_string()),
+                ],
+            );
+        }
+        if let Some(tab) = space
+            .tabs
+            .iter()
+            .find(|t| t.group.as_ref() == Some(&target_group.id))
+        {
+            self.select_tab(space.id.clone(), tab.id.clone());
+        }
     }
 
     fn adjust_font_size(&mut self, delta: Option<f32>) {
@@ -1670,7 +1753,6 @@ impl Shell {
                     .gap(px(5.5))
                     .rounded_full()
                     .bg(rgb(g_color))
-                    .shadow_sm()
                     .cursor_pointer()
                     .hover(|s| s.opacity(0.9))
                     .on_mouse_down(MouseButton::Left, |_, window, _| {
@@ -1780,9 +1862,7 @@ impl Shell {
                     .h(px(32.0))
                     .px(px(3.0))
                     .rounded_full()
-                    .bg(hsla_u32(p.term_bg, 0.48))
-                    .border_1()
-                    .border_color(hsla_u32(p.border, 0.45))
+                    .bg(rgb(p.tab_track))
                     .drag_over::<DraggedTab>(move |style, _, _, _| {
                         style.bg(hsla_u32(g_color, 0.25))
                     })
@@ -1853,9 +1933,7 @@ impl Shell {
                     .px(px(3.0))
                     .gap(px(2.0))
                     .rounded_full()
-                    .bg(hsla_u32(p.term_bg, 0.48))
-                    .border_1()
-                    .border_color(hsla_u32(p.border, 0.45));
+                    .bg(rgb(p.tab_track));
 
                 for (pos, (tab_idx, tab)) in ungrouped.iter().enumerate() {
                     if pos > 0 {
@@ -2166,10 +2244,9 @@ impl Shell {
             .text_size(px(12.5))
             .when(active, |d| {
                 d.font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                    .bg(rgb(p.selected))
+                    .bg(rgb(p.tab_active))
                     .border_1()
-                    .border_color(hsla_u32(p.foreground, 0.14))
-                    .shadow_sm()
+                    .border_color(hsla_u32(p.border, 0.70))
                     .text_color(rgb(p.foreground))
             })
             .when(!active, |d| {
@@ -2249,7 +2326,8 @@ impl Shell {
                     .max_w(px(80.0))
                     .truncate()
                     .text_size(px(11.5))
-                    .text_color(rgb(p.dim))
+                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                    .text_color(rgb(if active { p.muted } else { p.dim }))
                     .child(shared(branch)),
             );
         }
@@ -4935,6 +5013,14 @@ impl Render for Shell {
                 this.cycle_tab("prev");
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &NextTabGroup, _, cx| {
+                this.cycle_tab_group(true);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &PrevTabGroup, _, cx| {
+                this.cycle_tab_group(false);
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &FontIncrease, _, cx| {
                 this.adjust_font_size(Some(1.0));
                 cx.notify();
@@ -5341,8 +5427,14 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new(mod_chord!("["), FocusPrevPane, None),
         KeyBinding::new("ctrl-tab", NextTab, None),
         KeyBinding::new("ctrl-shift-tab", PrevTab, None),
+        KeyBinding::new("ctrl-alt-tab", NextTabGroup, None),
+        KeyBinding::new("ctrl-alt-shift-tab", PrevTabGroup, None),
         KeyBinding::new("ctrl-pagedown", NextTab, None),
         KeyBinding::new("ctrl-pageup", PrevTab, None),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-ctrl-g", NextTabGroup, None),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-ctrl-shift-g", PrevTabGroup, None),
         KeyBinding::new(mod_chord!(","), OpenSettings, None),
         KeyBinding::new(mod_chord!("k"), TogglePalette, None),
         KeyBinding::new(mod_chord!("="), FontIncrease, None),
@@ -5470,6 +5562,13 @@ fn menus() -> Vec<Menu> {
         ]),
         Menu::new("View").items([
             MenuItem::action("Command Palette…", TogglePalette),
+            MenuItem::separator(),
+            MenuItem::action("Next Tab", NextTab),
+            MenuItem::action("Previous Tab", PrevTab),
+            MenuItem::action("Next Tab Group", NextTabGroup),
+            MenuItem::separator(),
+            MenuItem::action("Focus Next Pane", FocusNextPane),
+            MenuItem::action("Focus Previous Pane", FocusPrevPane),
             MenuItem::separator(),
             MenuItem::action("Toggle Sidebar", ToggleSidebar),
             MenuItem::action("Toggle Zoom", ToggleZoom),
