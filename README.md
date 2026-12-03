@@ -1,22 +1,26 @@
-# Symbiote
-
-An agentic terminal for macOS and Linux. Panes live in a daemon; the desktop
-window, the `sym` CLI and any agent driving the terminal all speak one protocol,
-so a human and an agent can do exactly the same things.
+<div align="center">
+  <img src="assets/app/symbiote-256.png" width="144" height="144" alt="Symbiote App Icon" />
+  <h1>Symbiote</h1>
+  <p><strong>An agentic terminal for macOS and Linux.</strong> Panes live in a daemon; the desktop window, the <code>sym</code> CLI, and any agent driving the terminal all speak one protocol.</p>
+</div>
 
 ## Screenshots
 
-| Workspace, Pill-Track Tab Groups & Remote Boxes | Settings · Appearance |
+| Workspace & Safari-Style Pill Tabs | Full-Width Terminal (Collapsed Sidebar) |
 | --- | --- |
-| ![Workspace](assets/screenshots/workspace.png) | ![Settings Appearance](assets/screenshots/settings-appearance.png) |
+| ![Workspace](assets/screenshots/workspace.png) | ![Collapsed Sidebar Workspace](assets/screenshots/workspace-collapsed.png) |
 
-| Settings · Typography | Settings · Terminal |
+| Settings · Appearance | Settings · Typography |
 | --- | --- |
-| ![Settings Typography](assets/screenshots/settings-typography.png) | ![Settings Terminal](assets/screenshots/settings-terminal.png) |
+| ![Settings Appearance](assets/screenshots/settings-appearance.png) | ![Settings Typography](assets/screenshots/settings-typography.png) |
 
-| Settings · Agents | Settings · Shortcuts |
+| Settings · Terminal | Settings · Agents |
 | --- | --- |
-| ![Settings Agents](assets/screenshots/settings-agents.png) | ![Settings Shortcuts](assets/screenshots/settings-shortcuts.png) |
+| ![Settings Terminal](assets/screenshots/settings-terminal.png) | ![Settings Agents](assets/screenshots/settings-agents.png) |
+
+| Settings · Shortcuts |
+| --- |
+| ![Settings Shortcuts](assets/screenshots/settings-shortcuts.png) |
 
 ## Why it is shaped this way
 
