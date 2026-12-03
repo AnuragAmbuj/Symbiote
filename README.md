@@ -52,22 +52,25 @@ macOS 13 or newer, or Linux with X11/Wayland, plus a Rust toolchain (edition
 
 ## Install a release
 
-The release workflow packages Apple Silicon and Intel macOS app bundles, plus
-Ubuntu x86-64 and ARM64 tarballs. Packages are attached to GitHub Releases when
-a version tag matching the workspace version (for example, `v0.1.0`) is pushed.
-Ubuntu archives include a per-user installer for the binaries, desktop entry,
-and icon. macOS bundles are currently unsigned and not notarized.
+The [v0.1.0 GitHub Release](https://github.com/AnuragAmbuj/Symbiote/releases/tag/v0.1.0)
+includes Apple Silicon and Intel macOS app bundles plus Ubuntu x86-64 and ARM64
+tarballs. Ubuntu archives include a per-user installer for the binaries,
+desktop entry, and icon. macOS bundles are currently unsigned and not
+notarized. New packages are not published automatically; the bundle scripts
+can create them locally, and release assets must be uploaded manually.
 
 See the [installation guide](docs/installation.md) for platform requirements
 and installation steps.
 
 ## Documentation
 
-Detailed guides live in [`docs/`](docs/). A GitHub Pages workflow will publish
-them at <https://anuragambuj.github.io/Symbiote/> after it is merged to
-`mainline` and a deployment succeeds; the site is not live until that happens.
-The site uses Jekyll and Markdown with no paid service or theme dependency.
-Preview it locally with `jekyll serve --source docs --baseurl ''`.
+Detailed guides live in [`docs/`](docs/). GitHub Pages is configured to build
+Jekyll directly from the `mainline` branch's `/docs` directory, without a
+publishing workflow. The site URL is
+<https://anuragambuj.github.io/Symbiote/>; it is not live yet (the URL still
+returns 404 while GitHub's first branch build is pending). The site uses Jekyll
+and Markdown with no paid service or theme dependency. Preview it locally with
+`jekyll serve --source docs --baseurl ''`.
 
 ## Build and test
 
@@ -185,6 +188,6 @@ Example:
 - [x] Wire raw PTY `BEL` (`\x07`) events into `PaneSnapshot.bell_count`
 - [x] Add macOS (`scripts/bundle-macos.sh`) and Linux `.desktop` / tarball (`scripts/bundle-linux.sh`) packaging scripts
 - [ ] Live interactive desktop verification (`Tab` autocomplete, drag-reorder tabs/spaces/groups, split divider dragging, `⌘←/→/↑/↓` & Linux `Ctrl+Shift+Arrows`, live SSH Remote Boxes)
-- [ ] Verify `.github/workflows/ci.yml` on `ubuntu-latest` + `macos-latest`
+- [ ] Verify `.github/workflows/ci.yml` on Ubuntu and macOS
 - [ ] Optional remote `symd` socket forwarding (`ssh -L`) for Remote Boxes
 - [ ] Signed/notarized macOS packages and Homebrew distribution

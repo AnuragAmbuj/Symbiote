@@ -6,7 +6,12 @@ permalink: /installation/
 
 # Install Symbiote
 
-When a matching version tag is published, packages will be attached to [GitHub Releases](https://github.com/AnuragAmbuj/Symbiote/releases) for Apple Silicon macOS, Intel macOS, Ubuntu x86-64, and Ubuntu ARM64.
+The [v0.1.0 GitHub Release](https://github.com/AnuragAmbuj/Symbiote/releases/tag/v0.1.0)
+includes packages for Apple Silicon macOS, Intel macOS, Ubuntu x86-64, and
+Ubuntu ARM64. Check the [releases page](https://github.com/AnuragAmbuj/Symbiote/releases)
+for any newer assets. Release packages are not built or uploaded automatically.
+The repository's bundle scripts can create packages locally; maintainers must
+upload those files to a GitHub Release themselves.
 
 | Platform | Release asset pattern |
 | --- | --- |
@@ -48,6 +53,11 @@ cd symbiote-linux-x86_64-unknown-linux-gnu
 Replace the example asset and folder names with the ARM64 names when using an ARM64 machine. The installer places `sym-ui`, `symd`, and `sym` in `~/.local/bin`, the launcher in `~/.local/share/applications`, and the icon in the matching XDG data directory. It does not require `sudo`. Launch Symbiote from your desktop app menu or run `~/.local/bin/sym-ui`.
 
 To remove a user installation, delete those three executables, `~/.local/share/applications/symbiote.desktop`, and `~/.local/share/icons/hicolor/256x256/apps/symbiote.png`.
+
+If the app menu does not show Symbiote immediately, sign out and back in or
+launch `~/.local/bin/sym-ui` directly. Make sure `~/.local/bin` is on your
+shell's `PATH` to use the `sym` command by name. The app and CLI must run as the
+same user to connect to that user's local daemon socket.
 
 ## Build from source
 
