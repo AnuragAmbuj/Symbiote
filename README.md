@@ -120,9 +120,11 @@ scrollback = 25000
 
 Imported themes are saved under `$XDG_CONFIG_HOME/symbiote/themes/` (or
 `~/.config/symbiote/themes/`). Settings edits update the active imported theme
-file; the current full workspace state, including the resolved theme, is saved
-to `~/.symbiote/state.json` (or `$SYMBIOTE_STATE`) and takes precedence on
-restart. Importing or selecting another theme replaces the current theme.
+file for font and terminal options; built-in themes stay read-only. The current
+full workspace state, including the resolved theme, is saved to
+`~/.symbiote/state.json` (or `$SYMBIOTE_STATE`) and restored at startup, taking
+precedence over the imported theme defaults. Importing or selecting another
+theme replaces the current theme.
 Tab titles follow the active pane's OSC title, or its working directory and
 Git branch when no title is supplied. A user or agent can set a persistent
 title with the existing `tab.rename` command.
