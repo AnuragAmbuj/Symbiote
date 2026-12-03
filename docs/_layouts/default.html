@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="{{ page.description | default: site.description | escape }}">
+    <meta name="theme-color" content="#0b1020">
+    <title>{% if page.title %}{{ page.title | escape }} · {% endif %}{{ site.title | escape }}</title>
+    <link rel="icon" type="image/svg+xml" href="{{ '/assets/mark.svg' | relative_url }}">
+    <link rel="stylesheet" href="{{ '/assets/site.css' | relative_url }}">
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <header class="topbar">
+      <a class="brand" href="{{ '/' | relative_url }}" aria-label="Symbiote documentation home">
+        <img src="{{ '/assets/mark.svg' | relative_url }}" width="34" height="34" alt="">
+        <span>Symbiote<span class="brand-light"> / docs</span></span>
+      </a>
+      <nav class="top-links" aria-label="Primary">
+        <a href="{{ '/installation/' | relative_url }}">Install</a>
+        <a href="{{ '/first-session/' | relative_url }}">Get started</a>
+        <a href="https://github.com/AnuragAmbuj/Symbiote" target="_blank" rel="noopener">GitHub <span aria-hidden="true">↗</span></a>
+      </nav>
+    </header>
+
+    <div class="page-shell">
+      <aside class="sidebar" aria-label="Documentation">
+        <p class="side-label">Start here</p>
+        <a class="side-link{% if page.url == '/installation/' %} is-current{% endif %}" href="{{ '/installation/' | relative_url }}">Install Symbiote</a>
+        <a class="side-link{% if page.url == '/first-session/' %} is-current{% endif %}" href="{{ '/first-session/' | relative_url }}">Your first session</a>
+        <p class="side-label">Understand Symbiote</p>
+        <a class="side-link{% if page.url == '/workspaces/' %} is-current{% endif %}" href="{{ '/workspaces/' | relative_url }}">Workspaces and panes</a>
+        <a class="side-link{% if page.url == '/settings/' %} is-current{% endif %}" href="{{ '/settings/' | relative_url }}">Settings and themes</a>
+        <a class="side-link{% if page.url == '/agents/' %} is-current{% endif %}" href="{{ '/agents/' | relative_url }}">Agent integration</a>
+        <a class="side-link{% if page.url == '/commands/' %} is-current{% endif %}" href="{{ '/commands/' | relative_url }}">CLI and commands</a>
+        <div class="sidebar-note">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span>Open source · MIT license</span>
+        </div>
+      </aside>
+
+      <main id="main" class="content">
+        {{ content }}
+        <footer class="doc-footer">
+          <span>Symbiote is open source under the MIT license.</span>
+          <a href="https://github.com/AnuragAmbuj/Symbiote/issues" target="_blank" rel="noopener">Report a documentation issue ↗</a>
+        </footer>
+      </main>
+    </div>
+  </body>
+</html>
