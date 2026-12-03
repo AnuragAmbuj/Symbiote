@@ -2091,8 +2091,6 @@ impl Shell {
             .px(px(10.0))
             .gap(px(4.0))
             .bg(rgb(p.chrome))
-            .border_b_1()
-            .border_color(rgb(p.border))
             .when(window.is_fullscreen(), |el| el.pl(px(12.0)))
             .child(tabs_row)
             .child(right_controls);
