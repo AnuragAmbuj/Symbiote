@@ -1652,13 +1652,13 @@ impl Shell {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .h(px(28.0))
-                    .px(px(9.0))
+                    .h(px(26.0))
+                    .px(px(10.0))
                     .gap(px(5.5))
-                    .rounded(px(6.0))
-                    .bg(hsla_u32(g_color, 0.14))
+                    .rounded_full()
+                    .bg(hsla_u32(g_color, 0.22))
                     .cursor_pointer()
-                    .hover(|s| s.bg(hsla_u32(g_color, 0.22)))
+                    .hover(|s| s.bg(hsla_u32(g_color, 0.32)))
                     .on_mouse_down(MouseButton::Left, |_, window, _| {
                         window.prevent_default();
                     })
@@ -1741,31 +1741,44 @@ impl Shell {
                     .gap(px(2.0))
                     .child(pill);
 
-                for (tab_idx, tab) in member_tabs {
-                    let is_active = self.ui_tab.as_ref() == Some(&tab.id);
-                    if !group.collapsed || is_active {
-                        group_row = group_row.child(self.render_tab_chip(
-                            space,
-                            tab_idx,
-                            tab,
-                            Some(g_color),
-                            cx,
-                        ));
+                let visible_members: Vec<(usize, &TabSnapshot)> = member_tabs
+                    .into_iter()
+                    .filter(|(_, tab)| !group.collapsed || self.ui_tab.as_ref() == Some(&tab.id))
+                    .collect();
+
+                for (vis_idx, (tab_idx, tab)) in visible_members.iter().enumerate() {
+                    if vis_idx > 0 {
+                        group_row = group_row.child(
+                            div()
+                                .w(px(1.0))
+                                .h(px(14.0))
+                                .flex_shrink_0()
+                                .bg(hsla_u32(g_color, 0.28)),
+                        );
                     }
+                    group_row = group_row.child(self.render_tab_chip(
+                        space,
+                        *tab_idx,
+                        tab,
+                        Some(g_color),
+                        cx,
+                    ));
                 }
 
                 let grp_container = div()
                     .id(SharedString::from(format!("grp-pill-{}", group.id.0)))
                     .flex()
-                    .flex_col()
+                    .flex_row()
+                    .items_center()
                     .flex_shrink_0()
-                    .justify_center()
-                    .gap(px(2.0))
-                    .px(px(2.0))
-                    .rounded(px(7.0))
-                    .when(!group.collapsed, |d| d.bg(hsla_u32(g_color, 0.05)))
+                    .h(px(32.0))
+                    .px(px(3.0))
+                    .rounded_full()
+                    .bg(hsla_u32(g_color, 0.12))
+                    .border_1()
+                    .border_color(hsla_u32(g_color, 0.26))
                     .drag_over::<DraggedTab>(move |style, _, _, _| {
-                        style.bg(hsla_u32(g_color, 0.16)).rounded(px(7.0))
+                        style.bg(hsla_u32(g_color, 0.20)).border_color(rgb(g_color))
                     })
                     .on_drop::<DraggedTab>(cx.listener(move |this, drag: &DraggedTab, _, cx| {
                         this.run_cmd(
@@ -1811,32 +1824,47 @@ impl Shell {
                         },
                     ))
                     .child(group_row)
-                    .child(
-                        div()
-                            .h(px(2.0))
-                            .mx(px(4.0))
-                            .rounded_full()
-                            .bg(hsla_u32(g_color, 0.65)),
-                    )
                     .test_observed();
 
-                tabs_row = tabs_row.child(grp_container).child(
-                    div()
-                        .w(px(1.0))
-                        .h(px(16.0))
-                        .mx(px(2.0))
-                        .flex_shrink_0()
-                        .bg(hsla_u32(p.border, 0.65)),
-                );
+                tabs_row = tabs_row.child(grp_container);
             }
 
-            for (tab_idx, tab) in space
+            let ungrouped: Vec<(usize, &TabSnapshot)> = space
                 .tabs
                 .iter()
                 .enumerate()
                 .filter(|(_, t)| t.group.is_none())
-            {
-                tabs_row = tabs_row.child(self.render_tab_chip(space, tab_idx, tab, None, cx));
+                .collect();
+
+            if !ungrouped.is_empty() {
+                let mut ungrouped_track = div()
+                    .id("tabs-ungrouped-track")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .flex_shrink_0()
+                    .h(px(32.0))
+                    .px(px(3.0))
+                    .gap(px(2.0))
+                    .rounded_full()
+                    .bg(hsla_u32(p.raised, 0.35))
+                    .border_1()
+                    .border_color(hsla_u32(p.border, 0.45));
+
+                for (pos, (tab_idx, tab)) in ungrouped.iter().enumerate() {
+                    if pos > 0 {
+                        ungrouped_track = ungrouped_track.child(
+                            div()
+                                .w(px(1.0))
+                                .h(px(14.0))
+                                .flex_shrink_0()
+                                .bg(hsla_u32(p.border, 0.55)),
+                        );
+                    }
+                    ungrouped_track =
+                        ungrouped_track.child(self.render_tab_chip(space, *tab_idx, tab, None, cx));
+                }
+                tabs_row = tabs_row.child(ungrouped_track);
             }
         }
 
@@ -2128,15 +2156,20 @@ impl Shell {
             .items_center()
             .flex_shrink_0()
             .gap(px(6.5))
-            .h(px(28.0))
-            .px(px(11.0))
-            .rounded(px(6.0))
-            .text_size(px(13.0))
+            .h(px(26.0))
+            .px(px(12.0))
+            .rounded_full()
+            .text_size(px(12.5))
             .when(active, |d| {
                 d.font_weight(gpui_kit::FontWeight::MEDIUM)
                     .bg(rgb(p.raised))
                     .border_1()
-                    .border_color(hsla_u32(p.border, 0.9))
+                    .border_color(if let Some(gc) = group_color {
+                        hsla_u32(gc, 0.45)
+                    } else {
+                        hsla_u32(p.border, 0.85)
+                    })
+                    .shadow_sm()
                     .text_color(rgb(p.foreground))
             })
             .when(!active, |d| {
@@ -2144,7 +2177,7 @@ impl Shell {
                     .border_color(hsla_u32(p.chrome, 0.0))
                     .bg(hsla_u32(p.chrome, 0.0))
                     .text_color(rgb(p.muted))
-                    .hover(|s| s.bg(hsla_u32(p.hover, 0.75)).text_color(rgb(p.foreground)))
+                    .hover(|s| s.bg(hsla_u32(p.hover, 0.65)).text_color(rgb(p.foreground)))
             })
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, window, _| {
