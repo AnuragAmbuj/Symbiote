@@ -64,11 +64,11 @@ and installation steps.
 
 ## Documentation
 
-Detailed guides live in [`docs/`](docs/). The polished product site and full
-documentation are published with GitHub Pages from the `packaging-pages-followup`
-branch's `/docs` folder (Jekyll; no publishing workflow, paid theme, or external
-service). Visit <https://anuragambuj.github.io/Symbiote/>. Preview it locally
-with `jekyll serve --source docs --baseurl ''`.
+Detailed guides live in [`docs/`](docs/). The product site and full documentation
+are live at <https://anuragambuj.github.io/Symbiote/>, published with GitHub Pages
+from the `packaging-pages-followup` branch's `/docs` folder (Jekyll; no publishing
+workflow, paid theme, or external service). Preview it locally with
+`jekyll serve --source docs --baseurl ''`.
 
 ## Build and test
 
