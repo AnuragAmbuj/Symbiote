@@ -12,10 +12,10 @@
     <meta name="twitter:card" content="summary_large_image">
     <title>{% if page.title %}{{ page.title | escape }} · {% endif %}{{ site.title | escape }}</title>
     <link rel="icon" type="image/svg+xml" href="{{ '/assets/mark.svg' | relative_url }}">
-    <link rel="stylesheet" href="{{ '/assets/site.css' | relative_url }}">
+    <link rel="stylesheet" href="{{ '/assets/site.css' | relative_url }}?v={{ site.time | date: '%s' }}">
     {% if page.url == '/' %}<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Symbiote","applicationCategory":"DeveloperApplication","operatingSystem":"macOS 13+, Linux","license":"https://opensource.org/license/mit/","description":"A native terminal workspace with persistent shells and a shared command interface for people and coding agents.","url":"{{ '/' | absolute_url }}","downloadUrl":"https://github.com/AnuragAmbuj/Symbiote/releases"}</script>{% endif %}
   </head>
-  <body>
+  <body class="{% if page.url == '/' %}page-home{% else %}page-doc{% endif %}">
     <a class="skip-link" href="#main">Skip to content</a>
     <header class="topbar">
       <a class="brand" href="{{ '/' | relative_url }}" aria-label="Symbiote documentation home">
