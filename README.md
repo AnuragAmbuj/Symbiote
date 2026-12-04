@@ -64,13 +64,11 @@ and installation steps.
 
 ## Documentation
 
-Detailed guides live in [`docs/`](docs/). GitHub Pages is configured to build
-Jekyll directly from the `mainline` branch's `/docs` directory, without a
-publishing workflow. The site URL is
-<https://anuragambuj.github.io/Symbiote/>; it is not live yet (the URL still
-returns 404 while GitHub's first branch build is pending). The site uses Jekyll
-and Markdown with no paid service or theme dependency. Preview it locally with
-`jekyll serve --source docs --baseurl ''`.
+Detailed guides live in [`docs/`](docs/). The polished product site and full
+documentation are published with GitHub Pages from the `packaging-pages-followup`
+branch's `/docs` folder (Jekyll; no publishing workflow, paid theme, or external
+service). Visit <https://anuragambuj.github.io/Symbiote/>. Preview it locally
+with `jekyll serve --source docs --baseurl ''`.
 
 ## Build and test
 

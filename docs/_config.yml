@@ -1,9 +1,15 @@
 title: Symbiote
-description: A native agentic terminal with persistent workspaces, real PTYs, and one command protocol.
+description: A native terminal workspace where persistent shells, people, and coding agents work together through one command protocol.
 url: https://anuragambuj.github.io
 baseurl: /Symbiote
 markdown: kramdown
 permalink: pretty
+logo: /assets/mark.svg
+lang: en-US
+social:
+  name: Symbiote
+  links:
+    - https://github.com/AnuragAmbuj/Symbiote
 
 defaults:
   - scope:
@@ -15,3 +21,4 @@ defaults:
 exclude:
   - Gemfile
   - Gemfile.lock
+  - README.md
