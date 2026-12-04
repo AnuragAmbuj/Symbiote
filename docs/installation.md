@@ -6,7 +6,12 @@ permalink: /installation/
 
 # Install Symbiote
 
-When a matching version tag is published, packages will be attached to [GitHub Releases](https://github.com/AnuragAmbuj/Symbiote/releases) for Apple Silicon macOS, Intel macOS, Ubuntu x86-64, and Ubuntu ARM64.
+The [v0.1.0 GitHub Release](https://github.com/AnuragAmbuj/Symbiote/releases/tag/v0.1.0)
+includes packages for Apple Silicon macOS, Intel macOS, Ubuntu x86-64, and
+Ubuntu ARM64. Check the [releases page](https://github.com/AnuragAmbuj/Symbiote/releases)
+for newer assets. The release includes unsigned macOS app bundles and Linux
+tarballs with a user-level installer. New packages are built locally and
+uploaded to GitHub Releases manually; there is no automatic release workflow.
 
 | Platform | Release asset pattern |
 | --- | --- |
@@ -19,15 +24,15 @@ Use the package matching both your operating system and processor. The app requi
 
 ## macOS
 
-1. Download the matching `.zip` from the latest release and unzip it.
+1. Download the matching `.zip` from the [releases page](https://github.com/AnuragAmbuj/Symbiote/releases) and unzip it.
 2. Move `Symbiote.app` into `/Applications` or another trusted app folder.
 3. Open Symbiote from Finder or Spotlight.
 
-The public macOS bundles are currently unsigned and not notarized. macOS may show its standard unidentified-developer warning. The release does not install a signing certificate or bypass Gatekeeper; review the source and release before deciding whether to allow the app to open.
+The public macOS bundles are currently unsigned and not notarized. macOS may show its standard unidentified-developer warning. The release does not install a signing certificate or bypass Gatekeeper; review the source and release before deciding whether to allow the app to open. The zip contains `Symbiote.app` with `sym-ui`, `symd`, and `sym` in `Contents/MacOS`.
 
 ## Ubuntu
 
-Install the system libraries used by the desktop renderer and terminal:
+The Linux packages target Ubuntu 22.04 or newer. Install the runtime libraries used by the desktop renderer and terminal:
 
 ```sh
 sudo apt update
@@ -49,6 +54,17 @@ Replace the example asset and folder names with the ARM64 names when using an AR
 
 To remove a user installation, delete those three executables, `~/.local/share/applications/symbiote.desktop`, and `~/.local/share/icons/hicolor/256x256/apps/symbiote.png`.
 
+The archive contains `bin/sym-ui`, `bin/symd`, `bin/sym`, the application icon,
+desktop entry, and `install.sh`. The installer copies files into your home
+directory and does not need `sudo`. If you prefer not to install, run
+`bin/sym-ui` directly from the extracted folder (the adjacent `symd` binary is
+found next to the UI executable).
+
+If the app menu does not show Symbiote immediately, sign out and back in or
+launch `~/.local/bin/sym-ui` directly. Make sure `~/.local/bin` is on your
+shell's `PATH` to use the `sym` command by name. The app and CLI must run as the
+same user to connect to that user's local daemon socket.
+
 ## Build from source
 
 Install Rust 1.85 or newer, a C compiler, `pkg-config`, and the platform development libraries used by the [CI workflow](https://github.com/AnuragAmbuj/Symbiote/blob/mainline/.github/workflows/ci.yml). Then:
@@ -59,4 +75,19 @@ cd Symbiote
 cargo build --workspace --release
 ```
 
-The executables are `target/release/sym-ui`, `target/release/symd`, and `target/release/sym`. To assemble a local app or tarball, run `scripts/bundle-macos.sh` or `scripts/bundle-linux.sh`.
+The executables are `target/release/sym-ui`, `target/release/symd`, and `target/release/sym`. To assemble a local app or tarball:
+
+```sh
+# On macOS
+./scripts/bundle-macos.sh release
+
+# On Ubuntu / Linux
+./scripts/bundle-linux.sh release
+```
+
+The packaging script targets the current Rust host by default. `TARGET_TRIPLE`
+can select another supported target, but cross-compilation requires that target's
+Rust standard library and native dependencies. The scripts write versioned
+archives under `target/`; release maintainers can upload these to a GitHub
+Release. Linux runtime dependencies are installed by the user from their system
+package manager; they are not bundled into the archive.

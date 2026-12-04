@@ -26,14 +26,14 @@ Use spaces to separate projects or contexts. A space contains tabs; each tab con
 For example, the CLI can split the focused pane and send a command:
 
 ```sh
-sym split --dir down
-sym send --pane pane-2 "cargo test"
-sym send_keys --pane pane-2 enter
-sym wait --pane pane-2 --idle-ms 500 --timeout-ms 10000
-sym dump --pane pane-2
+sym pane.split --dir down --pane pane-1
+sym pane.send --pane pane-2 --text "cargo test"
+sym pane.send_keys --pane pane-2 --keys enter
+sym pane.wait --pane pane-2 --pattern "test result" --timeout_ms 60000
+sym pane.dump --pane pane-2
 ```
 
-Pane IDs are examples; use `sym list` to see the IDs in your workspace.
+Pane IDs are examples; use `sym list` to see the IDs in your workspace. The wait command can match visible text or an agent state; it does not guarantee a shell process has completed unless you wait for output that signals completion.
 
 ## Use your shell normally
 

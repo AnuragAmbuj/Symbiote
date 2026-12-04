@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [mainline]
   pull_request:
 
 env:
@@ -95,3 +95,5 @@ jobs:
           test -x "$RUNNER_TEMP/symbiote-home/.local/bin/symd"
           test -x "$RUNNER_TEMP/symbiote-home/.local/bin/sym"
           test -f "$RUNNER_TEMP/symbiote-data/applications/symbiote.desktop"
+          grep -F "Exec=\"$RUNNER_TEMP/symbiote-home/.local/bin/sym-ui\"" \
+            "$RUNNER_TEMP/symbiote-data/applications/symbiote.desktop"
