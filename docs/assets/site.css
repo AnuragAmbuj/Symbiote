@@ -449,6 +449,17 @@ pre {
 :root[data-theme="light"] .mini-terminal code,
 :root[data-theme="light"] .interactive-term pre { color: #233022; }
 
+/* Light-mode text contrast fixes */
+:root[data-theme="light"] .content p,
+:root[data-theme="light"] .content li,
+:root[data-theme="light"] .content td { color: var(--ink); }
+:root[data-theme="light"] .hero-lead,
+:root[data-theme="light"] .home-hero .lead { color: var(--ink); }
+:root[data-theme="light"] .hero-meta,
+:root[data-theme="light"] .doc-footer,
+:root[data-theme="light"] .side-label,
+:root[data-theme="light"] .sidebar-note { color: var(--muted); }
+
 .content h1,
 .content h2,
 .content h3,
