@@ -16,7 +16,11 @@ pub mod manifest;
 pub mod snapshot;
 pub mod theme;
 
-pub use client::{Client, default_socket_path, into_output};
+pub use client::{
+    Client, RemoteFailure, SshTarget, clear_default_remote, configured_default_remote,
+    default_remote_target, default_socket_path, into_output, remote_config_path, remote_failure,
+    save_default_remote,
+};
 pub use framing::{MAX_FRAME, read_frame, write_frame};
 pub use invocation::{Invocation, InvocationError};
 pub use manifest::{ArgSpec, COMMANDS, CommandSpec, MANIFEST_VERSION, names};

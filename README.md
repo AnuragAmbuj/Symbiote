@@ -181,11 +181,64 @@ Example:
     sym box.list
     sym box.connect --box_id box-1
 
+## Remote daemon and remote agents
+
+Remote daemon mode lets the local desktop app, CLI, and MCP server connect over
+SSH to a `symd` that runs on another machine. The remote daemon owns the
+workspace and starts its pane shells on that server. This is separate from
+[Remote Boxes](docs/remote-boxes.md), which run SSH shells under a local daemon.
+
+Install and start `symd` on the server from the local machine with one command:
+
+    sym remote setup --host build.example.com
+
+This uploads a matching `symd` to `~/.local/bin`, starts it at
+`~/.symbiote/symd.sock`, verifies the daemon through OpenSSH, and saves the
+endpoint as the local default for `sym`, `sym mcp`, and the desktop app. Use
+`--binary PATH` to install a cross-built daemon, `--no-start` to upload only,
+and `--no-select` to leave the local daemon as the default. Check or change the
+saved target with `sym remote status` and `sym remote local`.
+
+The endpoint can also come from the environment for one process:
+
+    export SYMBIOTE_SSH_HOST=build.example.com
+    export SYMBIOTE_REMOTE_SOCKET=/home/me/.symbiote/symd.sock
+    sym list
+    cargo run -p sym-ui
+
+OpenSSH uses your normal host-key verification and SSH config. Verify the host
+key and configure non-interactive key/agent authentication before launching the
+GUI or `sym mcp`. The remote socket path must be absolute and cannot contain
+whitespace or `:`. Optional overrides are `SYMBIOTE_SSH_PORT` and
+`SYMBIOTE_SSH_IDENTITY_FILE`; SSH aliases and other settings can live in your
+OpenSSH config. `SYMBIOTE_SOCKET` takes precedence and selects a local socket;
+the CLI's explicit `--socket PATH` also selects a local socket.
+
+An agent running on the server uses its local CLI/MCP against the same daemon:
+
+    export SYMBIOTE_SOCKET=/home/me/.symbiote/symd.sock
+    sym mcp
+
+Thus a local GUI and server-side agent share the remote daemon's panes and
+workspace. Remote shells run with the remote daemon account's permissions; use
+an unprivileged account and review [the security model](docs/security.md).
+
+A saved endpoint is visible in the desktop app's connection status. There is no
+in-app server picker yet, the remote daemon is not supervised across reboots,
+and the uploaded binary must match the server's OS and architecture. See the
+[remote daemon guide](docs/remote-daemon.md) for setup, the saved-endpoint
+format, and scope. `scripts/test-remote-setup.sh` exercises the whole flow
+against a throwaway local `sshd`, so end-to-end behavior can be tested without
+a public server.
+
 ## TODO
 
 - [x] Wire raw PTY `BEL` (`\x07`) events into `PaneSnapshot.bell_count`
 - [x] Add macOS (`scripts/bundle-macos.sh`) and Linux `.desktop` / tarball (`scripts/bundle-linux.sh`) packaging scripts
 - [ ] Live interactive desktop verification (`Tab` autocomplete, drag-reorder tabs/spaces/groups, split divider dragging, `⌘←/→/↑/↓` & Linux `Ctrl+Shift+Arrows`, live SSH Remote Boxes)
 - [ ] Verify `.github/workflows/ci.yml` on Ubuntu and macOS
-- [ ] Optional remote `symd` socket forwarding (`ssh -L`) for Remote Boxes
+- [ ] Saved remote-daemon profiles and a UI endpoint picker
+- [ ] Supported remote `symd` installation and lifecycle workflow
+- [ ] Live SSH integration coverage and broader OpenSSH/socket-path testing
+- [ ] Guided server-side agent setup for CLI, MCP, and hooks
 - [ ] Signed/notarized macOS packages and Homebrew distribution

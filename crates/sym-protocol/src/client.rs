@@ -6,9 +6,17 @@
 //! only way to build a request that changes anything is a validated
 //! [`crate::Invocation`] of a command in the manifest.
 
+use std::ffi::OsString;
+use std::fmt;
 use std::io;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
 
 use crate::{Invocation, InvocationError, Request, Response, TabId, read_frame, write_frame};
 
@@ -29,6 +37,155 @@ pub fn default_socket_path() -> PathBuf {
     home.join(".symbiote").join("symd.sock")
 }
 
+/// SSH configuration for forwarding a local Unix socket to a remote `symd`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SshTarget {
+    /// Host or alias from the user's OpenSSH config.
+    pub host: String,
+    /// Absolute path to `symd`'s Unix socket on the server.
+    pub remote_socket: PathBuf,
+    /// Optional SSH port override.
+    pub port: Option<u16>,
+    /// Optional SSH identity file.
+    pub identity_file: Option<PathBuf>,
+    /// Optional OpenSSH config file (primarily useful for managed/test setups).
+    #[serde(default)]
+    pub ssh_config: Option<PathBuf>,
+}
+
+/// How often OpenSSH probes the server, and how many missed probes end the
+/// tunnel. Without keepalives a link that dies silently (laptop suspend, NAT or
+/// VPN timeout, a server reboot) leaves a forwarded socket that never reports
+/// EOF, so clients wait forever instead of reconnecting.
+const SSH_SERVER_ALIVE_INTERVAL_SECS: u64 = 15;
+const SSH_SERVER_ALIVE_COUNT_MAX: u32 = 3;
+
+/// Why a client connected through SSH lost its workspace.
+///
+/// A forwarded socket reports the same EOF whether the tunnel process exited or
+/// the remote daemon stopped answering, which makes the two indistinguishable to
+/// the caller unless the transport records which one happened.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RemoteFailure {
+    /// The local OpenSSH forward exited, so nothing is listening on the
+    /// forwarded socket any more. Reconnecting starts a new tunnel.
+    TunnelDropped { host: String, detail: String },
+    /// OpenSSH is still forwarding, but the remote `symd` did not answer: it
+    /// stopped, crashed, or its socket was removed.
+    DaemonUnreachable { host: String, detail: String },
+}
+
+impl fmt::Display for RemoteFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TunnelDropped { host, detail } => {
+                write!(f, "SSH tunnel to {host} dropped ({detail})")
+            }
+            Self::DaemonUnreachable { host, detail } => {
+                write!(f, "remote symd on {host} did not answer ({detail})")
+            }
+        }
+    }
+}
+
+impl std::error::Error for RemoteFailure {}
+
+/// Classify an I/O error returned by a remote client or SSH connection attempt.
+pub fn remote_failure(err: &io::Error) -> Option<&RemoteFailure> {
+    err.get_ref()?.downcast_ref::<RemoteFailure>()
+}
+
+/// Where `sym remote setup` persists its active remote endpoint.
+pub fn remote_config_path() -> PathBuf {
+    if let Some(path) = std::env::var_os("SYMBIOTE_REMOTE_CONFIG") {
+        return PathBuf::from(path);
+    }
+    if let Some(config) = std::env::var_os("XDG_CONFIG_HOME") {
+        return Path::new(&config).join("symbiote").join("remote.json");
+    }
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    home.join(".config").join("symbiote").join("remote.json")
+}
+
+/// Save this endpoint as the default target for local `sym` and `sym-ui` clients.
+pub fn save_default_remote(target: &SshTarget) -> io::Result<()> {
+    let path = remote_config_path();
+    let parent = path.parent().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "remote config path has no parent",
+        )
+    })?;
+    std::fs::create_dir_all(parent)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
+    }
+    let bytes = serde_json::to_vec_pretty(target)
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).truncate(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    use std::io::Write;
+    options.open(&path)?.write_all(&bytes)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
+/// Remove the active remote endpoint, restoring the normal local socket default.
+pub fn clear_default_remote() -> io::Result<()> {
+    match std::fs::remove_file(remote_config_path()) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+/// Read the configured default remote endpoint, if any.
+pub fn configured_default_remote() -> io::Result<Option<SshTarget>> {
+    load_default_remote()
+}
+
+/// Return the effective SSH endpoint selected by environment or saved config.
+pub fn default_remote_target() -> io::Result<Option<SshTarget>> {
+    if std::env::var_os("SYMBIOTE_SOCKET").is_some() {
+        return Ok(None);
+    }
+    match ssh_target_from_env()? {
+        Some(target) => Ok(Some(target)),
+        None => load_default_remote(),
+    }
+}
+
+fn load_default_remote() -> io::Result<Option<SshTarget>> {
+    let path = remote_config_path();
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    let target: SshTarget = serde_json::from_slice(&bytes).map_err(|err| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("invalid remote endpoint config {}: {err}", path.display()),
+        )
+    })?;
+    Ok(Some(target))
+}
+
+static TUNNEL_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
 /// A blocking connection to the daemon.
 ///
 /// One request in flight at a time: the daemon answers in order, and a client
@@ -37,6 +194,9 @@ pub fn default_socket_path() -> PathBuf {
 pub struct Client {
     stream: UnixStream,
     socket: PathBuf,
+    remote_host: Option<String>,
+    // The final client clone owns the SSH process and its private socket dir.
+    tunnel: Option<Arc<SshTunnel>>,
 }
 
 impl Client {
@@ -54,11 +214,128 @@ impl Client {
         Ok(Self {
             stream,
             socket: path.to_path_buf(),
+            remote_host: None,
+            tunnel: None,
+        })
+    }
+
+    /// Connect through an OpenSSH local Unix-socket forward.
+    ///
+    /// OpenSSH handles host-key verification and authentication using the
+    /// user's normal configuration. The forward is a private local socket,
+    /// never a network listener. The SSH process lives as long as this client
+    /// and any clones made with [`Client::try_clone`].
+    pub fn connect_ssh(target: &SshTarget) -> io::Result<Self> {
+        Self::connect_ssh_with_stderr(target, Stdio::inherit())
+    }
+
+    /// Like [`Client::connect_ssh`], with caller-selected SSH stderr handling.
+    /// Probe code uses a null stderr so failed connection attempts do not spam a
+    /// setup transcript while it is still waiting for a freshly started daemon.
+    pub fn connect_ssh_with_stderr(target: &SshTarget, stderr: Stdio) -> io::Result<Self> {
+        if target.host.trim().is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "SSH host cannot be empty",
+            ));
+        }
+        if target.host.starts_with('-') || target.host.chars().any(char::is_whitespace) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "SSH host must be a hostname or OpenSSH config alias",
+            ));
+        }
+        if !target.remote_socket.is_absolute() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "remote symd socket must be an absolute path",
+            ));
+        }
+        if target
+            .remote_socket
+            .as_os_str()
+            .to_string_lossy()
+            .chars()
+            .any(|character| character.is_whitespace() || character == ':')
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "remote symd socket path cannot contain whitespace or ':' for OpenSSH forwarding",
+            ));
+        }
+
+        let (directory, local_socket) = create_tunnel_paths()?;
+        let mut command = Command::new("ssh");
+        command
+            .args(ssh_forward_args(target, &local_socket))
+            // Never let SSH prompts consume an MCP/CLI process's stdin.
+            // Users should verify the host and configure key/agent auth first.
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(stderr);
+
+        let child = command.spawn().map_err(|err| {
+            let _ = std::fs::remove_dir_all(&directory);
+            io::Error::new(
+                err.kind(),
+                format!("cannot start OpenSSH for {}: {err}", target.host),
+            )
+        })?;
+        let tunnel = Arc::new(SshTunnel {
+            child: Mutex::new(child),
+            directory,
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let stream = loop {
+            match UnixStream::connect(&local_socket) {
+                Ok(stream) => break stream,
+                Err(_err) if Instant::now() < deadline => {
+                    let exited = tunnel
+                        .child
+                        .lock()
+                        .map_err(|_| io::Error::other("SSH tunnel process lock poisoned"))?
+                        .try_wait()?;
+                    if let Some(status) = exited {
+                        return Err(classified(RemoteFailure::TunnelDropped {
+                            host: target.host.clone(),
+                            detail: format!(
+                                "OpenSSH exited with {status} while the forward started; check the host, socket path, and OpenSSH authentication"
+                            ),
+                        }));
+                    }
+                    std::thread::sleep(Duration::from_millis(40));
+                }
+                Err(err) => {
+                    return Err(classified(RemoteFailure::DaemonUnreachable {
+                        host: target.host.clone(),
+                        detail: format!(
+                            "no local forward to {}:{} after 8s ({err})",
+                            target.host,
+                            target.remote_socket.display()
+                        ),
+                    }));
+                }
+            }
+        };
+
+        Ok(Self {
+            stream,
+            socket: target.remote_socket.clone(),
+            remote_host: Some(target.host.clone()),
+            tunnel: Some(tunnel),
         })
     }
 
     /// Connect to the socket named by `SYMBIOTE_SOCKET`, or the default.
     pub fn connect_default() -> io::Result<Self> {
+        // An explicit local socket override always wins over SSH target vars.
+        if let Some(path) = std::env::var_os("SYMBIOTE_SOCKET") {
+            return Self::connect(Path::new(&path));
+        }
+        if let Some(target) = default_remote_target()? {
+            return Self::connect_ssh(&target);
+        }
         Self::connect(&default_socket_path())
     }
 
@@ -67,14 +344,87 @@ impl Client {
         &self.socket
     }
 
+    /// SSH host when connected to a remote daemon, otherwise `None`.
+    pub fn remote_host(&self) -> Option<&str> {
+        self.remote_host.as_deref()
+    }
+
+    /// Explain an I/O failure on a remote client.
+    ///
+    /// The forwarded socket reports the same EOF whether OpenSSH exited or the
+    /// remote daemon stopped, so ask the tunnel process. A short grace period
+    /// covers the moment between the socket closing and the process becoming
+    /// reapable. Local clients return `None`.
+    fn remote_failure(&self, err: &io::Error) -> Option<RemoteFailure> {
+        if let Some(failure) = remote_failure(err) {
+            return Some(failure.clone());
+        }
+        let tunnel = self.tunnel.as_ref()?;
+        let host = self.remote_host.clone().unwrap_or_default();
+        let mut status = tunnel.exit_status();
+        if status.is_none() {
+            std::thread::sleep(Duration::from_millis(30));
+            status = tunnel.exit_status();
+        }
+        Some(match status {
+            Some(status) => RemoteFailure::TunnelDropped {
+                host,
+                detail: format!("OpenSSH exited with {status}"),
+            },
+            None => RemoteFailure::DaemonUnreachable {
+                host,
+                detail: err.to_string(),
+            },
+        })
+    }
+
+    /// Attach the tunnel/daemon distinction to a remote client's I/O error.
+    fn classify(&self, err: io::Error) -> io::Error {
+        match self.remote_failure(&err) {
+            Some(failure) => io::Error::new(err.kind(), failure),
+            None => err,
+        }
+    }
+
+    /// Whether the default target resolves to an SSH-forwarded daemon.
+    pub fn default_uses_ssh() -> bool {
+        if std::env::var_os("SYMBIOTE_SOCKET").is_some() {
+            return false;
+        }
+        default_remote_target().ok().flatten().is_some()
+    }
+
+    /// Like [`Client::connect_ssh`], discarding OpenSSH diagnostics.
+    pub fn connect_ssh_quiet(target: &SshTarget) -> io::Result<Self> {
+        Self::connect_ssh_with_stderr(target, Stdio::null())
+    }
+
+    /// Return the SSH host selected by the default target, if remote.
+    pub fn default_remote_host() -> Option<String> {
+        if std::env::var_os("SYMBIOTE_SOCKET").is_some() {
+            return None;
+        }
+        default_remote_target()
+            .ok()
+            .flatten()
+            .map(|target| target.host)
+    }
+
     /// Send one request and read the one response it produces.
     pub fn call(&mut self, request: &Request) -> io::Result<Response> {
         let payload = serde_json::to_vec(request)
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-        write_frame(&mut self.stream, &payload)?;
-        let frame = read_frame(&mut self.stream)?.ok_or_else(|| {
-            io::Error::new(io::ErrorKind::UnexpectedEof, "the daemon closed the socket")
-        })?;
+        write_frame(&mut self.stream, &payload).map_err(|err| self.classify(err))?;
+        let frame = match read_frame(&mut self.stream) {
+            Ok(Some(frame)) => frame,
+            Ok(None) => {
+                return Err(self.classify(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "the daemon closed the socket",
+                )));
+            }
+            Err(err) => return Err(self.classify(err)),
+        };
         serde_json::from_slice(&frame)
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
     }
@@ -123,14 +473,21 @@ impl Client {
     pub fn send(&mut self, request: &Request) -> io::Result<()> {
         let payload = serde_json::to_vec(request)
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-        write_frame(&mut self.stream, &payload)
+        write_frame(&mut self.stream, &payload).map_err(|err| self.classify(err))
     }
 
     /// Read the next response frame from the daemon.
     pub fn recv(&mut self) -> io::Result<Response> {
-        let frame = read_frame(&mut self.stream)?.ok_or_else(|| {
-            io::Error::new(io::ErrorKind::UnexpectedEof, "the daemon closed the socket")
-        })?;
+        let frame = match read_frame(&mut self.stream) {
+            Ok(Some(frame)) => frame,
+            Ok(None) => {
+                return Err(self.classify(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "the daemon closed the socket",
+                )));
+            }
+            Err(err) => return Err(self.classify(err)),
+        };
         serde_json::from_slice(&frame)
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
     }
@@ -140,6 +497,8 @@ impl Client {
         Ok(Self {
             stream: self.stream.try_clone()?,
             socket: self.socket.clone(),
+            remote_host: self.remote_host.clone(),
+            tunnel: self.tunnel.clone(),
         })
     }
 
@@ -151,6 +510,155 @@ impl Client {
     /// Ask the daemon to exit.
     pub fn shutdown(&mut self) -> io::Result<Response> {
         self.call(&Request::Shutdown)
+    }
+}
+
+fn ssh_target_from_env() -> io::Result<Option<SshTarget>> {
+    let Some(host) = std::env::var_os("SYMBIOTE_SSH_HOST") else {
+        return Ok(None);
+    };
+    let host = host.into_string().map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "SYMBIOTE_SSH_HOST is not valid UTF-8",
+        )
+    })?;
+    let remote_socket = std::env::var_os("SYMBIOTE_REMOTE_SOCKET")
+        .map(PathBuf::from)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "SYMBIOTE_REMOTE_SOCKET must name the absolute symd socket when SYMBIOTE_SSH_HOST is set",
+            )
+        })?;
+    let port = match std::env::var("SYMBIOTE_SSH_PORT") {
+        Ok(value) => Some(value.parse::<u16>().map_err(|err| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid SYMBIOTE_SSH_PORT `{value}`: {err}"),
+            )
+        })?),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(err) => return Err(io::Error::new(io::ErrorKind::InvalidInput, err)),
+    };
+    let identity_file = std::env::var_os("SYMBIOTE_SSH_IDENTITY_FILE").map(PathBuf::from);
+    Ok(Some(SshTarget {
+        host,
+        remote_socket,
+        port,
+        identity_file,
+        ssh_config: None,
+    }))
+}
+
+/// OpenSSH arguments for a private stream-local forward.
+///
+/// `ExitOnForwardFailure` makes a failed `-L` bind exit instead of leaving a
+/// silent tunnel, and the keepalives end the process when the link dies, so a
+/// client can tell a dropped tunnel from a daemon that stopped answering.
+fn ssh_forward_args(target: &SshTarget, local_socket: &Path) -> Vec<OsString> {
+    let mut args: Vec<OsString> = vec![
+        "-N".into(),
+        "-T".into(),
+        "-o".into(),
+        "BatchMode=yes".into(),
+        "-o".into(),
+        "ExitOnForwardFailure=yes".into(),
+        "-o".into(),
+        "StreamLocalBindUnlink=yes".into(),
+        "-o".into(),
+        format!("ServerAliveInterval={SSH_SERVER_ALIVE_INTERVAL_SECS}").into(),
+        "-o".into(),
+        format!("ServerAliveCountMax={SSH_SERVER_ALIVE_COUNT_MAX}").into(),
+    ];
+    if let Some(port) = target.port {
+        args.push("-p".into());
+        args.push(port.to_string().into());
+    }
+    if let Some(identity) = &target.identity_file {
+        args.push("-i".into());
+        args.push(identity.as_os_str().to_os_string());
+    }
+    if let Some(config) = &target.ssh_config {
+        args.push("-F".into());
+        args.push(config.as_os_str().to_os_string());
+    }
+    // OpenSSH's stream-local forwarding form is local_socket:remote_socket.
+    args.push("-L".into());
+    args.push(
+        format!(
+            "{}:{}",
+            local_socket.display(),
+            target.remote_socket.display()
+        )
+        .into(),
+    );
+    args.push(target.host.clone().into());
+    args
+}
+
+/// Wrap a classified failure in an `io::Error` callers can inspect.
+fn classified(failure: RemoteFailure) -> io::Error {
+    io::Error::new(io::ErrorKind::ConnectionAborted, failure)
+}
+
+fn create_tunnel_paths() -> io::Result<(PathBuf, PathBuf)> {
+    for _ in 0..32 {
+        let id = TUNNEL_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        // macOS TMPDIR commonly contains a long per-user path. Unix-domain
+        // socket addresses are short, so prefer the conventional /tmp prefix.
+        let directory = Path::new("/tmp").join(format!("sd-{}-{id}", std::process::id()));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(&directory) {
+            Ok(()) => {
+                let socket = directory.join("f");
+                if socket.as_os_str().len() > 100 {
+                    let _ = std::fs::remove_dir_all(&directory);
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "temporary directory path is too long for an SSH Unix-socket forward",
+                    ));
+                }
+                return Ok((directory, socket));
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "cannot allocate a private SSH tunnel directory",
+    ))
+}
+
+#[derive(Debug)]
+struct SshTunnel {
+    child: Mutex<Child>,
+    directory: PathBuf,
+}
+
+impl SshTunnel {
+    /// The exit status once the forwarding process has ended.
+    fn exit_status(&self) -> Option<ExitStatus> {
+        let mut child = self.child.lock().ok()?;
+        child.try_wait().ok().flatten()
+    }
+}
+
+impl Drop for SshTunnel {
+    fn drop(&mut self) {
+        if let Ok(child) = self.child.get_mut()
+            && child.try_wait().ok().flatten().is_none()
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let _ = std::fs::remove_dir_all(&self.directory);
     }
 }
 
@@ -196,5 +704,161 @@ mod tests {
         let err = Client::connect(&path).expect_err("no daemon is listening");
         assert!(err.to_string().contains("start it with `symd`"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ssh_target_requires_host_and_absolute_remote_socket() {
+        let empty_host = SshTarget {
+            host: "  ".to_string(),
+            remote_socket: PathBuf::from("/run/user/1000/symd.sock"),
+            port: None,
+            identity_file: None,
+            ssh_config: None,
+        };
+        assert_eq!(
+            Client::connect_ssh(&empty_host)
+                .expect_err("empty host rejected")
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+
+        let relative_socket = SshTarget {
+            host: "build".to_string(),
+            remote_socket: PathBuf::from(".symbiote/symd.sock"),
+            port: None,
+            identity_file: None,
+            ssh_config: None,
+        };
+        assert_eq!(
+            Client::connect_ssh(&relative_socket)
+                .expect_err("relative socket rejected")
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+
+        let option_like_host = SshTarget {
+            host: "-oProxyCommand=evil".to_string(),
+            remote_socket: PathBuf::from("/run/user/1000/symd.sock"),
+            port: None,
+            identity_file: None,
+            ssh_config: None,
+        };
+        assert_eq!(
+            Client::connect_ssh(&option_like_host)
+                .expect_err("option-like host rejected")
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+
+    fn ssh_target(host: &str) -> SshTarget {
+        SshTarget {
+            host: host.to_string(),
+            remote_socket: PathBuf::from("/home/me/.symbiote/symd.sock"),
+            port: None,
+            identity_file: None,
+            ssh_config: None,
+        }
+    }
+
+    fn remote_client(host: &str, child: Child, directory: PathBuf) -> Client {
+        let (stream, _peer) = UnixStream::pair().expect("socket pair");
+        Client {
+            stream,
+            socket: PathBuf::from("/home/me/.symbiote/symd.sock"),
+            remote_host: Some(host.to_string()),
+            tunnel: Some(Arc::new(SshTunnel {
+                child: Mutex::new(child),
+                directory,
+            })),
+        }
+    }
+
+    fn tunnel_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("symbiote-{label}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("tmp dir");
+        dir
+    }
+
+    #[test]
+    fn ssh_forward_keeps_the_tunnel_alive_and_reports_forwarding() {
+        let args = ssh_forward_args(&ssh_target("build.example.com"), Path::new("/tmp/sd-1-0/f"));
+        let rendered: Vec<String> = args
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(rendered.contains(&"-N".to_string()));
+        assert!(rendered.contains(&"ExitOnForwardFailure=yes".to_string()));
+        assert!(rendered.contains(&format!(
+            "ServerAliveInterval={SSH_SERVER_ALIVE_INTERVAL_SECS}"
+        )));
+        assert!(rendered.contains(&format!("ServerAliveCountMax={SSH_SERVER_ALIVE_COUNT_MAX}")));
+        assert!(
+            rendered
+                .windows(2)
+                .any(|pair| pair[0] == "-L"
+                    && pair[1] == "/tmp/sd-1-0/f:/home/me/.symbiote/symd.sock"),
+            "{rendered:?}"
+        );
+        assert_eq!(
+            rendered.last().map(String::as_str),
+            Some("build.example.com")
+        );
+    }
+
+    #[test]
+    fn an_exited_tunnel_is_a_dropped_tunnel() {
+        let dir = tunnel_dir("tunnel-dropped");
+        let mut child = Command::new("true").spawn().expect("spawn true");
+        child.wait().expect("reap true");
+        let client = remote_client("build.example.com", child, dir);
+        let err = io::Error::new(io::ErrorKind::UnexpectedEof, "eof");
+        match client.remote_failure(&err) {
+            Some(RemoteFailure::TunnelDropped { host, .. }) => {
+                assert_eq!(host, "build.example.com");
+            }
+            other => panic!("expected a dropped tunnel, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_live_tunnel_reports_the_daemon_instead_of_the_tunnel() {
+        let dir = tunnel_dir("tunnel-alive");
+        let child = Command::new("sleep").arg("5").spawn().expect("spawn sleep");
+        let client = remote_client("build.example.com", child, dir.clone());
+        let err = io::Error::new(io::ErrorKind::ConnectionReset, "reset");
+        match client.remote_failure(&err) {
+            Some(RemoteFailure::DaemonUnreachable { host, detail }) => {
+                assert_eq!(host, "build.example.com");
+                assert!(detail.contains("reset"), "{detail}");
+            }
+            other => panic!("expected an unreachable daemon, got {other:?}"),
+        }
+        // Dropping the client kills the tunnel and removes its directory.
+        drop(client);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plain_errors_are_not_mistaken_for_remote_failures() {
+        let err = io::Error::other("plain");
+        assert!(remote_failure(&err).is_none());
+    }
+
+    #[test]
+    fn ssh_forward_uses_private_short_socket_path() {
+        let (directory, socket) = create_tunnel_paths().expect("tunnel paths");
+        assert!(socket.as_os_str().len() <= 100);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&directory)
+                .expect("directory metadata")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o700);
+        }
+        std::fs::remove_dir_all(directory).expect("remove temp dir");
     }
 }

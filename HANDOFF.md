@@ -1,5 +1,36 @@
 # Symbiote — Engineering Status & Agent Handoff
 
+> **Remote daemon milestone (2026-12):** Remote `symd` access is now implemented
+> as an opt-in SSH Unix-socket forward shared through `sym-protocol::Client`.
+> Set `SYMBIOTE_SSH_HOST` and `SYMBIOTE_REMOTE_SOCKET` on local CLI/MCP/GUI
+> processes; optional `SYMBIOTE_SSH_PORT` and `SYMBIOTE_SSH_IDENTITY_FILE` map
+> to OpenSSH `-p`/`-i`. `SYMBIOTE_SOCKET` / `--socket` keep selecting a local
+> socket. The GUI's subscription stream uses the same remote target and shows
+> the remote host in its connection status. Server-side agents connect directly
+> with `SYMBIOTE_SOCKET` set to the server daemon's socket. See README's “Remote
+> daemon and remote agents” and `docs/remote-boxes.md` for setup/security.
+>
+> **Saved endpoint and server install (implemented):** `sym remote setup --host
+> HOST` uploads a matching `symd` to `~/.local/bin`, starts it at
+> `~/.symbiote/symd.sock`, verifies the daemon with a `Hello` handshake, and saves
+> the endpoint to `~/.config/symbiote/remote.json` (mode `0600`). `sym remote
+> status` and `sym remote local` inspect and clear it, and the desktop app shows
+> the remote host in its connection status. `scripts/test-remote-setup.sh`
+> exercises the flow against a throwaway local `sshd`. The command stays local to
+> `sym` (it is not in the daemon manifest) because it uploads and starts a binary
+> on another machine. The tunnel runs with OpenSSH keepalives
+> (`ServerAliveInterval=15`, `ServerAliveCountMax=3`), and clients report a
+> dropped tunnel separately from a daemon that stopped answering.
+>
+> **Known next steps:** add an in-app server picker/profile editor instead of
+> CLI/environment selection; integrate Remote Box records with remote-daemon
+> endpoints where appropriate; add a supervised daemon lifecycle (service file,
+> restart) instead of `nohup`; test SSH forwarding across supported OpenSSH
+> versions and remote socket path conventions; build remote-agent setup that
+> installs or configures CLI/MCP/hooks on the server. The forwarding currently
+> requires an absolute remote socket path without whitespace or `:` and existing
+> non-interactive OpenSSH authentication/verified host key.
+
 This document captures the current state of the **Symbiote** workspace, observed build/test status, known bugs, and architectural gaps so another agent (or developer) can take over immediately without re-auditing the repository.
 
 ---
