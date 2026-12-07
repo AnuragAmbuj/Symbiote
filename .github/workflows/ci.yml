@@ -70,6 +70,8 @@ jobs:
           bash -n hooks/*.sh
           python3 -m json.tool hooks/claude-code-settings.example.json >/dev/null
           python3 -m json.tool hooks/gemini-cli-settings.example.json >/dev/null
+          cp hooks/opencode-plugin.js "${RUNNER_TEMP:-/tmp}/symbiote-opencode-plugin.mjs"
+          node --check "${RUNNER_TEMP:-/tmp}/symbiote-opencode-plugin.mjs"
           ./hooks/hook_smoke.sh
 
       - name: Smoke-test macOS app bundle

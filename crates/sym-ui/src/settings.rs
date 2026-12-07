@@ -2021,6 +2021,7 @@ fn render_agents_tab<V: 'static>(
         let agent_icon = match agent.kind {
             crate::agent_setup::AgentKind::ClaudeCode => crate::icons::AGENT_CLAUDE,
             crate::agent_setup::AgentKind::GeminiCli => crate::icons::AGENT_GEMINI,
+            crate::agent_setup::AgentKind::OpenCode => crate::icons::AGENT_OPENCODE,
             crate::agent_setup::AgentKind::Antigravity => crate::icons::AGENT_ANTIGRAVITY,
             crate::agent_setup::AgentKind::Codex => crate::icons::AGENT_CODEX,
             crate::agent_setup::AgentKind::Cursor => crate::icons::TERMINAL,

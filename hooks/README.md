@@ -1,6 +1,6 @@
 # Symbiote Agent Hooks
 
-`sym-agent-hook.sh` connects coding agents running inside Symbiote panes (Claude Code, Gemini CLI, or custom wrappers) to Symbiote's sidebar attention model via `sym agent.status`.
+`sym-agent-hook.sh` connects coding agents running inside Symbiote panes (Claude Code, Gemini CLI, OpenCode, or custom wrappers) to Symbiote's sidebar attention model via `sym agent.status`.
 
 ## How it works
 
@@ -13,6 +13,13 @@
    - `Notification` / `PermissionRequest` -> `needs-input`
    - `Stop` / `AfterAgent` / `SubagentStop` -> `done` (or `failed` if `error` is present)
    - `SessionStart` / `SessionEnd` -> `idle`
+4. **OpenCode adapter**: `opencode-plugin.js` runs inside OpenCode and calls `sym-agent-hook.sh` with an explicit `--state`/`--detail`, so no JSON parsing is involved:
+   - tool start / tool completion -> `working` (`failed` when the tool reports an error)
+   - user message submitted -> `working` (`thinking`)
+   - `permission.asked` / `permission.updated` / `permission.ask` -> `needs-input`
+   - `session.idle` or `session.status` `idle` -> `done`
+   - `session.error` -> `failed`
+   - `session.created` -> `idle`
 
 ## Installation
 
@@ -23,6 +30,21 @@
 2. Copy or merge the hook block into your agent's settings, replacing `/path/to/Symbiote` with your local checkout path:
    - **Claude Code**: merge [claude-code-settings.example.json](./claude-code-settings.example.json) into `~/.claude/settings.json` (or `.claude/settings.json`).
    - **Gemini CLI**: merge [gemini-cli-settings.example.json](./gemini-cli-settings.example.json) into `~/.gemini/settings.json` (or `.gemini/settings.json`).
+   - **OpenCode**: copy [opencode-plugin.js](./opencode-plugin.js) to `~/.config/opencode/plugins/symbiote.js` (or `./.opencode/plugins/symbiote.js` for one project). OpenCode loads `.js` and `.ts` files from those directories automatically, so no `opencode.json` change is needed. **Connect Detected Agents** installs the same file. The adapter supports OpenCode 1.18.29+ (object plugin entrypoint) and OpenCode 2.
+
+OpenCode's MCP configuration differs between versions. Add `sym mcp` manually with `"mcp": { "symbiote": { "type": "local", "command": ["/absolute/path/to/sym", "mcp"], "enabled": true } }` in `opencode.json` (OpenCode 1), or under `"mcp": { "servers": { "symbiote": { ... } } }` (OpenCode 2).
+
+The OpenCode adapter reads pane and socket from `SYMBIOTE_PANE_ID` and `SYMBIOTE_SOCKET` in the OpenCode process environment. If OpenCode runs outside the pane (for example from a desktop launcher), set those variables in the environment that starts OpenCode, or load the plugin through a `plugins` entry and pass options (`pane`, `socket`, `hookScript`):
+
+```jsonc
+{
+  "plugins": [
+    { "package": "./path/to/plugin-directory", "options": { "pane": "pane-3" } },
+  ],
+}
+```
+
+`SYMBIOTE_HOOK_SCRIPT` overrides the hook path; it defaults to `~/.symbiote/hooks/sym-agent-hook.sh`.
 
 ## Manual / Wrapper Usage
 

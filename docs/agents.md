@@ -16,6 +16,7 @@ Open **Settings → Agents** and choose **Connect Detected Agents**. Symbiote de
 | --- | --- |
 | Claude Code | MCP server, lifecycle hooks, generated skill |
 | Gemini CLI | MCP server, lifecycle hooks, generated skill |
+| OpenCode | Lifecycle hooks, generated skill |
 | Antigravity | MCP server and generated skill |
 | Cursor | MCP server and generated skill |
 | Codex CLI | Generated skill |
@@ -58,6 +59,8 @@ Use the actual path to the binary and follow your agent's instructions for where
 
 The shared `sym-agent-hook.sh` translates supported lifecycle events into `agent.status` updates. For example, tool activity maps to `working`, permission prompts to `needs-input`, and session completion to `done` or `failed`. Outside Symbiote, or when its daemon is unavailable, the hook exits successfully without interrupting the agent.
 
+OpenCode uses the [`opencode-plugin.js`](https://github.com/AnuragAmbuj/Symbiote/blob/mainline/hooks/opencode-plugin.js) adapter instead of hook settings. The one-click setup copies it to `~/.config/opencode/plugins/symbiote.js`, where OpenCode loads it automatically; the copy for a single project is `.opencode/plugins/symbiote.js`. The adapter supports OpenCode 1.18.29+ and OpenCode 2, reports tool activity, permission prompts, idle sessions, and session errors, and accepts `pane`, `socket`, and `hookScript` plugin options when OpenCode does not inherit `SYMBIOTE_PANE_ID` or `SYMBIOTE_SOCKET`. Add `sym mcp` as an OpenCode MCP server separately, because the MCP shape differs between OpenCode 1 (`mcp.<name>`) and OpenCode 2 (`mcp.servers.<name>`).
+
 The source repository contains [Claude Code example settings](https://github.com/AnuragAmbuj/Symbiote/blob/mainline/hooks/claude-code-settings.example.json), [Gemini CLI example settings](https://github.com/AnuragAmbuj/Symbiote/blob/mainline/hooks/gemini-cli-settings.example.json), and a more detailed [hook guide](https://github.com/AnuragAmbuj/Symbiote/blob/mainline/hooks/README.md). If configuring manually, replace the example checkout path and ensure the hook script is executable.
 
 ## Generated skill
@@ -71,5 +74,12 @@ Run `sym skill` to print a Markdown skill generated from the same manifest as th
 3. Run `sym list` from the agent's environment and confirm it can reach the daemon.
 4. Check `SYMBIOTE_SOCKET` and `XDG_RUNTIME_DIR` if the process uses a non-default socket.
 5. Inspect the merged agent config and verify that the lifecycle hook or MCP server is enabled by that agent.
+
+For a remote workspace, run the agent and its `sym`/MCP integration on the
+server with `SYMBIOTE_SOCKET` set to that server's `symd` socket. The local GUI
+can connect to that same daemon using `SYMBIOTE_SSH_HOST` and
+`SYMBIOTE_REMOTE_SOCKET`; do not set those forwarding variables on the server,
+where the socket is already directly reachable. Both clients then share the
+same workspace, but shell commands run with the remote account's permissions.
 
 See the [security model]({{ '/security/' | relative_url }}) before connecting an untrusted agent: command validation does not sandbox shell input.
