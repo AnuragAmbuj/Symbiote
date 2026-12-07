@@ -1,5 +1,7 @@
 /target
 /_site
+docs/_site/
+docs/.jekyll-cache/
 **/*.rs.bk
 .DS_Store
 /tmp
