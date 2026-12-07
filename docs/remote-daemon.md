@@ -29,7 +29,8 @@ The command:
 1. Reads the remote home directory and checks that the remote OS and
    architecture match the local `symd` binary. Use `--binary PATH` to install a
    cross-built binary instead.
-2. Uploads `symd` to `~/.local/bin/symd` on the server and starts it at
+2. Uploads `symd` to `~/.local/bin/symd` and installs a systemd user unit
+   (Linux) or launchd LaunchAgent (macOS) that starts and supervises it at
    `~/.symbiote/symd.sock`, logging to `~/.symbiote/symd.log`.
 3. Connects through OpenSSH and completes a `Hello` handshake to verify the
    daemon answers.
@@ -44,18 +45,42 @@ Useful options:
 | `--remote-socket PATH` | Absolute remote socket path. Default: `~/.symbiote/symd.sock`. |
 | `--binary PATH` | Local `symd` to upload instead of the sibling of `sym`. |
 | `--install-dir PATH` | Absolute remote install directory. Default: `~/.local/bin`. |
+| `--service-dir PATH` | Directory for the supervisor unit. Default: `~/.config/systemd/user` (Linux) or `~/Library/LaunchAgents` (macOS). |
 | `--port PORT` | SSH port. |
 | `--identity-file PATH` | SSH identity file. |
 | `--ssh-config PATH` | Alternate OpenSSH config file. |
 | `--no-start` | Upload only; do not start or verify the daemon. |
 | `--no-select` | Do not save the endpoint as the local default. |
 
-`--no-start` still installs the binary and optionally saves the endpoint, but
-cannot verify a daemon. Start it yourself with:
+`--no-start` still installs the binary and the service definition, but does not
+start it. Start it with:
 
 ```sh
-ssh build.example.com 'nohup ~/.local/bin/symd --socket "$HOME/.symbiote/symd.sock" </dev/null >>"$HOME/.symbiote/symd.log" 2>&1 &'
+sym remote start
 ```
+
+On Linux, setup enables the unit for the next login and asks `loginctl` to
+enable lingering, so the user manager (and the daemon) keeps running after the
+last SSH session ends. If `loginctl enable-linger` is not permitted, the daemon
+still starts during a session but may stop when that session ends.
+
+## Lifecycle
+
+The daemon runs under the per-user supervisor, which restarts it after a crash
+and starts it at login/boot:
+
+```sh
+sym remote start     # start (or ensure) the supervised daemon
+sym remote stop      # stop it; it stays stopped until started again
+sym remote restart   # restart it under the supervisor
+sym remote logs      # tail ~/.symbiote/symd.log (--lines N for more)
+```
+
+`sym remote stop` also stops a daemon that was started outside the supervisor.
+`sym remote restart` stops such a daemon first, so it can move a daemon started
+by the older `nohup` path under supervision. Re-running `sym remote setup` on a
+server that is already answering leaves the running daemon alone and reports
+that the unit is installed; use `sym remote restart` to switch it over.
 
 ## Managing the saved endpoint
 
@@ -113,10 +138,14 @@ app sees the remote agent panes and their `agent.status` updates.
 ## Testing without a public server
 
 `scripts/test-remote-setup.sh` builds the workspace binaries and a throwaway
-OpenSSH server on `127.0.0.1`, then exercises `sym remote setup`, the saved
-endpoint, `sym list` through the tunnel, `sym remote local`, and `--no-start`.
+OpenSSH server on `127.0.0.1`, then exercises `sym remote setup`, the installed
+supervisor unit, the saved endpoint, `sym list` through the tunnel, `sym remote
+logs`/`restart`/`stop`, `sym remote local`, and `--no-start`.
 It needs `sshd`, `ssh`, `scp`, `ssh-keygen`, and `python3`, and cleans up its
-temporary host, keys, daemon, and sockets.
+temporary host, keys, daemon, sockets, and launchd agent. It currently runs on
+macOS, where it can start a real launchd agent from a temporary service
+directory; elsewhere it skips with a message. Unit generation and the remote
+commands themselves are covered by `cargo test -p sym-cli`.
 
 ```sh
 ./scripts/test-remote-setup.sh
@@ -135,7 +164,9 @@ container that runs an SSH server.
 - The remote socket path must be absolute and cannot contain whitespace or `:`.
 - There is no in-app server picker yet; use `sym remote setup`/`sym remote local`
   or the environment variables.
-- The daemon is started with `nohup` and is not supervised. A reboot ends it;
-  start it again with the command above or re-run `sym remote setup`.
+- The daemon runs under a systemd user unit (Linux) or launchd LaunchAgent
+  (macOS). A host without a per-user supervisor is rejected during setup; there
+  is no `nohup` fallback. On Linux, staying up after the last session ends
+  needs `loginctl enable-linger`, which setup requests but may not be allowed.
 - The keepalive values are fixed defaults; they are not configurable per
   endpoint yet.

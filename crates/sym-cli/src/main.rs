@@ -6,14 +6,16 @@
 //! the point: the command surface *is* the feature surface.
 
 mod mcp;
-mod remote_setup;
+mod remote;
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use sym_protocol::{COMMANDS, Client, CommandSpec, Invocation, Request, Response, into_output};
+use sym_protocol::{
+    COMMANDS, Client, CommandSpec, Invocation, Request, Response, SshTarget, into_output,
+};
 
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -30,10 +32,15 @@ enum ParsedCli {
     Version,
     Skill,
     RemoteUsage,
-    RemoteSetup(remote_setup::Options),
+    RemoteSetup(remote::Options),
     RemoteLocal,
     RemoteStatus,
+    RemoteStart,
     RemoteStop,
+    RemoteRestart,
+    RemoteLogs {
+        lines: u32,
+    },
     Mcp {
         socket: Option<PathBuf>,
     },
@@ -64,9 +71,9 @@ where
                 Ok(())
             }
             ParsedCli::RemoteUsage => {
-                writeln!(out, "{}", remote_setup::USAGE).map_err(|err| err.to_string())
+                writeln!(out, "{}", remote::USAGE).map_err(|err| err.to_string())
             }
-            ParsedCli::RemoteSetup(options) => remote_setup::run(options, out),
+            ParsedCli::RemoteSetup(options) => remote::run(options, out),
             ParsedCli::RemoteLocal => {
                 sym_protocol::clear_default_remote()
                     .map_err(|err| format!("cannot clear remote endpoint: {err}"))?;
@@ -99,23 +106,10 @@ where
                 }
                 Ok(())
             }
-            ParsedCli::RemoteStop => {
-                let target = sym_protocol::default_remote_target()
-                    .map_err(|err| format!("cannot read remote endpoint: {err}"))?
-                    .ok_or_else(|| {
-                        "no remote endpoint selected; run `sym remote setup --host HOST` first"
-                            .to_string()
-                    })?;
-                let mut client = Client::connect_ssh(&target).map_err(|err| err.to_string())?;
-                match client.shutdown().map_err(|err| err.to_string())? {
-                    Response::Ok { output } => {
-                        writeln!(out, "{output}").map_err(|err| err.to_string())
-                    }
-                    response => Err(format!(
-                        "unexpected response while stopping remote daemon: {response:?}"
-                    )),
-                }
-            }
+            ParsedCli::RemoteStart => remote::start(&selected_remote_target()?, out),
+            ParsedCli::RemoteStop => remote::stop(&selected_remote_target()?, out),
+            ParsedCli::RemoteRestart => remote::restart(&selected_remote_target()?, out),
+            ParsedCli::RemoteLogs { lines } => remote::logs(&selected_remote_target()?, lines, out),
             ParsedCli::Mcp { socket } => {
                 let stdin = io::stdin();
                 let mut reader = stdin.lock();
@@ -219,11 +213,16 @@ fn parse_cli(argv: &[String], json: &mut bool) -> Result<ParsedCli, String> {
         }
         return parse_remote_setup(&rest[2..]).map(ParsedCli::RemoteSetup);
     }
+    if head == "remote" && rest.get(1).map(String::as_str) == Some("logs") {
+        return parse_remote_logs(&rest[2..]).map(|lines| ParsedCli::RemoteLogs { lines });
+    }
     if head == "remote" {
         match rest.get(1).map(String::as_str) {
             Some("local") => return Ok(ParsedCli::RemoteLocal),
             Some("status") | None => return Ok(ParsedCli::RemoteStatus),
+            Some("start") => return Ok(ParsedCli::RemoteStart),
             Some("stop") => return Ok(ParsedCli::RemoteStop),
+            Some("restart") => return Ok(ParsedCli::RemoteRestart),
             Some(other) => {
                 return Err(format!(
                     "unknown remote command `{other}`; use `sym remote --help`"
@@ -244,7 +243,7 @@ fn parse_cli(argv: &[String], json: &mut bool) -> Result<ParsedCli, String> {
     Ok(ParsedCli::Invoke { socket, invocation })
 }
 
-fn parse_remote_setup(words: &[String]) -> Result<remote_setup::Options, String> {
+fn parse_remote_setup(words: &[String]) -> Result<remote::Options, String> {
     let mut host = None;
     let mut socket = None;
     let mut binary = None;
@@ -252,6 +251,7 @@ fn parse_remote_setup(words: &[String]) -> Result<remote_setup::Options, String>
     let mut identity_file = None;
     let mut ssh_config = None;
     let mut install_dir = None;
+    let mut service_dir = None;
     let mut select = true;
     let mut no_start = false;
     let mut index = 0;
@@ -299,11 +299,12 @@ fn parse_remote_setup(words: &[String]) -> Result<remote_setup::Options, String>
             "identity-file" => identity_file = Some(PathBuf::from(value)),
             "ssh-config" => ssh_config = Some(PathBuf::from(value)),
             "install-dir" => install_dir = Some(PathBuf::from(value)),
+            "service-dir" => service_dir = Some(PathBuf::from(value)),
             other => return Err(format!("unknown remote setup option `--{other}`")),
         }
     }
     let host = host.ok_or_else(|| "remote setup needs --host HOST".to_string())?;
-    Ok(remote_setup::Options {
+    Ok(remote::Options {
         host,
         socket,
         binary,
@@ -311,9 +312,43 @@ fn parse_remote_setup(words: &[String]) -> Result<remote_setup::Options, String>
         identity_file,
         ssh_config,
         install_dir,
+        service_dir,
         select,
         no_start,
     })
+}
+
+fn parse_remote_logs(words: &[String]) -> Result<u32, String> {
+    let mut lines = 50u32;
+    let mut index = 0;
+    while index < words.len() {
+        match words[index].as_str() {
+            "--lines" | "-n" => {
+                index += 1;
+                let value = next(words, &mut index, "--lines")?;
+                lines = value
+                    .parse::<u32>()
+                    .map_err(|err| format!("invalid --lines `{value}`: {err}"))?;
+                if !(1..=2000).contains(&lines) {
+                    return Err("--lines must be between 1 and 2000".to_string());
+                }
+            }
+            other => {
+                return Err(format!(
+                    "unexpected `{other}`; use `sym remote logs [--lines N]`"
+                ));
+            }
+        }
+    }
+    Ok(lines)
+}
+
+fn selected_remote_target() -> Result<SshTarget, String> {
+    sym_protocol::default_remote_target()
+        .map_err(|err| format!("cannot read remote endpoint: {err}"))?
+        .ok_or_else(|| {
+            "no remote endpoint selected; run `sym remote setup --host HOST` first".to_string()
+        })
 }
 
 fn render_response(response: Response, json: bool, out: &mut dyn Write) -> Result<(), String> {
@@ -456,7 +491,11 @@ fn write_help(out: &mut dyn Write) {
     );
     let _ = writeln!(
         out,
-        "Install/start remote daemon: `sym remote setup --host HOST [--remote-socket PATH] [--binary PATH] [--install-dir PATH]`."
+        "Install remote daemon: `sym remote setup --host HOST [--remote-socket PATH] [--binary PATH] [--install-dir PATH] [--service-dir PATH]`."
+    );
+    let _ = writeln!(
+        out,
+        "Lifecycle: `sym remote start`, `sym remote stop`, `sym remote restart`, `sym remote logs [--lines N]`."
     );
     let _ = writeln!(
         out,
@@ -627,6 +666,37 @@ mod tests {
             }
             _ => panic!("expected Invoke"),
         }
+    }
+
+    #[test]
+    fn parses_remote_lifecycle_commands_and_log_lines() {
+        let mut json = false;
+        for (argv, expect) in [
+            (args(&["remote", "start"]), 0u8),
+            (args(&["remote", "stop"]), 1),
+            (args(&["remote", "restart"]), 2),
+        ] {
+            let parsed = parse_cli(&argv, &mut json).expect("parse");
+            let actual = match parsed {
+                ParsedCli::RemoteStart => 0,
+                ParsedCli::RemoteStop => 1,
+                ParsedCli::RemoteRestart => 2,
+                _ => panic!("unexpected lifecycle command for {argv:?}"),
+            };
+            assert_eq!(actual, expect);
+        }
+
+        match parse_cli(&args(&["remote", "logs"]), &mut json).expect("parse") {
+            ParsedCli::RemoteLogs { lines } => assert_eq!(lines, 50),
+            _ => panic!("expected logs"),
+        }
+        match parse_cli(&args(&["remote", "logs", "--lines", "20"]), &mut json).expect("parse") {
+            ParsedCli::RemoteLogs { lines } => assert_eq!(lines, 20),
+            _ => panic!("expected logs"),
+        }
+        assert!(parse_cli(&args(&["remote", "logs", "--lines", "0"]), &mut json).is_err());
+        assert!(parse_cli(&args(&["remote", "logs", "--lines", "x"]), &mut json).is_err());
+        assert!(parse_cli(&args(&["remote", "logs", "extra"]), &mut json).is_err());
     }
 
     #[test]
