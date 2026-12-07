@@ -261,11 +261,8 @@ pub fn terminal_canvas(
                 }
 
                 // Pass 2: paint cursor before text for Block, or bar/underline.
-                if pane.cursor_visible
-                    && pane.scrolled_up == 0
-                    && row == pane.cursor_row
-                    && pane.cursor_col < render_cols
-                {
+                // `pane.cursor_visible` already accounts for `display_offset` (`term.rs`).
+                if pane.cursor_visible && row == pane.cursor_row && pane.cursor_col < render_cols {
                     let cx_pos = start_x + pane.cursor_col as f32 * metrics.cell_w;
                     let c_color = if focused { cursor_bg } else { accent };
                     let cursor_cols = if pane
@@ -398,7 +395,6 @@ pub fn terminal_canvas(
                     };
                     if focused
                         && pane.cursor_visible
-                        && pane.scrolled_up == 0
                         && row == pane.cursor_row
                         && col == pane.cursor_col
                         && theme.terminal.cursor_style != "bar"

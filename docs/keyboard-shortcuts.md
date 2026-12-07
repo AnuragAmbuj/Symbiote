@@ -29,7 +29,7 @@ Shortcuts are designed to keep workspace navigation close to the keyboard. On ma
 | New tab group | `⌘G` | `Ctrl+Shift+G` |
 | Next / previous tab | `Ctrl+Tab` / `Ctrl+Shift+Tab` | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
 | Close focused pane (or final pane's tab) | `⌘W` | `Ctrl+Shift+W` |
-| Close active tab | `⌘⇧W` | No separate binding; close its panes with `Ctrl+Shift+W` |
+| Close active tab | `⌘⇧W` | `Ctrl+Alt+W` |
 
 Tab groups can also be navigated with `⌃⌥⇥` and `⌘⌃G` on macOS, or `Ctrl+Alt+Tab` on Linux. Group actions and shortcuts may vary with the focused control; the command palette is a useful discovery path.
 
@@ -38,10 +38,10 @@ Tab groups can also be navigated with `⌃⌥⇥` and `⌘⌃G` on macOS, or `Ct
 | Action | macOS | Linux |
 | --- | --- | --- |
 | Split left, right, up, or down | `⌘` + arrow | `Ctrl+Shift` + arrow |
-| Split right | `⌘D` | `Ctrl+D` |
+| Split right | `⌘D` | `Ctrl+Shift+D` |
 | Focus next / previous pane | `⌘]` / `⌘[` | `Ctrl+Shift+]` / `Ctrl+Shift+[` |
 | Focus geometric neighbor | `⌘⌥` + arrow | `Ctrl+Alt` + arrow |
-| Zoom / restore pane | `⌘Z` or `⌘Return` | `Ctrl+Z` or `Ctrl+Enter` |
+| Zoom / restore pane | `⌘Z` or `⌘Return` | `Ctrl+Shift+Z` or `Ctrl+Shift+Enter` |
 
 Drag split dividers to resize panes. The CLI also supports `pane.resize_split`, `pane.swap`, and `pane.move`; see the [CLI reference]({{ '/commands/' | relative_url }}).
 
@@ -56,4 +56,4 @@ Drag split dividers to resize panes. The CLI also supports `pane.resize_split`, 
 
 Tab is forwarded to the focused shell through its PTY. Completion behavior comes from your shell and its plugins. When an application uses mouse reporting, hold **Shift** while selecting text to use the terminal's local selection behavior.
 
-> **Shortcut conflict?** A shell, desktop environment, or input method may reserve a key combination. Check **Settings → Shortcuts** and use the command palette (`⌘K` / `Ctrl+K`) to find the corresponding action.
+> **Shortcut conflict?** A shell, desktop environment, or input method may reserve a key combination. Check **Settings → Shortcuts** and use the command palette (`⌘K` / `Ctrl+Shift+K`) to find the corresponding action.

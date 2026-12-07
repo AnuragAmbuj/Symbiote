@@ -96,6 +96,7 @@ actions!(
         PasteClipboard,
         SendTab,
         SendBackTab,
+        CloseSettingsWindow,
         Refresh
     ]
 );
@@ -476,6 +477,8 @@ pub struct Shell {
     ui_space: Option<SpaceId>,
     ui_tab: Option<TabId>,
     ui_pane: Option<PaneId>,
+    follow_new_tab: bool,
+    last_empty_refresh_rev: u64,
 
     // Terminal grid measurements & pointer state.
     metrics: SharedMetrics,
@@ -485,6 +488,7 @@ pub struct Shell {
     selecting_pane: Option<PaneId>,
     mouse_reported_down: Option<(PaneId, mouse::MouseButton)>,
     last_mouse_cell: Option<(PaneId, mouse::MouseAction, usize, usize)>,
+    scroll_accum: HashMap<PaneId, f32>,
     divider_drag: Option<DividerDrag>,
     hovered_pane: Option<PaneId>,
     window_drag_pending: bool,
@@ -534,6 +538,8 @@ impl Shell {
             ui_space: None,
             ui_tab: None,
             ui_pane: None,
+            follow_new_tab: false,
+            last_empty_refresh_rev: 0,
             metrics: Arc::new(Mutex::new(HashMap::new())),
             last_sent_sizes: String::new(),
             last_clipboard_seq: 0,
@@ -541,6 +547,7 @@ impl Shell {
             selecting_pane: None,
             mouse_reported_down: None,
             last_mouse_cell: None,
+            scroll_accum: HashMap::new(),
             divider_drag: None,
             hovered_pane: None,
             window_drag_pending: false,
@@ -562,6 +569,9 @@ impl Shell {
     }
 
     fn run_cmd(&mut self, command: &str, args: &[(&str, String)]) {
+        if command == "tab.new" {
+            self.follow_new_tab = true;
+        }
         let owned = args
             .iter()
             .map(|(k, v)| ((*k).to_string(), v.clone()))
@@ -661,6 +671,12 @@ impl Shell {
         let prev_tab = self.ui_tab.clone();
         let space_ref = valid_space.as_ref().and_then(|id| self.snapshot.space(id));
         let valid_tab = space_ref.and_then(|space| {
+            if self.follow_new_tab
+                && let Some(server_tab) = space.active_tab.as_ref()
+                && Some(server_tab) != self.ui_tab.as_ref()
+            {
+                return Some(server_tab.clone());
+            }
             self.ui_tab
                 .as_ref()
                 .filter(|id| space.tabs.iter().any(|t| &t.id == *id))
@@ -670,12 +686,26 @@ impl Shell {
         });
         self.ui_tab = valid_tab.clone();
         if self.ui_tab != prev_tab {
+            self.follow_new_tab = false;
+            self.last_empty_refresh_rev = 0;
             self.daemon.set_viewport_tab(valid_tab.clone());
         }
 
         let tab_ref = space_ref
             .zip(valid_tab.as_ref())
             .and_then(|(s, tid)| s.tabs.iter().find(|t| &t.id == tid));
+        if self.connected
+            && let Some(tab) = tab_ref
+            && self.snapshot.revision > self.last_empty_refresh_rev
+            && tab
+                .panes
+                .iter()
+                .any(|p| p.cols > 0 && p.rows > 0 && p.cells.is_empty())
+        {
+            self.last_empty_refresh_rev = self.snapshot.revision;
+            self.daemon.set_viewport_tab(valid_tab.clone());
+            self.daemon.refresh_now();
+        }
         self.ui_pane = tab_ref.and_then(|tab| {
             self.ui_pane
                 .as_ref()
@@ -987,6 +1017,43 @@ impl Shell {
         self.remote_box_dialog = Some(RemoteBoxDialogState::default());
     }
 
+    fn has_modal_open(&self) -> bool {
+        self.remote_box_dialog.is_some()
+            || self.prompt.is_some()
+            || self.palette.is_some()
+            || self.settings.open
+            || self.confirm_close_pane.is_some()
+            || self.context_menu.is_some()
+            || self.attention_open
+    }
+
+    fn dismiss_modal_on_close(&mut self) -> bool {
+        if self.confirm_close_pane.take().is_some() {
+            return true;
+        }
+        if self.remote_box_dialog.take().is_some() {
+            return true;
+        }
+        if self.prompt.take().is_some() {
+            return true;
+        }
+        if self.palette.take().is_some() {
+            return true;
+        }
+        if self.context_menu.take().is_some() {
+            return true;
+        }
+        if self.attention_open {
+            self.attention_open = false;
+            return true;
+        }
+        if self.settings.open {
+            self.settings.close();
+            return true;
+        }
+        false
+    }
+
     fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
         if let Some(item) = cx.read_from_clipboard()
             && let Some(text) = item.text()
@@ -1000,7 +1067,18 @@ impl Shell {
                 let clean: String = text.chars().filter(|c| *c != '\r' && *c != '\n').collect();
                 palette.query.push_str(&clean);
                 palette.cursor = 0;
-            } else {
+            } else if self.settings.open {
+                let clean: String = text.chars().filter(|c| *c != '\r' && *c != '\n').collect();
+                match self.settings.tab {
+                    settings::SettingsTab::Appearance | settings::SettingsTab::Agents => {
+                        self.settings.theme_query.push_str(&clean);
+                    }
+                    settings::SettingsTab::Typography => {
+                        self.settings.font_query.push_str(&clean);
+                    }
+                    _ => {}
+                }
+            } else if !self.has_modal_open() {
                 self.send_text(&text);
             }
         }
@@ -1589,13 +1667,29 @@ impl Shell {
             .terminal
             .scroll_multiplier
             .clamp(0.25, 5.0);
-        let lines = ((dy * mult) / 14.0).round() as i64;
+        let acc = self.scroll_accum.entry(pane_id.clone()).or_insert(0.0);
+        if (*acc > 0.0 && dy < 0.0) || (*acc < 0.0 && dy > 0.0) {
+            *acc = 0.0;
+        }
+        *acc += dy * mult;
+        let lines = (*acc / 14.0).trunc() as i64;
         if lines != 0 {
-            self.run_cmd(
-                "pane.scroll",
-                &[("pane", pane_id.0.clone()), ("lines", lines.to_string())],
-            );
-            return true;
+            *acc -= (lines as f32) * 14.0;
+            let can_scroll = self.snapshot.find_pane(pane_id).is_none_or(|(_, _, p)| {
+                if lines > 0 {
+                    p.scrollback > p.scrolled_up
+                } else {
+                    p.scrolled_up > 0
+                }
+            });
+            if can_scroll {
+                self.run_cmd(
+                    "pane.scroll",
+                    &[("pane", pane_id.0.clone()), ("lines", lines.to_string())],
+                );
+                return true;
+            }
+            *acc = 0.0;
         }
         false
     }
@@ -3953,6 +4047,7 @@ impl Shell {
         let zoomed = tab.zoomed.as_ref() == Some(&pane.id);
         let multi_pane = tab.panes.len() > 1;
         let is_hovered = self.hovered_pane.as_ref() == Some(&pane.id);
+        let bg_alpha = theme.terminal.background_opacity.clamp(0.4, 1.0);
 
         let pid_hover = pane.id.clone();
         let pid_focus = pane.id.clone();
@@ -4082,7 +4177,7 @@ impl Shell {
             .flex_shrink_0()
             .px(px(10.0))
             .gap(px(8.0))
-            .bg(rgb(p.term_bg))
+            .bg(hsla_u32(p.term_bg, bg_alpha))
             .border_b_1()
             .border_color(rgb(p.border))
             .text_size(px(12.0))
@@ -4321,7 +4416,7 @@ impl Shell {
                 hsla_u32(p.border, 0.65)
             })
             .overflow_hidden()
-            .bg(rgb(p.term_bg))
+            .bg(hsla_u32(p.term_bg, 0.0))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
@@ -5655,6 +5750,12 @@ impl Shell {
             .map(|t| t.panes.len())
             .sum();
         let needs = self.snapshot.needing_input();
+        let scrolled_up = self
+            .ui_pane
+            .as_ref()
+            .and_then(|pid| self.snapshot.find_pane(pid))
+            .map(|(_, _, pane)| pane.scrolled_up)
+            .unwrap_or(0);
         let space_name = self
             .active_space()
             .map(|s| s.name.as_str())
@@ -5722,6 +5823,18 @@ impl Shell {
                         .child(shared(format!("· {}", self.status))),
                 )
             })
+            .when(scrolled_up > 0, |el| {
+                el.child(
+                    div()
+                        .px(px(6.0))
+                        .py(px(1.5))
+                        .rounded(px(4.0))
+                        .bg(hsla_u32(p.accent, 0.14))
+                        .text_size(px(11.0))
+                        .text_color(rgb(p.accent))
+                        .child(shared(format!("↑ {scrolled_up} scrolled"))),
+                )
+            })
             .child(div().flex_1())
             .child(
                 div()
@@ -5733,7 +5846,6 @@ impl Shell {
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(p.hover)).text_color(rgb(p.foreground)))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        eprintln!("DBG search-btn on_click palette={}", this.palette.is_some());
                         this.toggle_palette();
                         cx.notify();
                     }))
@@ -5747,6 +5859,11 @@ impl Render for Shell {
         let theme = &self.snapshot.theme;
         let ui_font = resolve_ui_font(&theme.fonts.ui, window.text_system());
         let p = UiPalette::from_theme(theme);
+        let term_alpha = if self.active_tab().is_some() {
+            theme.terminal.background_opacity.clamp(0.4, 1.0)
+        } else {
+            1.0
+        };
 
         let work_body = {
             let mut box_el = div()
@@ -5756,7 +5873,7 @@ impl Render for Shell {
                 .min_w_0()
                 .min_h_0()
                 .p(px(8.0))
-                .bg(rgb(p.canvas));
+                .bg(hsla_u32(p.canvas, term_alpha));
             if let Some(tab) = self.active_tab() {
                 if let Some(zoomed_id) = &tab.zoomed
                     && let Some(zoomed_pane) = tab.pane(zoomed_id)
@@ -5810,6 +5927,7 @@ impl Render for Shell {
 
         div()
             .id("root")
+            .key_context("Workspace")
             .track_focus(&self.focus_handle)
             .on_mouse_down(
                 MouseButton::Left,
@@ -5821,7 +5939,7 @@ impl Render for Shell {
             .flex()
             .flex_row()
             .size_full()
-            .bg(rgb(p.canvas))
+            .bg(hsla_u32(p.canvas, term_alpha))
             .text_color(rgb(p.foreground))
             .font_family(ui_font)
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
@@ -5921,7 +6039,9 @@ impl Render for Shell {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ClosePane, _, cx| {
-                this.close_pane(None);
+                if !this.dismiss_modal_on_close() {
+                    this.close_pane(None);
+                }
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &CloseTab, _, cx| {
@@ -5960,11 +6080,19 @@ impl Render for Shell {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &NextTab, _, cx| {
-                this.cycle_tab("next");
+                if this.settings.open {
+                    this.settings.tab = this.settings.tab.next();
+                } else if !this.has_modal_open() {
+                    this.cycle_tab("next");
+                }
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &PrevTab, _, cx| {
-                this.cycle_tab("prev");
+                if this.settings.open {
+                    this.settings.tab = this.settings.tab.previous();
+                } else if !this.has_modal_open() {
+                    this.cycle_tab("prev");
+                }
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &NextTabGroup, _, cx| {
@@ -6098,7 +6226,13 @@ impl Render for Shell {
                     dialog.next_field(true);
                 } else if this.settings.open || !this.focus_handle.is_focused(window) {
                     window.focus_next(cx);
-                } else if this.palette.is_none() && this.prompt.is_none() {
+                } else if !this.has_modal_open()
+                    && this
+                        .ui_pane
+                        .as_ref()
+                        .and_then(|id| this.snapshot.find_pane(id).map(|(_, _, p)| p.running))
+                        .unwrap_or(true)
+                {
                     this.send_key("tab");
                 }
                 cx.notify();
@@ -6108,7 +6242,13 @@ impl Render for Shell {
                     dialog.next_field(false);
                 } else if this.settings.open || !this.focus_handle.is_focused(window) {
                     window.focus_prev(cx);
-                } else if this.palette.is_none() && this.prompt.is_none() {
+                } else if !this.has_modal_open()
+                    && this
+                        .ui_pane
+                        .as_ref()
+                        .and_then(|id| this.snapshot.find_pane(id).map(|(_, _, p)| p.running))
+                        .unwrap_or(true)
+                {
                     this.send_key("backtab");
                 }
                 cx.notify();
@@ -6162,6 +6302,13 @@ impl Render for Shell {
                     cx.notify();
                     return;
                 }
+                if !this.focus_handle.is_focused(window) {
+                    if event.keystroke.key.as_str() == "escape" {
+                        window.focus(&this.focus_handle, cx);
+                        cx.notify();
+                    }
+                    return;
+                }
                 if this
                     .ui_pane
                     .as_ref()
@@ -6174,58 +6321,15 @@ impl Render for Shell {
                     }
                     return;
                 }
-                let key = event.keystroke.key.as_str();
-                let named = match key {
-                    "enter" => Some("enter"),
-                    "tab" => Some("tab"),
-                    "escape" => Some("esc"),
-                    "backspace" => Some("backspace"),
-                    "delete" => Some("delete"),
-                    "up" => Some("up"),
-                    "down" => Some("down"),
-                    "left" => Some("left"),
-                    "right" => Some("right"),
-                    "home" => Some("home"),
-                    "end" => Some("end"),
-                    "pageup" => Some("page-up"),
-                    "pagedown" => Some("page-down"),
-                    " " => Some("space"),
-                    _ => None,
-                };
-                let linux_mod = cfg!(not(target_os = "macos"))
-                    && event.keystroke.modifiers.control
-                    && event.keystroke.modifiers.shift;
-                if event.keystroke.modifiers.control
-                    && !event.keystroke.modifiers.shift
-                    && key.len() == 1
-                {
-                    this.send_key(&format!("ctrl-{key}"));
-                } else if event.keystroke.modifiers.alt && key.len() == 1 {
-                    if this.snapshot.theme.terminal.option_as_alt {
-                        this.send_key(&format!("alt-{key}"));
-                    } else if let Some(text) = event.keystroke.key_char.as_deref() {
-                        this.send_text(text);
-                    }
-                } else if !event.keystroke.modifiers.platform
-                    && !linux_mod
-                    && let Some(named) = named
-                {
-                    if named == "tab" {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                        if event.keystroke.modifiers.shift {
-                            this.send_key("backtab");
-                        } else {
-                            this.send_key("tab");
-                        }
-                    } else {
-                        this.send_key(named);
-                    }
-                } else if !event.keystroke.modifiers.platform
-                    && !linux_mod
-                    && let Some(text) = event.keystroke.key_char.as_deref()
-                {
-                    this.send_text(text);
+                match encode_pty_key_chord(
+                    event.keystroke.key.as_str(),
+                    event.keystroke.key_char.as_deref(),
+                    event.keystroke.modifiers,
+                    this.snapshot.theme.terminal.option_as_alt,
+                ) {
+                    PtyKeyDispatch::Key(chord) => this.send_key(&chord),
+                    PtyKeyDispatch::Text(text) => this.send_text(&text),
+                    PtyKeyDispatch::Ignore => {}
                 }
                 cx.notify();
             }))
@@ -6403,87 +6507,260 @@ macro_rules! space_slot_chord {
     };
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PtyKeyDispatch {
+    Key(String),
+    Text(String),
+    Ignore,
+}
+
+fn named_pty_key(key: &str) -> Option<&'static str> {
+    match key {
+        "enter" => Some("enter"),
+        "tab" => Some("tab"),
+        "escape" => Some("esc"),
+        "backspace" => Some("backspace"),
+        "delete" => Some("delete"),
+        "up" => Some("up"),
+        "down" => Some("down"),
+        "left" => Some("left"),
+        "right" => Some("right"),
+        "home" => Some("home"),
+        "end" => Some("end"),
+        "pageup" => Some("page-up"),
+        "pagedown" => Some("page-down"),
+        " " => Some("space"),
+        _ => None,
+    }
+}
+
+fn shifted_ascii(ch: char) -> char {
+    match ch {
+        'a'..='z' => ch.to_ascii_uppercase(),
+        '1' => '!',
+        '2' => '@',
+        '3' => '#',
+        '4' => '$',
+        '5' => '%',
+        '6' => '^',
+        '7' => '&',
+        '8' => '*',
+        '9' => '(',
+        '0' => ')',
+        '-' => '_',
+        '=' => '+',
+        '[' => '{',
+        ']' => '}',
+        '\\' => '|',
+        ';' => ':',
+        '\'' => '"',
+        ',' => '<',
+        '.' => '>',
+        '/' => '?',
+        '`' => '~',
+        other => other,
+    }
+}
+
+fn format_modified_named(mods: gpui_kit::Modifiers, named: &str) -> String {
+    if named == "tab" && mods.shift && !mods.control && !mods.alt {
+        return "backtab".to_string();
+    }
+    let mut out = String::new();
+    if mods.control {
+        out.push_str("ctrl-");
+    }
+    if mods.alt {
+        out.push_str("alt-");
+    }
+    if mods.shift {
+        out.push_str("shift-");
+    }
+    out.push_str(named);
+    out
+}
+
+fn encode_pty_key_chord(
+    key: &str,
+    key_char: Option<&str>,
+    modifiers: gpui_kit::Modifiers,
+    option_as_alt: bool,
+) -> PtyKeyDispatch {
+    let linux_mod = cfg!(not(target_os = "macos")) && modifiers.control && modifiers.shift;
+    if modifiers.platform || linux_mod {
+        return PtyKeyDispatch::Ignore;
+    }
+
+    let named = named_pty_key(key);
+
+    if modifiers.control {
+        if let Some(n) = named {
+            return PtyKeyDispatch::Key(format_modified_named(modifiers, n));
+        }
+        if key.chars().count() == 1 {
+            let base = key.chars().next().unwrap();
+            let effective = if modifiers.shift {
+                shifted_ascii(base)
+            } else {
+                base
+            };
+            let prefix = if modifiers.alt && option_as_alt {
+                "ctrl-alt-"
+            } else {
+                "ctrl-"
+            };
+            return PtyKeyDispatch::Key(format!("{prefix}{effective}"));
+        }
+        return PtyKeyDispatch::Ignore;
+    }
+
+    if modifiers.alt {
+        if option_as_alt {
+            if let Some(n) = named {
+                return PtyKeyDispatch::Key(format_modified_named(modifiers, n));
+            }
+            if key.chars().count() == 1 {
+                let base = key.chars().next().unwrap();
+                let effective = if modifiers.shift {
+                    shifted_ascii(base)
+                } else {
+                    base
+                };
+                return PtyKeyDispatch::Key(format!("alt-{effective}"));
+            }
+            return PtyKeyDispatch::Ignore;
+        }
+        if let Some(text) = key_char {
+            return PtyKeyDispatch::Text(text.to_string());
+        }
+        if let Some(n) = named {
+            return PtyKeyDispatch::Key(n.to_string());
+        }
+        return PtyKeyDispatch::Ignore;
+    }
+
+    if let Some(n) = named {
+        if modifiers.shift
+            && matches!(
+                n,
+                "tab"
+                    | "up"
+                    | "down"
+                    | "left"
+                    | "right"
+                    | "home"
+                    | "end"
+                    | "delete"
+                    | "page-up"
+                    | "page-down"
+            )
+        {
+            return PtyKeyDispatch::Key(format_modified_named(modifiers, n));
+        }
+        return PtyKeyDispatch::Key(n.to_string());
+    }
+
+    if let Some(text) = key_char {
+        return PtyKeyDispatch::Text(text.to_string());
+    }
+
+    PtyKeyDispatch::Ignore
+}
+
 pub fn bindings() -> Vec<KeyBinding> {
     #[cfg(target_os = "macos")]
     let quit = "cmd-q";
     #[cfg(not(target_os = "macos"))]
     let quit = "ctrl-q";
 
+    let ws = Some("Workspace");
+    let settings_ctx = Some("Settings");
+
     vec![
         KeyBinding::new(quit, Quit, None),
+        KeyBinding::new(mod_chord!(","), OpenSettings, None),
         KeyBinding::new(mod_chord!("c"), CopySelection, None),
         KeyBinding::new(mod_chord!("v"), PasteClipboard, None),
-        KeyBinding::new("tab", SendTab, None),
-        KeyBinding::new("shift-tab", SendBackTab, None),
-        KeyBinding::new(mod_chord!("\\"), ToggleSidebar, None),
-        KeyBinding::new(mod_chord!("b"), ToggleSidebar, None),
-        KeyBinding::new("ctrl-f6", FocusWorkspaceControls, None),
-        KeyBinding::new(mod_chord!("t"), NewTab, None),
-        KeyBinding::new(mod_chord!("n"), NewSpace, None),
-        KeyBinding::new(mod_chord!("g"), NewTabGroup, None),
+        KeyBinding::new("tab", SendTab, ws),
+        KeyBinding::new("shift-tab", SendBackTab, ws),
+        KeyBinding::new(mod_chord!("\\"), ToggleSidebar, ws),
+        KeyBinding::new(mod_chord!("b"), ToggleSidebar, ws),
+        KeyBinding::new("ctrl-f6", FocusWorkspaceControls, ws),
+        KeyBinding::new(mod_chord!("t"), NewTab, ws),
+        KeyBinding::new(mod_chord!("n"), NewSpace, ws),
+        KeyBinding::new(mod_chord!("g"), NewTabGroup, ws),
         // 4-way directional pane splitting: Cmd+Arrow (macOS) / Ctrl+Shift+Arrow (Linux)
-        KeyBinding::new(mod_chord!("left"), SplitLeft, None),
-        KeyBinding::new(mod_chord!("right"), SplitRight, None),
-        KeyBinding::new(mod_chord!("up"), SplitUp, None),
-        KeyBinding::new(mod_chord!("down"), SplitDown, None),
-        KeyBinding::new(mod_chord!("d"), SplitRight, None),
-        KeyBinding::new(dir_focus_chord!("left"), FocusPaneLeft, None),
-        KeyBinding::new(dir_focus_chord!("right"), FocusPaneRight, None),
-        KeyBinding::new(dir_focus_chord!("up"), FocusPaneUp, None),
-        KeyBinding::new(dir_focus_chord!("down"), FocusPaneDown, None),
-        KeyBinding::new(mod_chord!("w"), ClosePane, None),
-        KeyBinding::new(mod_chord!("z"), ToggleZoom, None),
-        KeyBinding::new(mod_chord!("enter"), ToggleZoom, None),
-        KeyBinding::new(mod_chord!("]"), FocusNextPane, None),
-        KeyBinding::new(mod_chord!("["), FocusPrevPane, None),
-        KeyBinding::new("ctrl-tab", NextTab, None),
-        KeyBinding::new("ctrl-shift-tab", PrevTab, None),
-        KeyBinding::new("ctrl-alt-tab", NextTabGroup, None),
-        KeyBinding::new("ctrl-alt-shift-tab", PrevTabGroup, None),
-        KeyBinding::new("ctrl-pagedown", NextTab, None),
-        KeyBinding::new("ctrl-pageup", PrevTab, None),
+        KeyBinding::new(mod_chord!("left"), SplitLeft, ws),
+        KeyBinding::new(mod_chord!("right"), SplitRight, ws),
+        KeyBinding::new(mod_chord!("up"), SplitUp, ws),
+        KeyBinding::new(mod_chord!("down"), SplitDown, ws),
+        KeyBinding::new(mod_chord!("d"), SplitRight, ws),
+        KeyBinding::new(dir_focus_chord!("left"), FocusPaneLeft, ws),
+        KeyBinding::new(dir_focus_chord!("right"), FocusPaneRight, ws),
+        KeyBinding::new(dir_focus_chord!("up"), FocusPaneUp, ws),
+        KeyBinding::new(dir_focus_chord!("down"), FocusPaneDown, ws),
+        KeyBinding::new(mod_chord!("w"), ClosePane, ws),
+        KeyBinding::new(mod_chord!("z"), ToggleZoom, ws),
+        KeyBinding::new(mod_chord!("enter"), ToggleZoom, ws),
+        KeyBinding::new(mod_chord!("]"), FocusNextPane, ws),
+        KeyBinding::new(mod_chord!("["), FocusPrevPane, ws),
+        KeyBinding::new("ctrl-tab", NextTab, ws),
+        KeyBinding::new("ctrl-shift-tab", PrevTab, ws),
+        KeyBinding::new("ctrl-alt-tab", NextTabGroup, ws),
+        KeyBinding::new("ctrl-alt-shift-tab", PrevTabGroup, ws),
+        KeyBinding::new("ctrl-pagedown", NextTab, ws),
+        KeyBinding::new("ctrl-pageup", PrevTab, ws),
         #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-ctrl-g", NextTabGroup, None),
+        KeyBinding::new("cmd-ctrl-g", NextTabGroup, ws),
         #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-ctrl-shift-g", PrevTabGroup, None),
-        KeyBinding::new(mod_chord!(","), OpenSettings, None),
-        KeyBinding::new(mod_chord!("k"), TogglePalette, None),
-        KeyBinding::new(mod_chord!("="), FontIncrease, None),
-        KeyBinding::new(mod_chord!("-"), FontDecrease, None),
-        KeyBinding::new(mod_chord!("0"), FontReset, None),
-        KeyBinding::new(mod_chord!("1"), SelectTab1, None),
-        KeyBinding::new(mod_chord!("2"), SelectTab2, None),
-        KeyBinding::new(mod_chord!("3"), SelectTab3, None),
-        KeyBinding::new(mod_chord!("4"), SelectTab4, None),
-        KeyBinding::new(mod_chord!("5"), SelectTab5, None),
-        KeyBinding::new(mod_chord!("6"), SelectTab6, None),
-        KeyBinding::new(mod_chord!("7"), SelectTab7, None),
-        KeyBinding::new(mod_chord!("8"), SelectTab8, None),
-        KeyBinding::new(mod_chord!("9"), SelectTab9, None),
-        KeyBinding::new(space_slot_chord!("1"), SelectSpace1, None),
-        KeyBinding::new(space_slot_chord!("2"), SelectSpace2, None),
-        KeyBinding::new(space_slot_chord!("3"), SelectSpace3, None),
-        KeyBinding::new(space_slot_chord!("4"), SelectSpace4, None),
-        KeyBinding::new(space_slot_chord!("5"), SelectSpace5, None),
-        KeyBinding::new(space_slot_chord!("6"), SelectSpace6, None),
-        KeyBinding::new(space_slot_chord!("7"), SelectSpace7, None),
-        KeyBinding::new(space_slot_chord!("8"), SelectSpace8, None),
-        KeyBinding::new(space_slot_chord!("9"), SelectSpace9, None),
-        KeyBinding::new(mod_chord!("r"), Refresh, None),
+        KeyBinding::new("cmd-ctrl-shift-g", PrevTabGroup, ws),
+        KeyBinding::new(mod_chord!("k"), TogglePalette, ws),
+        KeyBinding::new(mod_chord!("="), FontIncrease, ws),
+        KeyBinding::new(mod_chord!("+"), FontIncrease, ws),
         #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-shift-n", NewSpace, None),
+        KeyBinding::new("cmd-shift-=", FontIncrease, ws),
+        KeyBinding::new(mod_chord!("-"), FontDecrease, ws),
+        KeyBinding::new(mod_chord!("0"), FontReset, ws),
+        KeyBinding::new(mod_chord!("1"), SelectTab1, ws),
+        KeyBinding::new(mod_chord!("2"), SelectTab2, ws),
+        KeyBinding::new(mod_chord!("3"), SelectTab3, ws),
+        KeyBinding::new(mod_chord!("4"), SelectTab4, ws),
+        KeyBinding::new(mod_chord!("5"), SelectTab5, ws),
+        KeyBinding::new(mod_chord!("6"), SelectTab6, ws),
+        KeyBinding::new(mod_chord!("7"), SelectTab7, ws),
+        KeyBinding::new(mod_chord!("8"), SelectTab8, ws),
+        KeyBinding::new(mod_chord!("9"), SelectTab9, ws),
+        KeyBinding::new(space_slot_chord!("1"), SelectSpace1, ws),
+        KeyBinding::new(space_slot_chord!("2"), SelectSpace2, ws),
+        KeyBinding::new(space_slot_chord!("3"), SelectSpace3, ws),
+        KeyBinding::new(space_slot_chord!("4"), SelectSpace4, ws),
+        KeyBinding::new(space_slot_chord!("5"), SelectSpace5, ws),
+        KeyBinding::new(space_slot_chord!("6"), SelectSpace6, ws),
+        KeyBinding::new(space_slot_chord!("7"), SelectSpace7, ws),
+        KeyBinding::new(space_slot_chord!("8"), SelectSpace8, ws),
+        KeyBinding::new(space_slot_chord!("9"), SelectSpace9, ws),
+        KeyBinding::new(mod_chord!("r"), Refresh, ws),
         #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-shift-g", NewTabGroup, None),
+        KeyBinding::new("cmd-shift-n", NewSpace, ws),
         #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-shift-d", SplitDown, None),
+        KeyBinding::new("cmd-shift-g", NewTabGroup, ws),
         #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-shift-w", CloseTab, None),
+        KeyBinding::new("cmd-shift-d", SplitDown, ws),
         #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-shift-]", NextTab, None),
+        KeyBinding::new("cmd-shift-w", CloseTab, ws),
         #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-shift-[", PrevTab, None),
+        KeyBinding::new("cmd-shift-]", NextTab, ws),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-shift-[", PrevTab, ws),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-}", NextTab, ws),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-{", PrevTab, ws),
         #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-alt-w", CloseTab, None),
+        KeyBinding::new("ctrl-alt-w", CloseTab, ws),
+        KeyBinding::new(mod_chord!("w"), CloseSettingsWindow, settings_ctx),
+        KeyBinding::new("ctrl-tab", NextTab, settings_ctx),
+        KeyBinding::new("ctrl-shift-tab", PrevTab, settings_ctx),
     ]
 }
 
@@ -6502,10 +6779,23 @@ impl Render for SettingsWindow {
         let settings_state = self.settings.clone();
         div()
             .id("settings-window-root")
+            .key_context("Settings")
             .track_focus(&self.focus_handle)
             .w_full()
             .h_full()
             .bg(rgb(UiPalette::from_theme(&theme).canvas))
+            .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
+            .on_action(cx.listener(|_, _: &CloseSettingsWindow, window, _| {
+                window.remove_window();
+            }))
+            .on_action(cx.listener(|this, _: &NextTab, _, cx| {
+                this.settings.tab = this.settings.tab.next();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &PrevTab, _, cx| {
+                this.settings.tab = this.settings.tab.previous();
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &PasteClipboard, _, cx| {
                 if let Some(item) = cx.read_from_clipboard()
                     && let Some(text) = item.text()
@@ -7380,6 +7670,170 @@ mod tests {
         assert!(
             new_tab.iter().any(|(command, _)| command == "tab.new"),
             "Space on the keyboard-focused Add Tab control should create a tab: {new_tab:?}"
+        );
+    }
+
+    #[test]
+    fn pty_key_chord_encoding_handles_option_ctrl_and_shift_modifiers() {
+        let alt = gpui_kit::Modifiers {
+            alt: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            encode_pty_key_chord("left", None, alt, true),
+            PtyKeyDispatch::Key("alt-left".into())
+        );
+        assert_eq!(
+            encode_pty_key_chord("backspace", None, alt, true),
+            PtyKeyDispatch::Key("alt-backspace".into())
+        );
+        assert_eq!(
+            encode_pty_key_chord("a", Some("å"), alt, false),
+            PtyKeyDispatch::Text("å".into())
+        );
+
+        let alt_shift = gpui_kit::Modifiers {
+            alt: true,
+            shift: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            encode_pty_key_chord(".", Some("˘"), alt_shift, true),
+            PtyKeyDispatch::Key("alt->".into())
+        );
+
+        let ctrl = gpui_kit::Modifiers {
+            control: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            encode_pty_key_chord(" ", Some(" "), ctrl, true),
+            PtyKeyDispatch::Key("ctrl-space".into())
+        );
+        assert_eq!(
+            encode_pty_key_chord("left", None, ctrl, true),
+            PtyKeyDispatch::Key("ctrl-left".into())
+        );
+
+        let shift = gpui_kit::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            encode_pty_key_chord("right", None, shift, true),
+            PtyKeyDispatch::Key("shift-right".into())
+        );
+    }
+
+    #[gpui_kit::test]
+    fn modals_protect_pty_from_tab_paste_close_and_ctrl_tab(cx: &mut TestAppContext) {
+        let (win_handle, shell_entity, rx) = open_test_shell(cx, test_snapshot());
+        let _ = drain_worker_invokes(&rx);
+
+        cx.update(|cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string("secret-filter".into()));
+        });
+        shell_entity.update(cx, |shell, cx| {
+            shell.open_settings(settings::SettingsTab::Appearance);
+            cx.notify();
+        });
+
+        let paste_cmd = if cfg!(target_os = "macos") {
+            "cmd-v"
+        } else {
+            "ctrl-shift-v"
+        };
+        let close_cmd = if cfg!(target_os = "macos") {
+            "cmd-w"
+        } else {
+            "ctrl-shift-w"
+        };
+
+        cx.update_window(win_handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.press("tab", cx);
+            window.press("ctrl-tab", cx);
+            window.press(paste_cmd, cx);
+        })
+        .expect("interact with open settings modal");
+
+        let leaked = drain_worker_invokes(&rx);
+        assert!(
+            leaked.is_empty(),
+            "Tab / Ctrl+Tab / Paste in settings modal must not invoke PTY commands: {leaked:?}"
+        );
+        shell_entity.read_with(cx, |shell, _| {
+            assert_eq!(shell.settings.tab, settings::SettingsTab::Typography);
+            assert_eq!(shell.settings.font_query, "secret-filter");
+        });
+
+        cx.update_window(win_handle, |_, window, cx| {
+            window.press(close_cmd, cx);
+        })
+        .expect("press close shortcut while settings modal open");
+        let after_close = drain_worker_invokes(&rx);
+        assert!(
+            after_close.is_empty(),
+            "Close shortcut must dismiss modal rather than closing background pane: {after_close:?}"
+        );
+        shell_entity.read_with(cx, |shell, _| {
+            assert!(!shell.settings.open);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn micro_scroll_accumulates_and_empty_cells_re_request_viewport(cx: &mut TestAppContext) {
+        let mut snap = test_snapshot();
+        snap.spaces[0].tabs[0].panes[0].scrollback = 50;
+        let (win_handle, shell_entity, rx) = open_test_shell(cx, snap.clone());
+        let _ = drain_worker_invokes(&rx);
+
+        // Micro-scrolls under 14px should not trigger `pane.scroll` immediately.
+        shell_entity.update(cx, |shell, _| {
+            let pid = PaneId("p1".into());
+            let ev = gpui_kit::ScrollEvent::default();
+            assert!(!shell.handle_pane_scroll(&pid, &ev, 6.0));
+            assert!(!shell.handle_pane_scroll(&pid, &ev, 5.0));
+            assert!(shell.handle_pane_scroll(&pid, &ev, 4.0));
+        });
+        let cmds = drain_worker_invokes(&rx);
+        assert!(
+            cmds.iter().any(|(c, args)| {
+                c == "pane.scroll" && args.iter().any(|(k, v)| k == "lines" && v == "1")
+            }),
+            "accumulated 15px delta should emit 1-line scroll: {cmds:?}"
+        );
+
+        // Active tab with empty cells (desync) should re-trigger RefreshNow.
+        snap.revision = 42;
+        snap.spaces[0].tabs[0].panes[0].cells.clear();
+        let (daemon, rx2) = DaemonHandle::mock(snap);
+        let win2 = cx.update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        gpui_kit::point(px(0.0), px(0.0)),
+                        size(px(800.0), px(600.0)),
+                    ))),
+                    ..herdr_window_options()
+                },
+                cx,
+                |window, cx| {
+                    cx.new(|cx| {
+                        let mut s = Shell::with_daemon(daemon, window, cx);
+                        s.sync_from_daemon(cx);
+                        s
+                    })
+                },
+            )
+            .expect("open window")
+        });
+        let _ = win_handle;
+        let _ = win2;
+        let msgs: Vec<WorkerMsg> = std::iter::from_fn(|| rx2.try_recv().ok()).collect();
+        assert!(
+            msgs.iter().any(|m| matches!(m, WorkerMsg::RefreshNow)),
+            "empty cells on active tab should trigger RefreshNow: {msgs:?}"
         );
     }
 }

@@ -655,7 +655,7 @@ pub const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 detail: "Expand the focused pane to fill the workspace",
             },
             ShortcutItem {
-                keys: "⌘= / ⌘- / ⌘0",
+                keys: "⌘= / ⌘+ / ⌘- / ⌘0",
                 label: "Font Size + / - / Reset",
                 detail: "Adjust monospace terminal font size",
             },

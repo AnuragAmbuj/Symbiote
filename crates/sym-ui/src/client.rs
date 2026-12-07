@@ -22,6 +22,7 @@ const SUB_HEALTH_POLL: Duration = Duration::from_millis(200);
 const RECONNECT_INTERVAL: Duration = Duration::from_millis(800);
 
 /// Messages sent from the GPUI thread to the daemon worker.
+#[derive(Debug)]
 pub enum WorkerMsg {
     Invoke {
         command: String,
@@ -201,12 +202,40 @@ fn connection_status(host: Option<&str>, err: &io::Error) -> String {
     }
 }
 
+fn daemon_log_stdio() -> (Stdio, Stdio) {
+    let Some(dir) = sym_protocol::default_socket_path()
+        .parent()
+        .map(Path::to_path_buf)
+    else {
+        return (Stdio::null(), Stdio::null());
+    };
+    if std::fs::create_dir_all(&dir).is_err() {
+        return (Stdio::null(), Stdio::null());
+    }
+    let log_path = dir.join("symd.log");
+    match std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path)
+    {
+        Ok(file) => {
+            let err_stdio = file
+                .try_clone()
+                .map(Stdio::from)
+                .unwrap_or_else(|_| Stdio::null());
+            (Stdio::from(file), err_stdio)
+        }
+        Err(_) => (Stdio::null(), Stdio::null()),
+    }
+}
+
 fn try_spawn_daemon() -> Result<(), String> {
     let bin = find_symd_binary();
+    let (stdout, stderr) = daemon_log_stdio();
     Command::new(&bin)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stdout(stdout)
+        .stderr(stderr)
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("failed to launch {}: {e}", bin.display()))
@@ -466,7 +495,10 @@ fn run_worker(rx: Receiver<WorkerMsg>, state: Arc<Mutex<DaemonState>>) {
                                     let msg = trimmed.to_string();
                                     publish(&state, |s| {
                                         s.status_is_error = false;
-                                        if !msg.is_empty() && !command.starts_with("pane.send") {
+                                        if !msg.is_empty()
+                                            && !command.starts_with("pane.send")
+                                            && command != "pane.scroll"
+                                        {
                                             s.status = msg;
                                         }
                                     });

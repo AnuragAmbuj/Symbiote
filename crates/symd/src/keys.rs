@@ -8,48 +8,167 @@
 pub fn encode(keys: &str) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     for name in keys.split_whitespace() {
-        let lower = name.to_ascii_lowercase();
-        match lower.as_str() {
-            "enter" | "return" | "cr" => out.push(b'\r'),
-            "tab" => out.push(b'\t'),
-            "backtab" | "shift-tab" => out.extend_from_slice(b"\x1b[Z"),
-            "esc" | "escape" => out.push(0x1b),
-            "space" => out.push(b' '),
-            "backspace" | "bs" => out.push(0x7f),
-            "delete" | "del" => out.extend_from_slice(b"\x1b[3~"),
-            "insert" | "ins" => out.extend_from_slice(b"\x1b[2~"),
-            "up" => out.extend_from_slice(b"\x1b[A"),
-            "down" => out.extend_from_slice(b"\x1b[B"),
-            "right" => out.extend_from_slice(b"\x1b[C"),
-            "left" => out.extend_from_slice(b"\x1b[D"),
-            "home" => out.extend_from_slice(b"\x1b[H"),
-            "end" => out.extend_from_slice(b"\x1b[F"),
-            "page-up" | "pgup" => out.extend_from_slice(b"\x1b[5~"),
-            "page-down" | "pgdn" => out.extend_from_slice(b"\x1b[6~"),
-            other if other.starts_with("ctrl-") => {
-                let rest = &other["ctrl-".len()..];
-                let ch = single(rest, name)?;
+        encode_one(name, &mut out)?;
+    }
+    Ok(out)
+}
+
+#[derive(Clone, Copy, Default)]
+struct KeyMods {
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+}
+
+impl KeyMods {
+    fn xterm_param(self) -> u8 {
+        let bits = u8::from(self.shift) + 2 * u8::from(self.alt) + 4 * u8::from(self.ctrl);
+        1 + bits
+    }
+
+    fn any(self) -> bool {
+        self.ctrl || self.alt || self.shift
+    }
+}
+
+fn split_modifiers(name: &str) -> (KeyMods, &str) {
+    let mut mods = KeyMods::default();
+    let mut rest = name;
+    loop {
+        let lower = rest.to_ascii_lowercase();
+        if lower.starts_with("ctrl-") && rest.len() > "ctrl-".len() {
+            mods.ctrl = true;
+            rest = &rest["ctrl-".len()..];
+        } else if lower.starts_with("alt-") && rest.len() > "alt-".len() {
+            mods.alt = true;
+            rest = &rest["alt-".len()..];
+        } else if lower.starts_with("shift-") && rest.len() > "shift-".len() {
+            mods.shift = true;
+            rest = &rest["shift-".len()..];
+        } else {
+            break;
+        }
+    }
+    (mods, rest)
+}
+
+fn encode_one(name: &str, out: &mut Vec<u8>) -> Result<(), String> {
+    let lower_full = name.to_ascii_lowercase();
+    if lower_full == "backtab" || lower_full == "shift-tab" {
+        out.extend_from_slice(b"\x1b[Z");
+        return Ok(());
+    }
+
+    let (mods, base_raw) = split_modifiers(name);
+    let base = base_raw.to_ascii_lowercase();
+    let xterm_m = mods.xterm_param();
+
+    if let Some(letter) = match base.as_str() {
+        "up" => Some('A'),
+        "down" => Some('B'),
+        "right" => Some('C'),
+        "left" => Some('D'),
+        "end" => Some('F'),
+        "home" => Some('H'),
+        _ => None,
+    } {
+        if mods.any() {
+            out.extend_from_slice(format!("\x1b[1;{xterm_m}{letter}").as_bytes());
+        } else {
+            out.extend_from_slice(format!("\x1b[{letter}").as_bytes());
+        }
+        return Ok(());
+    }
+
+    if let Some(code) = match base.as_str() {
+        "insert" | "ins" => Some(2),
+        "delete" | "del" => Some(3),
+        "page-up" | "pgup" => Some(5),
+        "page-down" | "pgdn" => Some(6),
+        _ => None,
+    } {
+        if mods.any() {
+            out.extend_from_slice(format!("\x1b[{code};{xterm_m}~").as_bytes());
+        } else {
+            out.extend_from_slice(format!("\x1b[{code}~").as_bytes());
+        }
+        return Ok(());
+    }
+
+    match base.as_str() {
+        "enter" | "return" | "cr" => {
+            if mods.alt {
+                out.push(0x1b);
+            }
+            out.push(b'\r');
+            return Ok(());
+        }
+        "tab" => {
+            if mods.shift && !mods.ctrl && !mods.alt {
+                out.extend_from_slice(b"\x1b[Z");
+            } else {
+                if mods.alt {
+                    out.push(0x1b);
+                }
+                out.push(b'\t');
+            }
+            return Ok(());
+        }
+        "esc" | "escape" => {
+            if mods.alt {
+                out.push(0x1b);
+            }
+            out.push(0x1b);
+            return Ok(());
+        }
+        "space" => {
+            if mods.alt {
+                out.push(0x1b);
+            }
+            out.push(if mods.ctrl { 0x00 } else { b' ' });
+            return Ok(());
+        }
+        "backspace" | "bs" => {
+            if mods.alt {
+                out.push(0x1b);
+            }
+            out.push(if mods.ctrl { 0x08 } else { 0x7f });
+            return Ok(());
+        }
+        _ => {}
+    }
+
+    let ch = single(base_raw, name)?;
+    if mods.ctrl {
+        let byte = match ch {
+            '?' => 0x7f,
+            '@' | ' ' => 0x00,
+            _ => {
                 let upper = ch.to_ascii_uppercase() as u8;
                 if !upper.is_ascii() || !(0x40..=0x7f).contains(&upper) {
                     return Err(format!("`{name}` is not a control key a terminal can send"));
                 }
-                out.push(upper & 0x1f);
+                upper & 0x1f
             }
-            other if other.starts_with("alt-") => {
-                out.push(0x1b);
-                let rest = &other["alt-".len()..];
-                let ch = single(rest, name)?;
-                let mut buffer = [0u8; 4];
-                out.extend_from_slice(ch.encode_utf8(&mut buffer).as_bytes());
-            }
-            other => {
-                let ch = single(other, name)?;
-                let mut buffer = [0u8; 4];
-                out.extend_from_slice(ch.encode_utf8(&mut buffer).as_bytes());
-            }
+        };
+        if mods.alt {
+            out.push(0x1b);
         }
+        out.push(byte);
+        return Ok(());
     }
-    Ok(out)
+
+    if mods.alt {
+        out.push(0x1b);
+    }
+    let ch = if mods.shift && ch.is_ascii_alphabetic() {
+        ch.to_ascii_uppercase()
+    } else {
+        ch
+    };
+    let mut buffer = [0u8; 4];
+    out.extend_from_slice(ch.encode_utf8(&mut buffer).as_bytes());
+    Ok(())
 }
 
 fn single(text: &str, original: &str) -> Result<char, String> {
@@ -80,7 +199,28 @@ mod tests {
     fn control_and_alt_chords_are_encoded() {
         assert_eq!(encode("ctrl-c").expect("ctrl-c"), vec![0x03]);
         assert_eq!(encode("ctrl-d").expect("ctrl-d"), vec![0x04]);
+        assert_eq!(encode("ctrl-space").expect("ctrl-space"), vec![0x00]);
+        assert_eq!(encode("ctrl-_").expect("ctrl-_"), vec![0x1f]);
         assert_eq!(encode("alt-x").expect("alt-x"), b"\x1bx".to_vec());
+        assert_eq!(encode("alt-shift-x").expect("alt-X"), b"\x1bX".to_vec());
+        assert_eq!(encode("alt-left").expect("alt-left"), b"\x1b[1;3D".to_vec());
+        assert_eq!(
+            encode("alt-right").expect("alt-right"),
+            b"\x1b[1;3C".to_vec()
+        );
+        assert_eq!(
+            encode("alt-backspace").expect("alt-bs"),
+            b"\x1b\x7f".to_vec()
+        );
+        assert_eq!(
+            encode("ctrl-left").expect("ctrl-left"),
+            b"\x1b[1;5D".to_vec()
+        );
+        assert_eq!(encode("shift-up").expect("shift-up"), b"\x1b[1;2A".to_vec());
+        assert_eq!(
+            encode("ctrl-alt-a").expect("ctrl-alt-a"),
+            b"\x1b\x01".to_vec()
+        );
     }
 
     #[test]

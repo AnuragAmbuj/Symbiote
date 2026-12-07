@@ -2288,8 +2288,12 @@ impl Workspace {
                 let pane = self
                     .pane_mut(&target)
                     .ok_or_else(|| format!("no pane `{target}`"))?;
+                let before = pane.grid.scrolled_up();
                 pane.grid.scroll(lines);
-                self.touch();
+                let after = pane.grid.scrolled_up();
+                if after != before {
+                    self.touch();
+                }
                 Ok(Outcome::Text(format!("{target} scrolled {lines}")))
             }
             "pane.send" => {
