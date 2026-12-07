@@ -18,6 +18,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Theme as KitTheme, ThemeMode};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -72,6 +73,7 @@ actions!(
         ClearPane,
         OpenSettings,
         TogglePalette,
+        FocusWorkspaceControls,
         SelectTab1,
         SelectTab2,
         SelectTab3,
@@ -124,6 +126,80 @@ impl<E: IntoElement> TestIdSupport for E {
     fn test_observed(self) -> Self::Output {
         self
     }
+}
+
+pub(crate) const fn platform_shortcut_label_for(
+    is_macos: bool,
+    macos: &'static str,
+    other: &'static str,
+) -> &'static str {
+    if is_macos { macos } else { other }
+}
+
+pub(crate) const fn platform_shortcut_label(
+    macos: &'static str,
+    other: &'static str,
+) -> &'static str {
+    platform_shortcut_label_for(cfg!(target_os = "macos"), macos, other)
+}
+
+#[derive(Clone)]
+struct ToolbarFocusHandles {
+    search: FocusHandle,
+    split_right: FocusHandle,
+    split_down: FocusHandle,
+    palette: FocusHandle,
+    add_tab: FocusHandle,
+    inbox: FocusHandle,
+    settings: FocusHandle,
+}
+
+impl ToolbarFocusHandles {
+    fn new(cx: &mut Context<Shell>) -> Self {
+        let stop = |cx: &mut Context<Shell>| cx.focus_handle().tab_index(0).tab_stop(true);
+        Self {
+            search: stop(cx),
+            split_right: stop(cx),
+            split_down: stop(cx),
+            palette: stop(cx),
+            add_tab: stop(cx),
+            inbox: stop(cx),
+            settings: stop(cx),
+        }
+    }
+}
+
+fn accessible_toolbar_button(
+    button: Stateful<Div>,
+    focus_handle: &FocusHandle,
+    label: impl Into<SharedString>,
+    tooltip: impl Into<SharedString>,
+    palette: &UiPalette,
+) -> Stateful<Div> {
+    let tooltip = tooltip.into();
+    button
+        .track_focus(focus_handle)
+        .role(gpui_kit::Role::Button)
+        .aria_label(label)
+        .aria_description(
+            "Press Ctrl+F6 to focus workspace controls, then Tab or Shift+Tab to move between them.",
+        )
+        .tab_index(0)
+        .border_1()
+        .border_color(hsla_u32(palette.chrome, 0.0))
+        .focus_visible(|style| style.border_color(rgb(palette.accent)))
+        .on_key_down(|event: &KeyDownEvent, window, cx| {
+            if event.keystroke.key.as_str() == "tab" {
+                if event.keystroke.modifiers.shift {
+                    window.focus_prev(cx);
+                } else {
+                    window.focus_next(cx);
+                }
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+        })
+        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
 }
 
 #[derive(Clone, Debug)]
@@ -380,6 +456,7 @@ pub fn sync_kit_theme(theme: &Theme, cx: &mut gpui_kit::App) {
 /// Application state for the Symbiote window.
 pub struct Shell {
     focus_handle: FocusHandle,
+    toolbar_focus: ToolbarFocusHandles,
     daemon: DaemonHandle,
     daemon_seq: u64,
     connected: bool,
@@ -429,6 +506,7 @@ impl Shell {
     pub fn with_daemon(daemon: DaemonHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
+        let toolbar_focus = ToolbarFocusHandles::new(cx);
         let mut settings = settings::SettingsState::default();
         if cfg!(not(test)) {
             let cfg_path = sym_protocol::config::config_path();
@@ -438,6 +516,7 @@ impl Shell {
         }
         Self {
             focus_handle,
+            toolbar_focus,
             daemon,
             daemon_seq: 0,
             connected: false,
@@ -2300,30 +2379,39 @@ impl Shell {
 
         tabs_row = tabs_row
             .child(
-                div()
-                    .id("add-tab-btn")
-                    .w(px(26.0))
-                    .h(px(26.0))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(6.0))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(p.hover)))
-                    .on_mouse_down(MouseButton::Left, |_, window, _| {
-                        window.prevent_default();
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let space_arg = space_for_tab
-                            .as_ref()
-                            .map(|id| id.0.clone())
-                            .unwrap_or_default();
-                        this.run_cmd("tab.new", &[("space", space_arg)]);
-                        cx.notify();
-                    }))
-                    .child(icon(PLUS, 14.0, p.dim))
-                    .test_observed(),
+                accessible_toolbar_button(
+                    div()
+                        .id("add-tab-btn")
+                        .w(px(26.0))
+                        .h(px(26.0))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(6.0))
+                        .cursor_pointer(),
+                    &self.toolbar_focus.add_tab,
+                    "Create new tab",
+                    format!(
+                        "Create a new tab ({})",
+                        platform_shortcut_label("⌘T", "Ctrl+Shift+T")
+                    ),
+                    &p,
+                )
+                .hover(|s| s.bg(rgb(p.hover)))
+                .on_mouse_down(MouseButton::Left, |_, window, _| {
+                    window.prevent_default();
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let space_arg = space_for_tab
+                        .as_ref()
+                        .map(|id| id.0.clone())
+                        .unwrap_or_default();
+                    this.run_cmd("tab.new", &[("space", space_arg)]);
+                    cx.notify();
+                }))
+                .child(icon(PLUS, 14.0, p.dim))
+                .test_observed(),
             )
             .child(
                 div()
@@ -2360,87 +2448,107 @@ impl Shell {
             .items_center()
             .gap(px(4.0))
             .child(
-                div()
-                    .id("inbox-btn")
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(5.0))
-                    .h(px(26.0))
-                    .px(px(if attention_count > 0 { 8.0 } else { 6.0 }))
-                    .rounded(px(6.0))
-                    .bg(if attention_count > 0 {
-                        hsla_u32(p.blocked, 0.15)
-                    } else {
-                        hsla_u32(p.chrome, 0.0)
-                    })
-                    .hover(|s| s.bg(rgb(p.hover)))
-                    .cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, |_, window, _| {
-                        window.prevent_default();
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.attention_open = !this.attention_open;
-                        if this.attention_open {
-                            this.settings.close();
-                            this.palette = None;
-                            this.context_menu = None;
-                        }
-                        cx.notify();
-                    }))
-                    .child(icon(
-                        BELL,
-                        13.0,
-                        if attention_count > 0 {
-                            p.blocked
+                accessible_toolbar_button(
+                    div()
+                        .id("inbox-btn")
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(5.0))
+                        .h(px(26.0))
+                        .px(px(if attention_count > 0 { 8.0 } else { 6.0 }))
+                        .rounded(px(6.0))
+                        .bg(if attention_count > 0 {
+                            hsla_u32(p.blocked, 0.15)
                         } else {
-                            p.muted
-                        },
-                    ))
-                    .when(attention_count > 0, |el| {
-                        el.child(
-                            div()
-                                .text_size(px(11.5))
-                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                .text_color(rgb(p.blocked))
-                                .child(shared(format!("{attention_count}"))),
-                        )
-                    }),
+                            hsla_u32(p.chrome, 0.0)
+                        })
+                        .cursor_pointer(),
+                    &self.toolbar_focus.inbox,
+                    "Open Attention Inbox",
+                    if attention_count == 1 {
+                        "Open Attention Inbox (1 item)".to_string()
+                    } else {
+                        format!("Open Attention Inbox ({attention_count} items)")
+                    },
+                    &p,
+                )
+                .hover(|s| s.bg(rgb(p.hover)))
+                .on_mouse_down(MouseButton::Left, |_, window, _| {
+                    window.prevent_default();
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.attention_open = !this.attention_open;
+                    if this.attention_open {
+                        this.settings.close();
+                        this.palette = None;
+                        this.context_menu = None;
+                    }
+                    cx.notify();
+                }))
+                .child(icon(
+                    BELL,
+                    13.0,
+                    if attention_count > 0 {
+                        p.blocked
+                    } else {
+                        p.muted
+                    },
+                ))
+                .when(attention_count > 0, |el| {
+                    el.child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.blocked))
+                            .child(shared(format!("{attention_count}"))),
+                    )
+                })
+                .test_observed(),
             )
             .child(
-                div()
-                    .id("theme-btn")
-                    .w(px(26.0))
-                    .h(px(26.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(6.0))
-                    .bg(if self.settings.open {
-                        hsla_u32(p.selected, 1.0)
-                    } else {
-                        hsla_u32(p.chrome, 0.0)
-                    })
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(p.hover)))
-                    .on_mouse_down(MouseButton::Left, |_, window, _| {
-                        window.prevent_default();
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.open_settings_window(settings::SettingsTab::Appearance, cx);
-                        cx.notify();
-                    }))
-                    .child(icon(
-                        settings::SETTINGS_ICON,
-                        14.0,
-                        if self.settings.open {
-                            p.foreground
+                accessible_toolbar_button(
+                    div()
+                        .id("theme-btn")
+                        .w(px(26.0))
+                        .h(px(26.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(6.0))
+                        .bg(if self.settings.open {
+                            hsla_u32(p.selected, 1.0)
                         } else {
-                            p.muted
-                        },
-                    ))
-                    .test_observed(),
+                            hsla_u32(p.chrome, 0.0)
+                        })
+                        .cursor_pointer(),
+                    &self.toolbar_focus.settings,
+                    "Open Settings",
+                    format!(
+                        "Open Settings ({})",
+                        platform_shortcut_label("⌘,", "Ctrl+,")
+                    ),
+                    &p,
+                )
+                .hover(|s| s.bg(rgb(p.hover)))
+                .on_mouse_down(MouseButton::Left, |_, window, _| {
+                    window.prevent_default();
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.open_settings_window(settings::SettingsTab::Appearance, cx);
+                    cx.notify();
+                }))
+                .child(icon(
+                    settings::SETTINGS_ICON,
+                    14.0,
+                    if self.settings.open {
+                        p.foreground
+                    } else {
+                        p.muted
+                    },
+                ))
+                .test_observed(),
             )
             .when(cfg!(target_os = "linux"), |row| {
                 row.child(
@@ -2760,25 +2868,35 @@ impl Shell {
                         ),
                 )
                 .child(
-                    div()
-                        .id("search-btn")
-                        .w(px(26.0))
-                        .h(px(26.0))
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(6.0))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgb(p.hover)))
-                        .on_mouse_down(MouseButton::Left, |_, window, _| {
-                            window.prevent_default();
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.toggle_palette();
-                            cx.notify();
-                        }))
-                        .child(icon(SEARCH, 15.0, p.muted)),
+                    accessible_toolbar_button(
+                        div()
+                            .id("search-btn")
+                            .w(px(26.0))
+                            .h(px(26.0))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(6.0))
+                            .cursor_pointer(),
+                        &self.toolbar_focus.search,
+                        "Search commands",
+                        format!(
+                            "Search commands ({})",
+                            platform_shortcut_label("⌘K", "Ctrl+Shift+K")
+                        ),
+                        &p,
+                    )
+                    .hover(|s| s.bg(rgb(p.hover)))
+                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                        window.prevent_default();
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_palette();
+                        cx.notify();
+                    }))
+                    .child(icon(SEARCH, 15.0, p.muted))
+                    .test_observed(),
                 )
             })
             .when(!(collapsed && cfg!(target_os = "macos")), |el| {
@@ -3725,55 +3843,85 @@ impl Shell {
                     .child(icon(MONITOR, 14.0, p.muted)),
             )
             .child(
-                div()
-                    .id("footer-split-right-btn")
-                    .w(px(30.0))
-                    .h(px(28.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(7.0))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(p.hover)))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.split_pane(None, "right");
-                        cx.notify();
-                    }))
-                    .child(icon(SPLIT_RIGHT, 14.0, p.muted)),
+                accessible_toolbar_button(
+                    div()
+                        .id("footer-split-right-btn")
+                        .w(px(30.0))
+                        .h(px(28.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(7.0))
+                        .cursor_pointer(),
+                    &self.toolbar_focus.split_right,
+                    "Split focused pane to the right",
+                    format!(
+                        "Split focused pane to the right ({})",
+                        platform_shortcut_label("⌘D", "Ctrl+Shift+D")
+                    ),
+                    &p,
+                )
+                .hover(|s| s.bg(rgb(p.hover)))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.split_pane(None, "right");
+                    cx.notify();
+                }))
+                .child(icon(SPLIT_RIGHT, 14.0, p.muted))
+                .test_observed(),
             )
             .child(
-                div()
-                    .id("footer-split-down-btn")
-                    .w(px(30.0))
-                    .h(px(28.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(7.0))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(p.hover)))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.split_pane(None, "down");
-                        cx.notify();
-                    }))
-                    .child(icon(SPLIT_DOWN, 14.0, p.muted)),
+                accessible_toolbar_button(
+                    div()
+                        .id("footer-split-down-btn")
+                        .w(px(30.0))
+                        .h(px(28.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(7.0))
+                        .cursor_pointer(),
+                    &self.toolbar_focus.split_down,
+                    "Split focused pane downward",
+                    format!(
+                        "Split focused pane downward ({})",
+                        platform_shortcut_label("⌘⇧D", "Ctrl+Shift+↓")
+                    ),
+                    &p,
+                )
+                .hover(|s| s.bg(rgb(p.hover)))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.split_pane(None, "down");
+                    cx.notify();
+                }))
+                .child(icon(SPLIT_DOWN, 14.0, p.muted))
+                .test_observed(),
             )
             .child(
-                div()
-                    .id("footer-palette-btn")
-                    .w(px(30.0))
-                    .h(px(28.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(7.0))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(p.hover)))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.toggle_palette();
-                        cx.notify();
-                    }))
-                    .child(icon(SEARCH, 14.0, p.muted)),
+                accessible_toolbar_button(
+                    div()
+                        .id("footer-palette-btn")
+                        .w(px(30.0))
+                        .h(px(28.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(7.0))
+                        .cursor_pointer(),
+                    &self.toolbar_focus.palette,
+                    "Search commands",
+                    format!(
+                        "Search commands ({})",
+                        platform_shortcut_label("⌘K", "Ctrl+Shift+K")
+                    ),
+                    &p,
+                )
+                .hover(|s| s.bg(rgb(p.hover)))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.toggle_palette();
+                    cx.notify();
+                }))
+                .child(icon(SEARCH, 14.0, p.muted))
+                .test_observed(),
             );
 
         div()
@@ -5585,6 +5733,7 @@ impl Shell {
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(p.hover)).text_color(rgb(p.foreground)))
                     .on_click(cx.listener(|this, _, _, cx| {
+                        eprintln!("DBG search-btn on_click palette={}", this.palette.is_some());
                         this.toggle_palette();
                         cx.notify();
                     }))
@@ -5932,29 +6081,42 @@ impl Render for Shell {
                 this.paste_clipboard(cx);
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &SendTab, _, cx| {
+            .on_action(cx.listener(|this, _: &FocusWorkspaceControls, window, cx| {
+                if this.focus_handle.is_focused(window) {
+                    if this.sidebar_open {
+                        window.focus(&this.toolbar_focus.search, cx);
+                    } else {
+                        window.focus(&this.toolbar_focus.add_tab, cx);
+                    }
+                } else {
+                    window.focus_next(cx);
+                }
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &SendTab, window, cx| {
                 if let Some(dialog) = this.remote_box_dialog.as_mut() {
                     dialog.next_field(true);
-                } else if this.palette.is_none()
-                    && this.prompt.is_none()
-                    && !this.settings.open
-                {
+                } else if this.settings.open || !this.focus_handle.is_focused(window) {
+                    window.focus_next(cx);
+                } else if this.palette.is_none() && this.prompt.is_none() {
                     this.send_key("tab");
                 }
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &SendBackTab, _, cx| {
+            .on_action(cx.listener(|this, _: &SendBackTab, window, cx| {
                 if let Some(dialog) = this.remote_box_dialog.as_mut() {
                     dialog.next_field(false);
-                } else if this.palette.is_none()
-                    && this.prompt.is_none()
-                    && !this.settings.open
-                {
+                } else if this.settings.open || !this.focus_handle.is_focused(window) {
+                    window.focus_prev(cx);
+                } else if this.palette.is_none() && this.prompt.is_none() {
                     this.send_key("backtab");
                 }
                 cx.notify();
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if window.default_prevented() {
+                    return;
+                }
                 if this.handle_remote_box_key(event) {
                     cx.notify();
                     return;
@@ -6255,6 +6417,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-tab", SendBackTab, None),
         KeyBinding::new(mod_chord!("\\"), ToggleSidebar, None),
         KeyBinding::new(mod_chord!("b"), ToggleSidebar, None),
+        KeyBinding::new("ctrl-f6", FocusWorkspaceControls, None),
         KeyBinding::new(mod_chord!("t"), NewTab, None),
         KeyBinding::new(mod_chord!("n"), NewSpace, None),
         KeyBinding::new(mod_chord!("g"), NewTabGroup, None),
@@ -6497,7 +6660,7 @@ mod tests {
     use super::*;
     use client::WorkerMsg;
     use gpui_kit::TestAppContext;
-    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::test::{TestQueryExt, TestWindowExt};
     use sym_protocol::{
         Cell, CursorShape, MouseMode, PaneSnapshot, SpaceSnapshot, TabGroupSnapshot, TabSnapshot,
     };
@@ -7134,5 +7297,89 @@ mod tests {
             );
         })
         .expect("click swatch");
+    }
+
+    #[gpui_kit::test]
+    fn workspace_toolbar_controls_have_accessible_names_and_keyboard_activation(
+        cx: &mut TestAppContext,
+    ) {
+        let (win_handle, shell_entity, _) = open_test_shell(cx, test_snapshot());
+        cx.update_window(win_handle, |_, window, cx| {
+            window.render_frame(cx);
+
+            for label in [
+                "Create new tab",
+                "Split focused pane to the right",
+                "Split focused pane downward",
+                "Open Attention Inbox",
+                "Open Settings",
+            ] {
+                assert_eq!(
+                    window.find_by_label(label).role(),
+                    Some(gpui_kit::Role::Button),
+                    "{label} should be exposed as a named button"
+                );
+            }
+            let search_buttons = window.find_all_by_label("Search commands");
+            assert_eq!(search_buttons.len(), 2);
+            assert!(
+                search_buttons
+                    .iter()
+                    .all(|button| button.role() == Some(gpui_kit::Role::Button))
+            );
+
+            let initial_focus = window.focused(cx).expect("workspace initially focused");
+            window.press("ctrl-f6", cx);
+            let search_focus = window.focused(cx).expect("toolbar control focused");
+            assert!(!initial_focus.is_focused(window));
+            assert!(search_focus.is_focused(window));
+            window.press("enter", cx);
+        })
+        .expect("focus and activate the Search toolbar control");
+
+        shell_entity.read_with(cx, |shell, _| {
+            assert!(
+                shell.palette.is_some(),
+                "Enter on the keyboard-focused Search control should open the command palette"
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn toolbar_tab_navigation_activates_add_tab_and_split_controls(cx: &mut TestAppContext) {
+        let (win_handle, _, rx) = open_test_shell(cx, test_snapshot());
+        cx.update_window(win_handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.press("ctrl-f6", cx);
+            window.press("tab", cx);
+            window.press("enter", cx);
+        })
+        .expect("focus and activate the Split Right toolbar control");
+        let split = drain_worker_invokes(&rx);
+        assert!(
+            split.iter().any(|(command, args)| {
+                command == "pane.split"
+                    && args
+                        .iter()
+                        .any(|(key, value)| key == "dir" && value == "right")
+            }),
+            "Enter on the keyboard-focused Split Right control should split the pane: {split:?}"
+        );
+
+        let (win_handle, _, rx) = open_test_shell(cx, test_snapshot());
+        cx.update_window(win_handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.press("ctrl-f6", cx);
+            for _ in 0..4 {
+                window.press("tab", cx);
+            }
+            window.press("space", cx);
+        })
+        .expect("focus and activate the Add Tab toolbar control");
+        let new_tab = drain_worker_invokes(&rx);
+        assert!(
+            new_tab.iter().any(|(command, _)| command == "tab.new"),
+            "Space on the keyboard-focused Add Tab control should create a tab: {new_tab:?}"
+        );
     }
 }

@@ -1,0 +1,384 @@
+<!doctype html>
+<html lang="en-US" data-theme="dark">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Install symd on a server and connect local CLI, agents, and desktop clients through OpenSSH.">
+    <meta name="theme-color" content="#0c0e14">
+    <meta property="og:type" content="website">
+    <meta property="og:title" content="Remote daemon · Symbiote">
+    <meta property="og:description" content="Install symd on a server and connect local CLI, agents, and desktop clients through OpenSSH.">
+    <meta property="og:image" content="http://localhost:4000/Symbiote/assets/screenshots/workspace.png">
+    <meta name="twitter:card" content="summary_large_image">
+    <title>Remote daemon · Symbiote</title>
+    <link rel="icon" type="image/svg+xml" href="/Symbiote/assets/symbiote.svg">
+    <link rel="stylesheet" href="/Symbiote/assets/site.css?v=1796681614">
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('symbiote-theme');
+          if (saved === 'light' || saved === 'dark') {
+            document.documentElement.dataset.theme = saved;
+            var meta = document.querySelector('meta[name="theme-color"]');
+            if (meta) meta.setAttribute('content', saved === 'light' ? '#f7f8fc' : '#0c0e14');
+          }
+        } catch (error) {}
+      })();
+    </script>
+    
+  </head>
+  <body class="page-doc" data-baseurl="/Symbiote">
+    <div class="scroll-progress" aria-hidden="true"><span data-scroll-progress></span></div>
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <header class="topbar">
+      <div class="topbar-inner">
+        <a class="brand" href="/Symbiote/" aria-label="Symbiote home">
+          <img src="/Symbiote/assets/symbiote.svg" width="28" height="28" alt="">
+          <span class="brand-word">Symbiote</span>
+          <span class="brand-badge">v0.2.0</span>
+        </a>
+
+        <nav class="top-links" aria-label="Primary">
+          <a href="/Symbiote/#product">Overview</a>
+          <a href="/Symbiote/first-session/">Guides</a>
+          <a href="/Symbiote/settings/">Settings &amp; TOML</a>
+          <a href="/Symbiote/remote-daemon/" class="is-active">Remote</a>
+          <a href="/Symbiote/commands/">CLI Reference</a>
+        </nav>
+
+        <div class="top-actions">
+          <a class="nav-repo" href="https://github.com/AnuragAmbuj/Symbiote" target="_blank" rel="noopener">GitHub <span aria-hidden="true">↗</span></a>
+          <a class="top-cta" href="/Symbiote/installation/">Download</a>
+          <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch color theme" title="Switch color theme">
+            <span class="theme-toggle-light" aria-hidden="true">☾</span>
+            <span class="theme-toggle-dark" aria-hidden="true">☀</span>
+          </button>
+          <button class="nav-toggle" type="button" data-nav-toggle aria-expanded="false" aria-controls="mobile-drawer" aria-label="Open navigation menu">
+            <span aria-hidden="true">☰</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <div class="mobile-drawer" id="mobile-drawer" data-mobile-nav hidden>
+      <div class="mobile-drawer-inner">
+        <div class="mobile-group">
+          <p class="side-label">Navigation</p>
+          <a class="side-link" href="/Symbiote/">Overview</a>
+          <a class="side-link" href="/Symbiote/installation/">Download &amp; Install</a>
+          <a class="side-link" href="/Symbiote/first-session/">First session</a>
+        </div>
+        <div class="mobile-group">
+          <p class="side-label">Product</p>
+          <a class="side-link" href="/Symbiote/architecture/">Architecture</a>
+          <a class="side-link" href="/Symbiote/workspaces/">Spaces, tabs &amp; panes</a>
+          <a class="side-link" href="/Symbiote/remote-boxes/">Remote Boxes</a>
+          <a class="side-link is-current" href="/Symbiote/remote-daemon/">Remote daemon</a>
+        </div>
+        <div class="mobile-group">
+          <p class="side-label">Reference &amp; Guides</p>
+          <a class="side-link" href="/Symbiote/keyboard-shortcuts/">Keyboard shortcuts</a>
+          <a class="side-link" href="/Symbiote/settings/">Settings, profiles &amp; TOML</a>
+          <a class="side-link" href="/Symbiote/agents/">Agents &amp; MCP</a>
+          <a class="side-link" href="/Symbiote/commands/">CLI reference</a>
+          <a class="side-link" href="/Symbiote/troubleshooting/">Troubleshooting</a>
+          <a class="side-link" href="/Symbiote/faq/">FAQ</a>
+          <a class="side-link" href="/Symbiote/security/">Security model</a>
+        </div>
+      </div>
+    </div>
+
+    <div class="page-shell">
+      
+        <aside class="sidebar" aria-label="Documentation" data-doc-sidebar>
+          <div class="sidebar-inner">
+            <p class="side-label">Start here</p>
+            <a class="side-link" href="/Symbiote/installation/">Install</a>
+            <a class="side-link" href="/Symbiote/first-session/">First session</a>
+
+            <p class="side-label">Product</p>
+            <a class="side-link" href="/Symbiote/architecture/">Architecture</a>
+            <a class="side-link" href="/Symbiote/workspaces/">Spaces, tabs &amp; panes</a>
+            <a class="side-link" href="/Symbiote/remote-boxes/">Remote Boxes</a>
+            <a class="side-link is-current" href="/Symbiote/remote-daemon/">Remote daemon</a>
+
+            <p class="side-label">Guides</p>
+            <a class="side-link" href="/Symbiote/keyboard-shortcuts/">Keyboard shortcuts</a>
+            <a class="side-link" href="/Symbiote/settings/">Settings, profiles &amp; TOML</a>
+            <a class="side-link" href="/Symbiote/agents/">Agents &amp; MCP</a>
+            <a class="side-link" href="/Symbiote/commands/">CLI reference</a>
+
+            <p class="side-label">Help</p>
+            <a class="side-link" href="/Symbiote/troubleshooting/">Troubleshooting</a>
+            <a class="side-link" href="/Symbiote/faq/">FAQ</a>
+            <a class="side-link" href="/Symbiote/security/">Security model</a>
+
+            <div class="sidebar-note">
+              <span class="status-dot" aria-hidden="true"></span>
+              <span>MIT · macOS + Linux</span>
+            </div>
+          </div>
+        </aside>
+      
+
+      <main id="main" class="content">
+        
+          <div class="doc-breadcrumb">
+            <a href="/Symbiote/">Symbiote</a>
+            <span aria-hidden="true">/</span>
+            <span>Remote daemon</span>
+          </div>
+        
+
+        <h1 id="remote-daemon">Remote daemon</h1>
+
+<p>Remote daemon mode runs <code class="language-plaintext highlighter-rouge">symd</code> on another machine. The remote daemon owns the
+workspace, tabs, and panes, and starts pane shells with the remote account’s
+permissions. Local clients (<code class="language-plaintext highlighter-rouge">sym</code>, <code class="language-plaintext highlighter-rouge">sym mcp</code>, and the desktop app) reach it by
+forwarding a private local Unix socket through OpenSSH, so the protocol is never
+exposed as a network listener.</p>
+
+<p>This is different from <a href="/Symbiote/remote-boxes/">Remote Boxes</a>:
+a Remote Box is an SSH shell managed by the <strong>local</strong> daemon. A remote daemon
+replaces the local daemon for that client.</p>
+
+<h2 id="quick-setup">Quick setup</h2>
+
+<p>Build or install a local <code class="language-plaintext highlighter-rouge">sym</code> and <code class="language-plaintext highlighter-rouge">symd</code> first. Then run, on the local machine:</p>
+
+<div class="language-sh highlighter-rouge"><div class="highlight"><pre class="highlight"><code>sym remote setup <span class="nt">--host</span> build.example.com
+</code></pre></div></div>
+
+<p>The command:</p>
+
+<ol>
+  <li>Reads the remote home directory and checks that the remote OS and
+architecture match the local <code class="language-plaintext highlighter-rouge">symd</code> binary. Use <code class="language-plaintext highlighter-rouge">--binary PATH</code> to install a
+cross-built binary instead.</li>
+  <li>Uploads <code class="language-plaintext highlighter-rouge">symd</code> to <code class="language-plaintext highlighter-rouge">~/.local/bin/symd</code> and installs a systemd user unit
+(Linux) or launchd LaunchAgent (macOS) that starts and supervises it at
+<code class="language-plaintext highlighter-rouge">~/.symbiote/symd.sock</code>, logging to <code class="language-plaintext highlighter-rouge">~/.symbiote/symd.log</code>.</li>
+  <li>Connects through OpenSSH and completes a <code class="language-plaintext highlighter-rouge">Hello</code> handshake to verify the
+daemon answers.</li>
+  <li>Saves the endpoint as the default target for local clients, so <code class="language-plaintext highlighter-rouge">sym list</code>,
+<code class="language-plaintext highlighter-rouge">sym mcp</code>, and the desktop app use it. <code class="language-plaintext highlighter-rouge">sym remote local</code> switches back.</li>
+</ol>
+
+<p>Useful options:</p>
+
+<table>
+  <thead>
+    <tr>
+      <th>Option</th>
+      <th>Meaning</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--host HOST</code></td>
+      <td>SSH hostname or <code class="language-plaintext highlighter-rouge">~/.ssh/config</code> alias (required).</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--remote-socket PATH</code></td>
+      <td>Absolute remote socket path. Default: <code class="language-plaintext highlighter-rouge">~/.symbiote/symd.sock</code>.</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--binary PATH</code></td>
+      <td>Local <code class="language-plaintext highlighter-rouge">symd</code> to upload instead of the sibling of <code class="language-plaintext highlighter-rouge">sym</code>.</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--install-dir PATH</code></td>
+      <td>Absolute remote install directory. Default: <code class="language-plaintext highlighter-rouge">~/.local/bin</code>.</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--service-dir PATH</code></td>
+      <td>Directory for the supervisor unit. Default: <code class="language-plaintext highlighter-rouge">~/.config/systemd/user</code> (Linux) or <code class="language-plaintext highlighter-rouge">~/Library/LaunchAgents</code> (macOS).</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--port PORT</code></td>
+      <td>SSH port.</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--identity-file PATH</code></td>
+      <td>SSH identity file.</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--ssh-config PATH</code></td>
+      <td>Alternate OpenSSH config file.</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--no-start</code></td>
+      <td>Upload only; do not start or verify the daemon.</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">--no-select</code></td>
+      <td>Do not save the endpoint as the local default.</td>
+    </tr>
+  </tbody>
+</table>
+
+<p><code class="language-plaintext highlighter-rouge">--no-start</code> still installs the binary and the service definition, but does not
+start it. Start it with:</p>
+
+<div class="language-sh highlighter-rouge"><div class="highlight"><pre class="highlight"><code>sym remote start
+</code></pre></div></div>
+
+<p>On Linux, setup enables the unit for the next login and asks <code class="language-plaintext highlighter-rouge">loginctl</code> to
+enable lingering, so the user manager (and the daemon) keeps running after the
+last SSH session ends. If <code class="language-plaintext highlighter-rouge">loginctl enable-linger</code> is not permitted, the daemon
+still starts during a session but may stop when that session ends.</p>
+
+<h2 id="lifecycle">Lifecycle</h2>
+
+<p>The daemon runs under the per-user supervisor, which restarts it after a crash
+and starts it at login/boot:</p>
+
+<div class="language-sh highlighter-rouge"><div class="highlight"><pre class="highlight"><code>sym remote start     <span class="c"># start (or ensure) the supervised daemon</span>
+sym remote stop      <span class="c"># stop it; it stays stopped until started again</span>
+sym remote restart   <span class="c"># restart it under the supervisor</span>
+sym remote logs      <span class="c"># tail ~/.symbiote/symd.log (--lines N for more)</span>
+</code></pre></div></div>
+
+<p><code class="language-plaintext highlighter-rouge">sym remote stop</code> also stops a daemon that was started outside the supervisor.
+<code class="language-plaintext highlighter-rouge">sym remote restart</code> stops such a daemon first, so it can move a daemon started
+by the older <code class="language-plaintext highlighter-rouge">nohup</code> path under supervision. Re-running <code class="language-plaintext highlighter-rouge">sym remote setup</code> on a
+server that is already answering leaves the running daemon alone and reports
+that the unit is installed; use <code class="language-plaintext highlighter-rouge">sym remote restart</code> to switch it over.</p>
+
+<h2 id="managing-the-saved-endpoint">Managing the saved endpoint</h2>
+
+<div class="language-sh highlighter-rouge"><div class="highlight"><pre class="highlight"><code>sym remote status   <span class="c"># prints the saved host and remote socket, or the local default</span>
+sym remote <span class="nb">local</span>    <span class="c"># removes the saved endpoint and uses the local daemon again</span>
+</code></pre></div></div>
+
+<p>The saved endpoint lives at <code class="language-plaintext highlighter-rouge">$XDG_CONFIG_HOME/symbiote/remote.json</code>
+(usually <code class="language-plaintext highlighter-rouge">~/.config/symbiote/remote.json</code>) with mode <code class="language-plaintext highlighter-rouge">0600</code>;
+<code class="language-plaintext highlighter-rouge">SYMBIOTE_REMOTE_CONFIG</code> overrides the path. The desktop app shows the remote
+host in its connection status when the saved endpoint is in use.</p>
+
+<p>Environment variables still work and take precedence over the saved endpoint:</p>
+
+<div class="language-sh highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="nb">export </span><span class="nv">SYMBIOTE_SSH_HOST</span><span class="o">=</span>build.example.com
+<span class="nb">export </span><span class="nv">SYMBIOTE_REMOTE_SOCKET</span><span class="o">=</span>/home/me/.symbiote/symd.sock
+<span class="nb">export </span><span class="nv">SYMBIOTE_SSH_PORT</span><span class="o">=</span>22                          <span class="c"># optional</span>
+<span class="nb">export </span><span class="nv">SYMBIOTE_SSH_IDENTITY_FILE</span><span class="o">=</span><span class="s2">"</span><span class="nv">$HOME</span><span class="s2">/.ssh/id"</span>    <span class="c"># optional</span>
+</code></pre></div></div>
+
+<p><code class="language-plaintext highlighter-rouge">SYMBIOTE_SOCKET</code> or <code class="language-plaintext highlighter-rouge">sym --socket PATH</code> always selects a local socket and
+bypasses SSH.</p>
+
+<h2 id="tunnel-lifetime-and-failures">Tunnel lifetime and failures</h2>
+
+<p>Each client forwards the daemon socket through a private <code class="language-plaintext highlighter-rouge">ssh -N</code> process that
+owns a temporary Unix socket. The forward runs with <code class="language-plaintext highlighter-rouge">ServerAliveInterval=15</code> and
+<code class="language-plaintext highlighter-rouge">ServerAliveCountMax=3</code>, so a link that dies silently (laptop suspend, NAT or
+VPN timeout, a server reboot) ends the tunnel instead of leaving a forwarded
+socket that never answers.</p>
+
+<p>A failed connection says which of the two things went wrong:</p>
+
+<ul>
+  <li><code class="language-plaintext highlighter-rouge">SSH tunnel to HOST dropped (...)</code> — the local OpenSSH process exited. Run
+<code class="language-plaintext highlighter-rouge">sym</code> again to open a fresh tunnel; the desktop app retries on its own.</li>
+  <li><code class="language-plaintext highlighter-rouge">remote symd on HOST did not answer (...)</code> — the tunnel is still up but the
+daemon did not respond, usually because it stopped or crashed. Start it again
+on the server (or re-run <code class="language-plaintext highlighter-rouge">sym remote setup</code>) and retry.</li>
+</ul>
+
+<h2 id="server-side-agents">Server-side agents</h2>
+
+<p>An agent running on the server uses its local <code class="language-plaintext highlighter-rouge">sym</code>/<code class="language-plaintext highlighter-rouge">sym mcp</code> directly against
+the same daemon:</p>
+
+<div class="language-sh highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="nb">export </span><span class="nv">SYMBIOTE_SOCKET</span><span class="o">=</span><span class="s2">"</span><span class="nv">$HOME</span><span class="s2">/.symbiote/symd.sock"</span>
+sym mcp
+</code></pre></div></div>
+
+<p>Local and server-side clients then share one workspace, and the local desktop
+app sees the remote agent panes and their <code class="language-plaintext highlighter-rouge">agent.status</code> updates.</p>
+
+<h2 id="testing-without-a-public-server">Testing without a public server</h2>
+
+<p><code class="language-plaintext highlighter-rouge">scripts/test-remote-setup.sh</code> builds the workspace binaries and a throwaway
+OpenSSH server on <code class="language-plaintext highlighter-rouge">127.0.0.1</code>, then exercises <code class="language-plaintext highlighter-rouge">sym remote setup</code>, the installed
+supervisor unit, the saved endpoint, <code class="language-plaintext highlighter-rouge">sym list</code> through the tunnel, <code class="language-plaintext highlighter-rouge">sym remote
+logs</code>/<code class="language-plaintext highlighter-rouge">restart</code>/<code class="language-plaintext highlighter-rouge">stop</code>, <code class="language-plaintext highlighter-rouge">sym remote local</code>, and <code class="language-plaintext highlighter-rouge">--no-start</code>.
+It needs <code class="language-plaintext highlighter-rouge">sshd</code>, <code class="language-plaintext highlighter-rouge">ssh</code>, <code class="language-plaintext highlighter-rouge">scp</code>, <code class="language-plaintext highlighter-rouge">ssh-keygen</code>, and <code class="language-plaintext highlighter-rouge">python3</code>, and cleans up its
+temporary host, keys, daemon, sockets, and launchd agent. It currently runs on
+macOS, where it can start a real launchd agent from a temporary service
+directory; elsewhere it skips with a message. Unit generation and the remote
+commands themselves are covered by <code class="language-plaintext highlighter-rouge">cargo test -p sym-cli</code>.</p>
+
+<div class="language-sh highlighter-rouge"><div class="highlight"><pre class="highlight"><code>./scripts/test-remote-setup.sh
+</code></pre></div></div>
+
+<p>On Linux, a non-root <code class="language-plaintext highlighter-rouge">sshd</code> often cannot start; run the script in a disposable
+environment where it can bind a high port and read the test home, or use a
+container that runs an SSH server.</p>
+
+<h2 id="current-limits">Current limits</h2>
+
+<ul>
+  <li>The remote binary must match the server’s OS and architecture. Build it for
+that target and pass <code class="language-plaintext highlighter-rouge">--binary PATH</code> when the local build does not match.</li>
+  <li>Setup requires existing non-interactive OpenSSH authentication and a verified
+host key. The CLI never answers password or host-key prompts.</li>
+  <li>The remote socket path must be absolute and cannot contain whitespace or <code class="language-plaintext highlighter-rouge">:</code>.</li>
+  <li>There is no in-app server picker yet; use <code class="language-plaintext highlighter-rouge">sym remote setup</code>/<code class="language-plaintext highlighter-rouge">sym remote local</code>
+or the environment variables.</li>
+  <li>The daemon runs under a systemd user unit (Linux) or launchd LaunchAgent
+(macOS). A host without a per-user supervisor is rejected during setup; there
+is no <code class="language-plaintext highlighter-rouge">nohup</code> fallback. On Linux, staying up after the last session ends
+needs <code class="language-plaintext highlighter-rouge">loginctl enable-linger</code>, which setup requests but may not be allowed.</li>
+  <li>The keepalive values are fixed defaults; they are not configurable per
+endpoint yet.</li>
+</ul>
+
+<h2 id="build-your-setup-command">Build your setup command</h2>
+
+<p>Tweak the host and options below. The command is generated locally; no data
+leaves your browser.</p>
+
+<div class="remote-builder" data-remote-builder="">
+  <div>
+    <label>SSH host<input type="text" data-remote-host="" value="build.example.com" placeholder="build.example.com" /></label>
+    <label>SSH port<input type="text" data-remote-port="" placeholder="22 (default)" /></label>
+    <label>Remote socket<input type="text" data-remote-socket="" placeholder="~/.symbiote/symd.sock (default)" /></label>
+    <label>Binary to upload<input type="text" data-remote-binary="" placeholder="sibling of sym (default)" /></label>
+    <div class="builder-checks">
+      <label><input type="checkbox" data-remote-no-start="" /> --no-start</label>
+      <label><input type="checkbox" data-remote-no-select="" /> --no-select</label>
+    </div>
+    <p class="builder-note">Use <code>--binary PATH</code> when the server's OS or architecture differs from this machine.</p>
+  </div>
+  <pre data-remote-output=""></pre>
+</div>
+
+
+        
+          <nav class="doc-pager" data-doc-pager aria-label="Document pagination"></nav>
+          <footer class="doc-footer">
+            <span>Symbiote is open source under the MIT license.</span>
+            <span class="footer-links">
+              <a href="/Symbiote/security/">Security</a>
+              <a href="https://github.com/AnuragAmbuj/Symbiote/releases" target="_blank" rel="noopener">Releases ↗</a>
+              <a href="https://github.com/AnuragAmbuj/Symbiote/issues" target="_blank" rel="noopener">Issues ↗</a>
+            </span>
+          </footer>
+        
+      </main>
+
+      
+        <aside class="toc" aria-label="On this page" data-toc-rail hidden>
+          <div class="toc-inner">
+            <p class="side-label">On this page</p>
+            <nav data-toc-list></nav>
+          </div>
+        </aside>
+      
+    </div>
+
+    <script src="/Symbiote/assets/site.js?v=1796681614" defer></script>
+  </body>
+</html>

@@ -17,8 +17,10 @@ pub const MANIFEST_VERSION: &str = "manifest/v1";
 pub enum ArgKind {
     /// Free-form text.
     Text,
-    /// A non-negative integer.
+    /// A signed integer.
     Number,
+    /// A finite floating-point or integer number.
+    Float,
     /// An identifier such as `pane-2`.
     Id,
     /// One of a fixed set of values.
@@ -30,7 +32,7 @@ impl ArgKind {
     pub fn name(self) -> &'static str {
         match self {
             ArgKind::Text => "text",
-            ArgKind::Number => "number",
+            ArgKind::Number | ArgKind::Float => "number",
             ArgKind::Id => "id",
             ArgKind::Enum(values) => {
                 // Report the first value's shape; the full list travels separately.
@@ -741,7 +743,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         summary: "Set the terminal font family and size",
         args: &[
             ArgSpec::required("family", ArgKind::Text, "Monospace family name"),
-            ArgSpec::optional("size", ArgKind::Number, "13", "Font size in points"),
+            ArgSpec::optional("size", ArgKind::Float, "13", "Font size in points"),
         ],
         mutates: true,
     },

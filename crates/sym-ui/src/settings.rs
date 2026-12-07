@@ -101,6 +101,17 @@ impl SettingsTab {
         }
     }
 
+    /// Cycle to the previous tab in display order.
+    pub const fn previous(self) -> Self {
+        match self {
+            SettingsTab::Appearance => SettingsTab::Shortcuts,
+            SettingsTab::Typography => SettingsTab::Appearance,
+            SettingsTab::Terminal => SettingsTab::Typography,
+            SettingsTab::Agents => SettingsTab::Terminal,
+            SettingsTab::Shortcuts => SettingsTab::Agents,
+        }
+    }
+
     const ALL: [SettingsTab; 5] = [
         SettingsTab::Appearance,
         SettingsTab::Typography,
@@ -216,7 +227,11 @@ impl SettingsState {
                 };
             }
             "tab" if event.keystroke.modifiers.control => {
-                self.tab = self.tab.next();
+                self.tab = if event.keystroke.modifiers.shift {
+                    self.tab.previous()
+                } else {
+                    self.tab.next()
+                };
             }
             "tab" => {
                 return SettingsKeyResult {
@@ -472,8 +487,14 @@ pub fn extract_theme_swatches(theme: &Theme) -> ThemeSwatches {
 pub struct ContrastReport {
     pub term_ratio: f32,
     pub term_grade: &'static str,
+    pub term_dim_ratio: f32,
+    pub term_dim_grade: &'static str,
     pub chrome_ratio: f32,
     pub chrome_grade: &'static str,
+    pub muted_surface_ratio: f32,
+    pub muted_surface_grade: &'static str,
+    pub muted_raised_ratio: f32,
+    pub muted_raised_grade: &'static str,
     pub accent_ratio: f32,
     pub accent_grade: &'static str,
     pub is_light: bool,
@@ -492,23 +513,36 @@ pub fn wcag_grade(ratio: f32) -> &'static str {
     }
 }
 
-/// Compute contrast ratios and grades for terminal text, chrome text, and accent pills.
+/// Compute contrast ratios and grades for terminal, chrome, muted, dim, and accent roles.
 pub fn evaluate_contrast(theme: &Theme) -> ContrastReport {
     let term_ratio = theme.palette.foreground.contrast(theme.palette.background);
+    let term_dim_ratio = theme
+        .effective_dim_foreground()
+        .contrast(theme.palette.background);
     let surface = Rgb::parse(&theme.chrome.surface).unwrap_or(theme.palette.background);
     let chrome_text = Rgb::parse(&theme.chrome.text).unwrap_or(theme.palette.foreground);
+    let muted = Rgb::parse(&theme.chrome.muted).unwrap_or(Rgb::new(0x86, 0x8e, 0xae));
+    let raised = Rgb::parse(&theme.chrome.raised).unwrap_or(Rgb::new(0x24, 0x28, 0x3b));
     let accent = Rgb::parse(&theme.chrome.accent).unwrap_or(Rgb::new(0x7a, 0xa2, 0xf7));
     let on_accent = Rgb::parse(&theme.chrome.on_accent).unwrap_or(Rgb::new(0x16, 0x16, 0x1e));
 
     let chrome_ratio = chrome_text.contrast(surface);
+    let muted_surface_ratio = muted.contrast(surface);
+    let muted_raised_ratio = muted.contrast(raised);
     let accent_ratio = on_accent.contrast(accent);
     let is_light = theme.palette.background.luminance() > 0.45;
 
     ContrastReport {
         term_ratio,
         term_grade: wcag_grade(term_ratio),
+        term_dim_ratio,
+        term_dim_grade: wcag_grade(term_dim_ratio),
         chrome_ratio,
         chrome_grade: wcag_grade(chrome_ratio),
+        muted_surface_ratio,
+        muted_surface_grade: wcag_grade(muted_surface_ratio),
+        muted_raised_ratio,
+        muted_raised_grade: wcag_grade(muted_raised_ratio),
         accent_ratio,
         accent_grade: wcag_grade(accent_ratio),
         is_light,
@@ -1316,9 +1350,27 @@ fn render_theme_inspector(
                     p,
                 ))
                 .child(render_contrast_pill(
+                    "Terminal Dim / BG",
+                    contrast.term_dim_ratio,
+                    contrast.term_dim_grade,
+                    p,
+                ))
+                .child(render_contrast_pill(
                     "Chrome Text / Surface",
                     contrast.chrome_ratio,
                     contrast.chrome_grade,
+                    p,
+                ))
+                .child(render_contrast_pill(
+                    "Muted / Surface",
+                    contrast.muted_surface_ratio,
+                    contrast.muted_surface_grade,
+                    p,
+                ))
+                .child(render_contrast_pill(
+                    "Muted / Raised",
+                    contrast.muted_raised_ratio,
+                    contrast.muted_raised_grade,
                     p,
                 ))
                 .child(render_contrast_pill(
@@ -2626,6 +2678,22 @@ mod tests {
         let light_report = evaluate_contrast(&light);
         assert!(light_report.is_light);
         assert_eq!(light_report.term_grade, "AAA");
+    }
+
+    #[test]
+    fn evaluate_contrast_reports_muted_and_effective_dim_roles() {
+        let mut theme = Theme::default();
+        theme.palette.background = Rgb::new(0, 0, 0);
+        theme.palette.foreground = Rgb::new(0x77, 0x77, 0x77);
+        theme.chrome.muted = "#777777".into();
+        theme.chrome.surface = "#000000".into();
+        theme.chrome.raised = "#181818".into();
+
+        let report = evaluate_contrast(&theme);
+        assert!(report.term_dim_ratio < 4.5);
+        assert_eq!(report.term_dim_grade, "Low");
+        assert!(report.muted_surface_ratio >= 4.5);
+        assert!(report.muted_raised_ratio < 4.5);
     }
 
     fn key_event(key: &str, key_char: Option<&str>) -> KeyDownEvent {

@@ -185,6 +185,13 @@
     },
     {
       "args": [],
+      "category": "system",
+      "mutates": true,
+      "name": "config.reload",
+      "summary": "Reload ~/.config/symbiote/config.toml and apply terminal/shell settings"
+    },
+    {
+      "args": [],
       "category": "workspace",
       "mutates": false,
       "name": "list",
@@ -1214,9 +1221,19 @@
           "summary": "Terminal option to change",
           "values": [
             "cursor-style",
+            "cursor-blink",
             "padding",
             "min-contrast",
-            "scrollback"
+            "scrollback",
+            "bold-is-bright",
+            "background-opacity",
+            "bell-mode",
+            "copy-on-select",
+            "option-as-alt",
+            "confirm-on-close",
+            "login-shell",
+            "scroll-multiplier",
+            "line-height"
           ]
         },
         {

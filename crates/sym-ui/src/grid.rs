@@ -185,6 +185,7 @@ pub fn terminal_canvas(
             let sel_bg = rgb_u32(theme.palette.selection_background);
             let sel_fg = rgb_u32(theme.palette.selection_foreground);
             let accent = hex_u32(&theme.chrome.accent, 0x7aa2f7);
+            let dim_opacity = theme.terminal_dim_opacity();
 
             // Paint terminal background (respects configured opacity over glass window backing).
             let bg_alpha = theme.terminal.background_opacity.clamp(0.4, 1.0);
@@ -407,7 +408,7 @@ pub fn terminal_canvas(
                         fg = cursor_fg;
                     }
                     let alpha = if cell.attrs.contains(Attrs::DIM) {
-                        0.62
+                        dim_opacity
                     } else {
                         1.0
                     };

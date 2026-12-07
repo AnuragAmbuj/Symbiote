@@ -31,6 +31,7 @@ pub fn tool_definitions() -> Vec<Value> {
                 let mut prop = serde_json::Map::new();
                 let (json_type, desc_suffix) = match arg.kind {
                     ArgKind::Number => ("string", " (integer or signed number as string)"),
+                    ArgKind::Float => ("string", " (decimal or integer number as string)"),
                     ArgKind::Enum(values) => {
                         prop.insert(
                             "enum".to_string(),

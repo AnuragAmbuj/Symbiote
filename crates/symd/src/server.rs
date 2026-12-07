@@ -96,9 +96,30 @@ pub fn run_workspace(
     events: Sender<Event>,
     socket: PathBuf,
 ) -> Result<(), String> {
+    run_workspace_with_state_path(
+        listener,
+        workspace,
+        inbox,
+        events,
+        socket,
+        crate::persist::state_path(),
+    )
+}
+
+/// Run a workspace while persisting to an explicit state path.
+///
+/// The test seam keeps real-daemon integration tests isolated from user state.
+pub fn run_workspace_with_state_path(
+    listener: UnixListener,
+    workspace: Workspace,
+    inbox: Receiver<Event>,
+    events: Sender<Event>,
+    socket: PathBuf,
+    state_file: PathBuf,
+) -> Result<(), String> {
     eprintln!("symd: listening on {}", socket.display());
     spawn_acceptor(listener, events);
-    serve_loop(inbox, workspace, &socket);
+    serve_loop(inbox, workspace, &socket, &state_file);
     Ok(())
 }
 
@@ -127,13 +148,12 @@ pub fn spawn_acceptor(listener: UnixListener, events: Sender<Event>) {
 }
 
 /// The single owner's loop: react to output, exits and client requests, in order.
-fn serve_loop(inbox: Receiver<Event>, mut workspace: Workspace, socket: &Path) {
+fn serve_loop(inbox: Receiver<Event>, mut workspace: Workspace, socket: &Path, state_file: &Path) {
     use std::time::{Duration, Instant};
 
     let mut shutdown = false;
     let mut last_saved_revision = workspace.revision();
     let mut last_dirty_at: Option<Instant> = None;
-    let state_file = crate::persist::state_path();
 
     loop {
         let recv = if last_dirty_at.is_some() {
@@ -173,7 +193,7 @@ fn serve_loop(inbox: Receiver<Event>, mut workspace: Workspace, socket: &Path) {
                     let _ = reply.send(response);
                     if stopping {
                         if let Err(err) =
-                            crate::persist::save_state(&state_file, &workspace.to_persisted())
+                            crate::persist::save_state(state_file, &workspace.to_persisted())
                         {
                             eprintln!("symd: failed to save state on shutdown: {err}");
                         }
@@ -192,7 +212,7 @@ fn serve_loop(inbox: Receiver<Event>, mut workspace: Workspace, socket: &Path) {
         if let Some(dirty_at) = last_dirty_at
             && dirty_at.elapsed() >= Duration::from_secs(2)
         {
-            if let Err(err) = crate::persist::save_state(&state_file, &workspace.to_persisted()) {
+            if let Err(err) = crate::persist::save_state(state_file, &workspace.to_persisted()) {
                 eprintln!("symd: failed to save state: {err}");
             } else {
                 last_saved_revision = workspace.revision();

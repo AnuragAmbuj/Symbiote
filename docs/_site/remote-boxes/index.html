@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="en-US" data-theme="dark">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Connect to SSH hosts through Symbiote Remote Boxes and organize remote shells in familiar spaces, tabs, and panes.">
+    <meta name="theme-color" content="#0c0e14">
+    <meta property="og:type" content="website">
+    <meta property="og:title" content="Remote Boxes · Symbiote">
+    <meta property="og:description" content="Connect to SSH hosts through Symbiote Remote Boxes and organize remote shells in familiar spaces, tabs, and panes.">
+    <meta property="og:image" content="http://localhost:4000/Symbiote/assets/screenshots/workspace.png">
+    <meta name="twitter:card" content="summary_large_image">
+    <title>Remote Boxes · Symbiote</title>
+    <link rel="icon" type="image/svg+xml" href="/Symbiote/assets/symbiote.svg">
+    <link rel="stylesheet" href="/Symbiote/assets/site.css?v=1796681614">
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('symbiote-theme');
+          if (saved === 'light' || saved === 'dark') {
+            document.documentElement.dataset.theme = saved;
+            var meta = document.querySelector('meta[name="theme-color"]');
+            if (meta) meta.setAttribute('content', saved === 'light' ? '#f7f8fc' : '#0c0e14');
+          }
+        } catch (error) {}
+      })();
+    </script>
+    
+  </head>
+  <body class="page-doc" data-baseurl="/Symbiote">
+    <div class="scroll-progress" aria-hidden="true"><span data-scroll-progress></span></div>
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <header class="topbar">
+      <div class="topbar-inner">
+        <a class="brand" href="/Symbiote/" aria-label="Symbiote home">
+          <img src="/Symbiote/assets/symbiote.svg" width="28" height="28" alt="">
+          <span class="brand-word">Symbiote</span>
+          <span class="brand-badge">v0.2.0</span>
+        </a>
+
+        <nav class="top-links" aria-label="Primary">
+          <a href="/Symbiote/#product">Overview</a>
+          <a href="/Symbiote/first-session/">Guides</a>
+          <a href="/Symbiote/settings/">Settings &amp; TOML</a>
+          <a href="/Symbiote/remote-daemon/">Remote</a>
+          <a href="/Symbiote/commands/">CLI Reference</a>
+        </nav>
+
+        <div class="top-actions">
+          <a class="nav-repo" href="https://github.com/AnuragAmbuj/Symbiote" target="_blank" rel="noopener">GitHub <span aria-hidden="true">↗</span></a>
+          <a class="top-cta" href="/Symbiote/installation/">Download</a>
+          <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch color theme" title="Switch color theme">
+            <span class="theme-toggle-light" aria-hidden="true">☾</span>
+            <span class="theme-toggle-dark" aria-hidden="true">☀</span>
+          </button>
+          <button class="nav-toggle" type="button" data-nav-toggle aria-expanded="false" aria-controls="mobile-drawer" aria-label="Open navigation menu">
+            <span aria-hidden="true">☰</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <div class="mobile-drawer" id="mobile-drawer" data-mobile-nav hidden>
+      <div class="mobile-drawer-inner">
+        <div class="mobile-group">
+          <p class="side-label">Navigation</p>
+          <a class="side-link" href="/Symbiote/">Overview</a>
+          <a class="side-link" href="/Symbiote/installation/">Download &amp; Install</a>
+          <a class="side-link" href="/Symbiote/first-session/">First session</a>
+        </div>
+        <div class="mobile-group">
+          <p class="side-label">Product</p>
+          <a class="side-link" href="/Symbiote/architecture/">Architecture</a>
+          <a class="side-link" href="/Symbiote/workspaces/">Spaces, tabs &amp; panes</a>
+          <a class="side-link is-current" href="/Symbiote/remote-boxes/">Remote Boxes</a>
+          <a class="side-link" href="/Symbiote/remote-daemon/">Remote daemon</a>
+        </div>
+        <div class="mobile-group">
+          <p class="side-label">Reference &amp; Guides</p>
+          <a class="side-link" href="/Symbiote/keyboard-shortcuts/">Keyboard shortcuts</a>
+          <a class="side-link" href="/Symbiote/settings/">Settings, profiles &amp; TOML</a>
+          <a class="side-link" href="/Symbiote/agents/">Agents &amp; MCP</a>
+          <a class="side-link" href="/Symbiote/commands/">CLI reference</a>
+          <a class="side-link" href="/Symbiote/troubleshooting/">Troubleshooting</a>
+          <a class="side-link" href="/Symbiote/faq/">FAQ</a>
+          <a class="side-link" href="/Symbiote/security/">Security model</a>
+        </div>
+      </div>
+    </div>
+
+    <div class="page-shell">
+      
+        <aside class="sidebar" aria-label="Documentation" data-doc-sidebar>
+          <div class="sidebar-inner">
+            <p class="side-label">Start here</p>
+            <a class="side-link" href="/Symbiote/installation/">Install</a>
+            <a class="side-link" href="/Symbiote/first-session/">First session</a>
+
+            <p class="side-label">Product</p>
+            <a class="side-link" href="/Symbiote/architecture/">Architecture</a>
+            <a class="side-link" href="/Symbiote/workspaces/">Spaces, tabs &amp; panes</a>
+            <a class="side-link is-current" href="/Symbiote/remote-boxes/">Remote Boxes</a>
+            <a class="side-link" href="/Symbiote/remote-daemon/">Remote daemon</a>
+
+            <p class="side-label">Guides</p>
+            <a class="side-link" href="/Symbiote/keyboard-shortcuts/">Keyboard shortcuts</a>
+            <a class="side-link" href="/Symbiote/settings/">Settings, profiles &amp; TOML</a>
+            <a class="side-link" href="/Symbiote/agents/">Agents &amp; MCP</a>
+            <a class="side-link" href="/Symbiote/commands/">CLI reference</a>
+
+            <p class="side-label">Help</p>
+            <a class="side-link" href="/Symbiote/troubleshooting/">Troubleshooting</a>
+            <a class="side-link" href="/Symbiote/faq/">FAQ</a>
+            <a class="side-link" href="/Symbiote/security/">Security model</a>
+
+            <div class="sidebar-note">
+              <span class="status-dot" aria-hidden="true"></span>
+              <span>MIT · macOS + Linux</span>
+            </div>
+          </div>
+        </aside>
+      
+
+      <main id="main" class="content">
+        
+          <div class="doc-breadcrumb">
+            <a href="/Symbiote/">Symbiote</a>
+            <span aria-hidden="true">/</span>
+            <span>Remote Boxes</span>
+          </div>
+        
+
+        <h1 id="remote-boxes">Remote Boxes</h1>
+
+<p>Remote Boxes bring SSH-backed shells into the same workspace model as local terminal work. A box is a saved connection description; connecting it opens or focuses a space whose panes start remote shells over SSH.</p>
+
+<h2 id="before-you-connect">Before you connect</h2>
+
+<ul>
+  <li>Install and configure <code class="language-plaintext highlighter-rouge">ssh</code> on the local computer.</li>
+  <li>Confirm that <code class="language-plaintext highlighter-rouge">ssh &lt;host-or-alias&gt;</code> works from a normal terminal.</li>
+  <li>Add host aliases, identity files, and jump-host rules to <code class="language-plaintext highlighter-rouge">~/.ssh/config</code> if you use them.</li>
+  <li>For password authentication, Symbiote can store the password in the operating system keyring; use SSH keys when available.</li>
+</ul>
+
+<p>Symbiote uses the local OpenSSH client and its existing host configuration. First test the connection outside Symbiote so that host-key verification and authentication prompts are handled explicitly.</p>
+
+<h2 id="add-and-connect-a-box">Add and connect a box</h2>
+
+<p>You can use the <strong>Remote Boxes</strong> controls in the UI or the CLI. The command accepts a display name, host or SSH config alias, optional port, optional identity file, and optional password:</p>
+
+<div class="language-sh highlighter-rouge"><div class="highlight"><pre class="highlight"><code>sym box.add <span class="nt">--name</span> staging <span class="nt">--host</span> deploy@staging.example.com <span class="nt">--port</span> 22
+sym box.list
+sym box.connect <span class="nt">--box_id</span> box-1
+</code></pre></div></div>
+
+<p>IDs above are examples; use the ID returned by <code class="language-plaintext highlighter-rouge">sym box.list</code>. If your key is not selected by SSH automatically, provide its path when adding the box:</p>
+
+<div class="language-sh highlighter-rouge"><div class="highlight"><pre class="highlight"><code>sym box.add <span class="nt">--name</span> build <span class="nt">--host</span> build.example.com <span class="se">\</span>
+  <span class="nt">--identity_file</span> <span class="s2">"</span><span class="nv">$HOME</span><span class="s2">/.ssh/build_ed25519"</span>
+</code></pre></div></div>
+
+<blockquote>
+  <p><strong>Credential note:</strong> Avoid putting passwords in command lines, shell history, or agent prompts. Prefer SSH keys. If you choose password authentication, enter it through the UI and verify that the OS keyring is available and unlocked.</p>
+</blockquote>
+
+<h2 id="what-happens-after-connecting">What happens after connecting</h2>
+
+<p>Symbiote opens an SSH-backed space for the box. New tabs and splits in that space inherit the box’s SSH spawn configuration. The pane is an SSH session in a PTY; commands, shell configuration, and files are provided by the remote host. The Symbiote daemon and workspace state remain local.</p>
+
+<p>The box list reports connection state. To reconnect, focus or connect the box again. To mark it disconnected or remove the saved entry:</p>
+
+<div class="language-sh highlighter-rouge"><div class="highlight"><pre class="highlight"><code>sym box.disconnect <span class="nt">--box_id</span> box-1
+sym box.remove <span class="nt">--box_id</span> box-1
+</code></pre></div></div>
+
+<p>Removing a box removes its saved connection entry; it is not a remote account deletion operation. Closing an SSH pane ends that SSH process according to SSH and remote-shell behavior.</p>
+
+<h2 id="reconnect-behavior">Reconnect behavior</h2>
+
+<p>The optional <code class="language-plaintext highlighter-rouge">auto_reconnect</code> setting enables SSH ControlMaster-based relogin behavior. This requires a working local OpenSSH installation and a host that accepts reconnection. It cannot preserve a remote foreground process after the SSH session and remote shell have ended; use <code class="language-plaintext highlighter-rouge">tmux</code>, <code class="language-plaintext highlighter-rouge">screen</code>, or a remote job manager when you need process persistence on the remote host.</p>
+
+<h2 id="boundaries-and-troubleshooting">Boundaries and troubleshooting</h2>
+
+<ul>
+  <li>Remote Boxes are still SSH-backed shells managed by the local daemon. They are
+separate from remote daemon mode, where an SSH tunnel connects clients to a
+<code class="language-plaintext highlighter-rouge">symd</code> process running on the server.</li>
+  <li>
+    <p>Remote daemon mode is currently opt-in for CLI, MCP, and the desktop process
+through environment variables:</p>
+
+    <div class="language-sh highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="nb">export </span><span class="nv">SYMBIOTE_SSH_HOST</span><span class="o">=</span>build.example.com
+<span class="nb">export </span><span class="nv">SYMBIOTE_REMOTE_SOCKET</span><span class="o">=</span>/home/me/.symbiote/symd.sock
+<span class="c"># Optional overrides; OpenSSH config handles aliases, ProxyJump, and defaults.</span>
+<span class="nb">export </span><span class="nv">SYMBIOTE_SSH_PORT</span><span class="o">=</span>22
+<span class="nb">export </span><span class="nv">SYMBIOTE_SSH_IDENTITY_FILE</span><span class="o">=</span><span class="s2">"</span><span class="nv">$HOME</span><span class="s2">/.ssh/build_ed25519"</span>
+<span class="nb">unset </span>SYMBIOTE_SOCKET <span class="c"># explicit local socket selection takes precedence</span>
+sym list
+</code></pre></div>    </div>
+
+    <p>Install and start the server daemon from the local machine with
+<code class="language-plaintext highlighter-rouge">sym remote setup --host HOST</code>, which uploads a matching <code class="language-plaintext highlighter-rouge">symd</code>, starts it,
+verifies it over SSH, and can save it as the local default. See
+<a href="/Symbiote/remote-daemon/">Remote daemon</a> for the full flow and
+options. The local client starts an OpenSSH local Unix-socket forward and
+keeps it alive for the connection. OpenSSH host-key checking is
+retained; configure non-interactive key/agent authentication and verify the
+host key before starting an agent or GUI client. <code class="language-plaintext highlighter-rouge">--socket PATH</code> explicitly
+selects a local socket and takes precedence over the SSH environment target;
+<code class="language-plaintext highlighter-rouge">SYMBIOTE_SOCKET</code> also takes precedence and selects a local socket for clients
+using the default target.</p>
+  </li>
+  <li>An agent running on the server can use the same remote daemon directly by
+running <code class="language-plaintext highlighter-rouge">sym</code>/<code class="language-plaintext highlighter-rouge">sym mcp</code> there with <code class="language-plaintext highlighter-rouge">SYMBIOTE_SOCKET</code> set to the server socket.
+Local and server-side clients then share one workspace, while the local UI
+observes the same remote agent panes.</li>
+  <li>This gives shell commands the permissions of the remote daemon’s OS account;
+command-manifest validation does not sandbox them. The remote daemon should
+run as the intended user, not as root.</li>
+  <li>Shell completions, environment variables, and installed tools come from the remote shell.</li>
+  <li>If a connection fails, run <code class="language-plaintext highlighter-rouge">ssh -vv &lt;host&gt;</code> locally, check the host alias and key permissions, and verify the remote host key.</li>
+  <li>If a password lookup fails, check that your desktop keyring is running and unlocked; remove and re-add the box if you need to update stored credentials.</li>
+</ul>
+
+<p>See <a href="/Symbiote/workspaces/">spaces, tabs, and panes</a> for workspace organization and <a href="/Symbiote/security/">the security model</a> for local trust boundaries.</p>
+
+
+        
+          <nav class="doc-pager" data-doc-pager aria-label="Document pagination"></nav>
+          <footer class="doc-footer">
+            <span>Symbiote is open source under the MIT license.</span>
+            <span class="footer-links">
+              <a href="/Symbiote/security/">Security</a>
+              <a href="https://github.com/AnuragAmbuj/Symbiote/releases" target="_blank" rel="noopener">Releases ↗</a>
+              <a href="https://github.com/AnuragAmbuj/Symbiote/issues" target="_blank" rel="noopener">Issues ↗</a>
+            </span>
+          </footer>
+        
+      </main>
+
+      
+        <aside class="toc" aria-label="On this page" data-toc-rail hidden>
+          <div class="toc-inner">
+            <p class="side-label">On this page</p>
+            <nav data-toc-list></nav>
+          </div>
+        </aside>
+      
+    </div>
+
+    <script src="/Symbiote/assets/site.js?v=1796681614" defer></script>
+  </body>
+</html>

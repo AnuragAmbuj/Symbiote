@@ -213,6 +213,16 @@ fn validate_value(
                     value: value.into(),
                 })
         }
+        ArgKind::Float => value
+            .parse::<f64>()
+            .ok()
+            .filter(|n| n.is_finite())
+            .map(|_| ())
+            .ok_or_else(|| InvocationError::NotANumber {
+                command: spec.name.into(),
+                arg: arg.name.into(),
+                value: value.into(),
+            }),
         ArgKind::Enum(allowed) => {
             if allowed.contains(&value) {
                 Ok(())
@@ -294,6 +304,31 @@ mod tests {
             }
             other => panic!("unexpected error: {other}"),
         }
+    }
+
+    #[test]
+    fn theme_font_accepts_decimal_and_integer_sizes_and_rejects_nan() {
+        assert!(
+            Invocation::new(
+                "theme.font",
+                args(&[("family", "SF Mono"), ("size", "13.0")])
+            )
+            .is_ok()
+        );
+        assert!(
+            Invocation::new(
+                "theme.font",
+                args(&[("family", "SF Mono"), ("size", "12.5")])
+            )
+            .is_ok()
+        );
+        assert!(matches!(
+            Invocation::new(
+                "theme.font",
+                args(&[("family", "SF Mono"), ("size", "NaN")])
+            ),
+            Err(InvocationError::NotANumber { .. })
+        ));
     }
 
     #[test]

@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="en-US" data-theme="dark">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Download and run the macOS or Ubuntu release build, or build Symbiote from source.">
+    <meta name="theme-color" content="#0c0e14">
+    <meta property="og:type" content="website">
+    <meta property="og:title" content="Install Symbiote · Symbiote">
+    <meta property="og:description" content="Download and run the macOS or Ubuntu release build, or build Symbiote from source.">
+    <meta property="og:image" content="http://localhost:4000/Symbiote/assets/screenshots/workspace.png">
+    <meta name="twitter:card" content="summary_large_image">
+    <title>Install Symbiote · Symbiote</title>
+    <link rel="icon" type="image/svg+xml" href="/Symbiote/assets/symbiote.svg">
+    <link rel="stylesheet" href="/Symbiote/assets/site.css?v=1796681614">
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('symbiote-theme');
+          if (saved === 'light' || saved === 'dark') {
+            document.documentElement.dataset.theme = saved;
+            var meta = document.querySelector('meta[name="theme-color"]');
+            if (meta) meta.setAttribute('content', saved === 'light' ? '#f7f8fc' : '#0c0e14');
+          }
+        } catch (error) {}
+      })();
+    </script>
+    
+  </head>
+  <body class="page-doc" data-baseurl="/Symbiote">
+    <div class="scroll-progress" aria-hidden="true"><span data-scroll-progress></span></div>
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <header class="topbar">
+      <div class="topbar-inner">
+        <a class="brand" href="/Symbiote/" aria-label="Symbiote home">
+          <img src="/Symbiote/assets/symbiote.svg" width="28" height="28" alt="">
+          <span class="brand-word">Symbiote</span>
+          <span class="brand-badge">v0.2.0</span>
+        </a>
+
+        <nav class="top-links" aria-label="Primary">
+          <a href="/Symbiote/#product">Overview</a>
+          <a href="/Symbiote/first-session/">Guides</a>
+          <a href="/Symbiote/settings/">Settings &amp; TOML</a>
+          <a href="/Symbiote/remote-daemon/">Remote</a>
+          <a href="/Symbiote/commands/">CLI Reference</a>
+        </nav>
+
+        <div class="top-actions">
+          <a class="nav-repo" href="https://github.com/AnuragAmbuj/Symbiote" target="_blank" rel="noopener">GitHub <span aria-hidden="true">↗</span></a>
+          <a class="top-cta" href="/Symbiote/installation/">Download</a>
+          <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch color theme" title="Switch color theme">
+            <span class="theme-toggle-light" aria-hidden="true">☾</span>
+            <span class="theme-toggle-dark" aria-hidden="true">☀</span>
+          </button>
+          <button class="nav-toggle" type="button" data-nav-toggle aria-expanded="false" aria-controls="mobile-drawer" aria-label="Open navigation menu">
+            <span aria-hidden="true">☰</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <div class="mobile-drawer" id="mobile-drawer" data-mobile-nav hidden>
+      <div class="mobile-drawer-inner">
+        <div class="mobile-group">
+          <p class="side-label">Navigation</p>
+          <a class="side-link" href="/Symbiote/">Overview</a>
+          <a class="side-link is-current" href="/Symbiote/installation/">Download &amp; Install</a>
+          <a class="side-link" href="/Symbiote/first-session/">First session</a>
+        </div>
+        <div class="mobile-group">
+          <p class="side-label">Product</p>
+          <a class="side-link" href="/Symbiote/architecture/">Architecture</a>
+          <a class="side-link" href="/Symbiote/workspaces/">Spaces, tabs &amp; panes</a>
+          <a class="side-link" href="/Symbiote/remote-boxes/">Remote Boxes</a>
+          <a class="side-link" href="/Symbiote/remote-daemon/">Remote daemon</a>
+        </div>
+        <div class="mobile-group">
+          <p class="side-label">Reference &amp; Guides</p>
+          <a class="side-link" href="/Symbiote/keyboard-shortcuts/">Keyboard shortcuts</a>
+          <a class="side-link" href="/Symbiote/settings/">Settings, profiles &amp; TOML</a>
+          <a class="side-link" href="/Symbiote/agents/">Agents &amp; MCP</a>
+          <a class="side-link" href="/Symbiote/commands/">CLI reference</a>
+          <a class="side-link" href="/Symbiote/troubleshooting/">Troubleshooting</a>
+          <a class="side-link" href="/Symbiote/faq/">FAQ</a>
+          <a class="side-link" href="/Symbiote/security/">Security model</a>
+        </div>
+      </div>
+    </div>
+
+    <div class="page-shell">
+      
+        <aside class="sidebar" aria-label="Documentation" data-doc-sidebar>
+          <div class="sidebar-inner">
+            <p class="side-label">Start here</p>
+            <a class="side-link is-current" href="/Symbiote/installation/">Install</a>
+            <a class="side-link" href="/Symbiote/first-session/">First session</a>
+
+            <p class="side-label">Product</p>
+            <a class="side-link" href="/Symbiote/architecture/">Architecture</a>
+            <a class="side-link" href="/Symbiote/workspaces/">Spaces, tabs &amp; panes</a>
+            <a class="side-link" href="/Symbiote/remote-boxes/">Remote Boxes</a>
+            <a class="side-link" href="/Symbiote/remote-daemon/">Remote daemon</a>
+
+            <p class="side-label">Guides</p>
+            <a class="side-link" href="/Symbiote/keyboard-shortcuts/">Keyboard shortcuts</a>
+            <a class="side-link" href="/Symbiote/settings/">Settings, profiles &amp; TOML</a>
+            <a class="side-link" href="/Symbiote/agents/">Agents &amp; MCP</a>
+            <a class="side-link" href="/Symbiote/commands/">CLI reference</a>
+
+            <p class="side-label">Help</p>
+            <a class="side-link" href="/Symbiote/troubleshooting/">Troubleshooting</a>
+            <a class="side-link" href="/Symbiote/faq/">FAQ</a>
+            <a class="side-link" href="/Symbiote/security/">Security model</a>
+
+            <div class="sidebar-note">
+              <span class="status-dot" aria-hidden="true"></span>
+              <span>MIT · macOS + Linux</span>
+            </div>
+          </div>
+        </aside>
+      
+
+      <main id="main" class="content">
+        
+          <div class="doc-breadcrumb">
+            <a href="/Symbiote/">Symbiote</a>
+            <span aria-hidden="true">/</span>
+            <span>Install Symbiote</span>
+          </div>
+        
+
+        <h1 id="install-symbiote">Install Symbiote</h1>
+
+<p>The <a href="https://github.com/AnuragAmbuj/Symbiote/releases/tag/v0.2.0">v0.1.0 GitHub Release</a>
+includes packages for Apple Silicon macOS, Intel macOS, Ubuntu x86-64, and
+Ubuntu ARM64. Check the <a href="https://github.com/AnuragAmbuj/Symbiote/releases">releases page</a>
+for newer assets. The release includes unsigned macOS app bundles and Linux
+tarballs with a user-level installer. New packages are built locally and
+uploaded to GitHub Releases manually; there is no automatic release workflow.</p>
+
+<table>
+  <thead>
+    <tr>
+      <th>Platform</th>
+      <th>Release asset pattern</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>macOS, Apple Silicon</td>
+      <td><code class="language-plaintext highlighter-rouge">symbiote-&lt;version&gt;-macos-aarch64-apple-darwin.zip</code></td>
+    </tr>
+    <tr>
+      <td>macOS, Intel</td>
+      <td><code class="language-plaintext highlighter-rouge">symbiote-&lt;version&gt;-macos-x86_64-apple-darwin.zip</code></td>
+    </tr>
+    <tr>
+      <td>Ubuntu, x86-64</td>
+      <td><code class="language-plaintext highlighter-rouge">symbiote-&lt;version&gt;-linux-x86_64-unknown-linux-gnu.tar.gz</code></td>
+    </tr>
+    <tr>
+      <td>Ubuntu, ARM64</td>
+      <td><code class="language-plaintext highlighter-rouge">symbiote-&lt;version&gt;-linux-aarch64-unknown-linux-gnu.tar.gz</code></td>
+    </tr>
+  </tbody>
+</table>
+
+<p>Use the package matching both your operating system and processor. The app requires macOS 13 or newer. Linux builds target Ubuntu 22.04 and newer and require an X11 or Wayland desktop. Windows builds are not available yet: the daemon transport and PTY implementation use Unix-domain sockets.</p>
+
+<h2 id="macos">macOS</h2>
+
+<ol>
+  <li>Download the matching <code class="language-plaintext highlighter-rouge">.zip</code> from the <a href="https://github.com/AnuragAmbuj/Symbiote/releases">releases page</a> and unzip it.</li>
+  <li>Move <code class="language-plaintext highlighter-rouge">Symbiote.app</code> into <code class="language-plaintext highlighter-rouge">/Applications</code> or another trusted app folder.</li>
+  <li>Open Symbiote from Finder or Spotlight.</li>
+</ol>
+
+<p>The public macOS bundles are currently unsigned and not notarized. macOS may show its standard unidentified-developer warning. The release does not install a signing certificate or bypass Gatekeeper; review the source and release before deciding whether to allow the app to open. The zip contains <code class="language-plaintext highlighter-rouge">Symbiote.app</code> with <code class="language-plaintext highlighter-rouge">sym-ui</code>, <code class="language-plaintext highlighter-rouge">symd</code>, and <code class="language-plaintext highlighter-rouge">sym</code> in <code class="language-plaintext highlighter-rouge">Contents/MacOS</code>.</p>
+
+<h2 id="ubuntu">Ubuntu</h2>
+
+<p>The Linux packages target Ubuntu 22.04 or newer. Install the runtime libraries used by the desktop renderer and terminal:</p>
+
+<div class="language-sh highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="nb">sudo </span>apt update
+<span class="nb">sudo </span>apt <span class="nb">install</span> <span class="se">\</span>
+  libfontconfig1 libfreetype6 libxkbcommon0 libxkbcommon-x11-0 <span class="se">\</span>
+  libwayland-client0 libxcb1 libxcb-render0 libxcb-shape0 <span class="se">\</span>
+  libxcb-xfixes0 libx11-6 libx11-xcb1 libvulkan1 mesa-vulkan-drivers
+</code></pre></div></div>
+
+<p>Download the matching <code class="language-plaintext highlighter-rouge">.tar.gz</code>, then extract and install it for your user:</p>
+
+<div class="language-sh highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="nb">tar</span> <span class="nt">-xzf</span> symbiote-&lt;version&gt;-linux-x86_64-unknown-linux-gnu.tar.gz
+<span class="nb">cd </span>symbiote-linux-x86_64-unknown-linux-gnu
+./install.sh
+</code></pre></div></div>
+
+<p>Replace the example asset and folder names with the ARM64 names when using an ARM64 machine. The installer places <code class="language-plaintext highlighter-rouge">sym-ui</code>, <code class="language-plaintext highlighter-rouge">symd</code>, and <code class="language-plaintext highlighter-rouge">sym</code> in <code class="language-plaintext highlighter-rouge">~/.local/bin</code>, the launcher in <code class="language-plaintext highlighter-rouge">~/.local/share/applications</code>, and the icon in the matching XDG data directory. It does not require <code class="language-plaintext highlighter-rouge">sudo</code>. Launch Symbiote from your desktop app menu or run <code class="language-plaintext highlighter-rouge">~/.local/bin/sym-ui</code>.</p>
+
+<p>To remove a user installation, delete those three executables, <code class="language-plaintext highlighter-rouge">~/.local/share/applications/symbiote.desktop</code>, and <code class="language-plaintext highlighter-rouge">~/.local/share/icons/hicolor/256x256/apps/symbiote.png</code>.</p>
+
+<p>The archive contains <code class="language-plaintext highlighter-rouge">bin/sym-ui</code>, <code class="language-plaintext highlighter-rouge">bin/symd</code>, <code class="language-plaintext highlighter-rouge">bin/sym</code>, the application icon,
+desktop entry, and <code class="language-plaintext highlighter-rouge">install.sh</code>. The installer copies files into your home
+directory and does not need <code class="language-plaintext highlighter-rouge">sudo</code>. If you prefer not to install, run
+<code class="language-plaintext highlighter-rouge">bin/sym-ui</code> directly from the extracted folder (the adjacent <code class="language-plaintext highlighter-rouge">symd</code> binary is
+found next to the UI executable).</p>
+
+<p>If the app menu does not show Symbiote immediately, sign out and back in or
+launch <code class="language-plaintext highlighter-rouge">~/.local/bin/sym-ui</code> directly. Make sure <code class="language-plaintext highlighter-rouge">~/.local/bin</code> is on your
+shell’s <code class="language-plaintext highlighter-rouge">PATH</code> to use the <code class="language-plaintext highlighter-rouge">sym</code> command by name. The app and CLI must run as the
+same user to connect to that user’s local daemon socket.</p>
+
+<h2 id="build-from-source">Build from source</h2>
+
+<p>Install Rust 1.85 or newer, a C compiler, <code class="language-plaintext highlighter-rouge">pkg-config</code>, and the platform development libraries used by the <a href="https://github.com/AnuragAmbuj/Symbiote/blob/mainline/.github/workflows/ci.yml">CI workflow</a>. Then:</p>
+
+<div class="language-sh highlighter-rouge"><div class="highlight"><pre class="highlight"><code>git clone https://github.com/AnuragAmbuj/Symbiote.git
+<span class="nb">cd </span>Symbiote
+cargo build <span class="nt">--workspace</span> <span class="nt">--release</span>
+</code></pre></div></div>
+
+<p>The executables are <code class="language-plaintext highlighter-rouge">target/release/sym-ui</code>, <code class="language-plaintext highlighter-rouge">target/release/symd</code>, and <code class="language-plaintext highlighter-rouge">target/release/sym</code>. To assemble a local app or tarball:</p>
+
+<div class="language-sh highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="c"># On macOS</span>
+./scripts/bundle-macos.sh release
+
+<span class="c"># On Ubuntu / Linux</span>
+./scripts/bundle-linux.sh release
+</code></pre></div></div>
+
+<p>The packaging script targets the current Rust host by default. <code class="language-plaintext highlighter-rouge">TARGET_TRIPLE</code>
+can select another supported target, but cross-compilation requires that target’s
+Rust standard library and native dependencies. The scripts write versioned
+archives under <code class="language-plaintext highlighter-rouge">target/</code>; release maintainers can upload these to a GitHub
+Release. Linux runtime dependencies are installed by the user from their system
+package manager; they are not bundled into the archive.</p>
+
+
+        
+          <nav class="doc-pager" data-doc-pager aria-label="Document pagination"></nav>
+          <footer class="doc-footer">
+            <span>Symbiote is open source under the MIT license.</span>
+            <span class="footer-links">
+              <a href="/Symbiote/security/">Security</a>
+              <a href="https://github.com/AnuragAmbuj/Symbiote/releases" target="_blank" rel="noopener">Releases ↗</a>
+              <a href="https://github.com/AnuragAmbuj/Symbiote/issues" target="_blank" rel="noopener">Issues ↗</a>
+            </span>
+          </footer>
+        
+      </main>
+
+      
+        <aside class="toc" aria-label="On this page" data-toc-rail hidden>
+          <div class="toc-inner">
+            <p class="side-label">On this page</p>
+            <nav data-toc-list></nav>
+          </div>
+        </aside>
+      
+    </div>
+
+    <script src="/Symbiote/assets/site.js?v=1796681614" defer></script>
+  </body>
+</html>

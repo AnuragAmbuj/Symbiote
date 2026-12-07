@@ -485,6 +485,12 @@ fn run_worker(rx: Receiver<WorkerMsg>, state: Arc<Mutex<DaemonState>>) {
                                         force_poll = true;
                                     }
                                 }
+                                Err(err) if err.kind() == io::ErrorKind::InvalidInput => {
+                                    publish(&state, |s| {
+                                        s.status = err.to_string();
+                                        s.status_is_error = true;
+                                    });
+                                }
                                 Err(err) => {
                                     let status =
                                         connection_status(selected_remote_host().as_deref(), &err);

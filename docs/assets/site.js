@@ -1,9 +1,10 @@
-/* Symbiote docs interactions: theme, terminal demos, command explorer, remote builder. */
+/* Symbiote web interactions: theme, nav drawer, TOC, pager, demos, command explorer, remote builder. */
 (function () {
   "use strict";
 
   var root = document.documentElement;
-  var base = document.body ? document.body.dataset.baseurl || "" : "";
+  var body = document.body;
+  var base = body ? body.dataset.baseurl || "" : "";
   var reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   function $(selector, scope) {
@@ -12,6 +13,12 @@
 
   function $$(selector, scope) {
     return Array.prototype.slice.call((scope || document).querySelectorAll(selector));
+  }
+
+  function escapeHtml(value) {
+    return String(value).replace(/[&<>"']/g, function (ch) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch];
+    });
   }
 
   /* Theme ------------------------------------------------------------ */
@@ -24,7 +31,30 @@
         localStorage.setItem("symbiote-theme", next);
       } catch (error) {}
       var meta = document.querySelector('meta[name="theme-color"]');
-      if (meta) meta.setAttribute("content", next === "light" ? "#f4f5e9" : "#070b09");
+      if (meta) meta.setAttribute("content", next === "light" ? "#f7f8fc" : "#0c0e14");
+    });
+  }
+
+  /* Mobile navigation drawer ----------------------------------------- */
+  var navToggle = $("[data-nav-toggle]");
+  var mobileDrawer = $("[data-mobile-nav]");
+  if (navToggle && mobileDrawer) {
+    function setDrawer(open) {
+      mobileDrawer.hidden = !open;
+      navToggle.setAttribute("aria-expanded", String(open));
+      if (body) body.style.overflow = open ? "hidden" : "";
+    }
+    navToggle.addEventListener("click", function () {
+      setDrawer(mobileDrawer.hidden);
+    });
+    $$("a", mobileDrawer).forEach(function (link) {
+      link.addEventListener("click", function () { setDrawer(false); });
+    });
+    document.addEventListener("keydown", function (event) {
+      if (event.key === "Escape" && !mobileDrawer.hidden) {
+        setDrawer(false);
+        navToggle.focus();
+      }
     });
   }
 
@@ -46,14 +76,14 @@
     var button = document.createElement("button");
     button.type = "button";
     button.className = "copy-button";
-    button.textContent = "copy";
+    button.textContent = "Copy";
     button.addEventListener("click", function () {
       var code = pre.querySelector("code");
       var text = (code || pre).innerText;
       var done = function () {
-        button.textContent = "copied";
+        button.textContent = "Copied";
         window.setTimeout(function () {
-          button.textContent = "copy";
+          button.textContent = "Copy";
         }, 1400);
       };
       if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -71,7 +101,7 @@
     pre.appendChild(button);
   });
 
-  /* Generic tabs ----------------------------------------------------- */
+  /* Generic tabs (surface showcase + visual tour) -------------------- */
   $$("[data-tabs]").forEach(function (group) {
     var buttons = $$("[role=tab]", group);
     var panels = $$("[role=tabpanel]", group);
@@ -90,14 +120,97 @@
       button.addEventListener("keydown", function (event) {
         if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
         event.preventDefault();
-        var next = event.key === "ArrowRight" ? (index + 1) % buttons.length : (index - 1 + buttons.length) % buttons.length;
+        var next = event.key === "ArrowRight"
+          ? (index + 1) % buttons.length
+          : (index - 1 + buttons.length) % buttons.length;
         buttons[next].focus();
         select(next);
       });
     });
-    var initiallySelected = buttons.findIndex(function (button) { return button.getAttribute("aria-selected") === "true"; });
+    var initiallySelected = buttons.findIndex(function (button) {
+      return button.getAttribute("aria-selected") === "true";
+    });
     select(initiallySelected < 0 ? 0 : initiallySelected);
   });
+
+  /* Doc page TOC, anchor links & prev/next pagination ---------------- */
+  if (body && body.classList.contains("page-doc")) {
+    var content = $("#main");
+    var tocRail = $("[data-toc-rail]");
+    var tocList = $("[data-toc-list]");
+    var headings = content ? $$("h2, h3", content) : [];
+    if (tocRail && tocList && headings.length > 1) {
+      var seenIds = {};
+      var links = [];
+      headings.forEach(function (heading) {
+        var titleText = heading.textContent.trim();
+        var id = heading.id;
+        if (!id) {
+          id = titleText.toLowerCase()
+            .replace(/[^a-z0-9]+/g, "-")
+            .replace(/^-|-$/g, "") || "section";
+          if (seenIds[id]) {
+            seenIds[id] += 1;
+            id += "-" + seenIds[id];
+          } else {
+            seenIds[id] = 1;
+          }
+          heading.id = id;
+        }
+        var anchor = document.createElement("a");
+        anchor.className = "heading-anchor";
+        anchor.href = "#" + id;
+        anchor.setAttribute("aria-label", "Link to section");
+        anchor.textContent = "#";
+        heading.appendChild(anchor);
+
+        var tocLink = document.createElement("a");
+        tocLink.className = "toc-link" + (heading.tagName === "H3" ? " is-h3" : "");
+        tocLink.href = "#" + id;
+        tocLink.textContent = titleText;
+        tocList.appendChild(tocLink);
+        links.push({ heading: heading, link: tocLink });
+      });
+      tocRail.hidden = false;
+
+      if (links.length) {
+        function updateActiveHeading() {
+          var activeIndex = 0;
+          var nearBottom = (window.innerHeight + window.scrollY) >= (document.documentElement.scrollHeight - 40);
+          if (nearBottom) {
+            activeIndex = links.length - 1;
+          } else {
+            links.forEach(function (item, idx) {
+              if (item.heading.getBoundingClientRect().top <= 130) activeIndex = idx;
+            });
+          }
+          links.forEach(function (item, idx) {
+            item.link.classList.toggle("is-active", idx === activeIndex);
+          });
+        }
+        window.addEventListener("scroll", updateActiveHeading, { passive: true });
+        window.addEventListener("resize", updateActiveHeading);
+        updateActiveHeading();
+      }
+    }
+
+    var pager = $("[data-doc-pager]");
+    var sideLinks = $$("[data-doc-sidebar] .side-link");
+    if (pager && sideLinks.length) {
+      var currentIdx = sideLinks.findIndex(function (el) { return el.classList.contains("is-current"); });
+      if (currentIdx !== -1) {
+        var prev = currentIdx > 0 ? sideLinks[currentIdx - 1] : null;
+        var next = currentIdx < sideLinks.length - 1 ? sideLinks[currentIdx + 1] : null;
+        pager.innerHTML =
+          (prev
+            ? '<a class="pager-card" href="' + prev.getAttribute("href") + '"><small>← Previous</small><strong>' + escapeHtml(prev.textContent.trim()) + "</strong></a>"
+            : "<div></div>") +
+          (next
+            ? '<a class="pager-card is-next" href="' + next.getAttribute("href") + '"><small>Next →</small><strong>' + escapeHtml(next.textContent.trim()) + "</strong></a>"
+            : "<div></div>");
+      }
+    }
+  }
 
   /* Terminal demo ---------------------------------------------------- */
   var demos = {
@@ -140,9 +253,8 @@
         { text: "Preparing remote symd on build.example.com at /home/me/.symbiote/symd.sock", tone: "out" },
         { text: "Remote symd is ready (systemd user unit symbiote-symd.service).", tone: "ok" },
         { text: "Remote endpoint: SYMBIOTE_SSH_HOST=build.example.com SYMBIOTE_REMOTE_SOCKET=/home/me/.symbiote/symd.sock", tone: "out" },
-        { text: "Saved this server as the default target for local sym clients; `sym remote local` switches back.", tone: "out" },
-        { text: "$ sym remote logs --lines 3" },
-        { text: "symd 0.1.0 listening on /home/me/.symbiote/symd.sock", tone: "ok" },
+        { text: "$ sym remote logs --lines 2" },
+        { text: "symd 0.2.0 listening on /home/me/.symbiote/symd.sock", tone: "ok" },
         { text: "$ ", cursor: true }
       ]
     }
@@ -170,15 +282,9 @@
       demos[name].lines.forEach(addLine);
     } else {
       demos[name].lines.forEach(function (line, i) {
-        window.setTimeout(function () { addLine(line); }, i * 110);
+        window.setTimeout(function () { addLine(line); }, i * 85);
       });
     }
-  }
-
-  function escapeHtml(value) {
-    return String(value).replace(/[&<>"']/g, function (ch) {
-      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch];
-    });
   }
 
   var chips = $$("[data-term-demo]");
@@ -196,10 +302,12 @@
   var explorer = $("[data-command-explorer]");
   if (explorer) {
     var search = $("[data-command-search]", explorer);
+    var catsBar = $("[data-command-cats]", explorer);
     var list = $("[data-command-list]", explorer);
     var detail = $("[data-command-detail]", explorer);
     var count = $("[data-command-count]", explorer);
     var commands = [];
+    var activeCategory = "all";
     var selected = 0;
 
     function commandInvocation(command) {
@@ -216,7 +324,7 @@
 
     function renderDetail(command) {
       if (!command) {
-        detail.innerHTML = '<p class="cmd-empty">No command matches that search.</p>';
+        detail.innerHTML = '<p class="cmd-empty">No command matches that filter.</p>';
         return;
       }
       var args = (command.args || []).map(function (arg) {
@@ -234,13 +342,38 @@
         (args ? '<ul class="cmd-args">' + args + "</ul>" : '<p class="cmd-empty">No arguments.</p>');
     }
 
+    function renderCategories() {
+      if (!catsBar) return;
+      var cats = ["all"];
+      commands.forEach(function (cmd) {
+        if (cmd.category && cats.indexOf(cmd.category) === -1) cats.push(cmd.category);
+      });
+      catsBar.innerHTML = "";
+      cats.forEach(function (cat) {
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "cmd-cat";
+        btn.setAttribute("aria-pressed", String(activeCategory === cat));
+        btn.textContent = cat;
+        btn.addEventListener("click", function () {
+          activeCategory = cat;
+          selected = 0;
+          renderCategories();
+          renderList();
+        });
+        catsBar.appendChild(btn);
+      });
+    }
+
     function renderList() {
       var query = (search.value || "").trim().toLowerCase();
       var filtered = commands.filter(function (command) {
+        if (activeCategory !== "all" && command.category !== activeCategory) return false;
         if (!query) return true;
         return (command.name + " " + (command.summary || "")).toLowerCase().indexOf(query) !== -1;
       });
       if (count) count.textContent = filtered.length + " / " + commands.length + " commands";
+      if (search && commands.length) search.placeholder = "Search " + commands.length + " commands… (press /)";
       list.innerHTML = "";
       filtered.forEach(function (command, index) {
         var button = document.createElement("button");
@@ -272,6 +405,7 @@
       .then(function (response) { return response.json(); })
       .then(function (data) {
         commands = (data.commands || []).slice().sort(function (a, b) { return a.name.localeCompare(b.name); });
+        renderCategories();
         renderList();
       })
       .catch(function () {
@@ -313,24 +447,6 @@
     });
     update();
   });
-
-  /* Reveal on scroll ------------------------------------------------- */
-  var reveal = $$(".reveal");
-  if (reveal.length) {
-    if (reduceMotion || !("IntersectionObserver" in window)) {
-      reveal.forEach(function (el) { el.classList.add("is-visible"); });
-    } else {
-      var observer = new IntersectionObserver(function (entries) {
-        entries.forEach(function (entry) {
-          if (entry.isIntersecting) {
-            entry.target.classList.add("is-visible");
-            observer.unobserve(entry.target);
-          }
-        });
-      }, { rootMargin: "0px 0px -8% 0px", threshold: 0.05 });
-      reveal.forEach(function (el) { observer.observe(el); });
-    }
-  }
 
   /* "/" focuses the command search on the reference page. */
   document.addEventListener("keydown", function (event) {

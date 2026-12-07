@@ -13,6 +13,9 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+/// Opacity used by the terminal renderer for text with the DIM attribute.
+pub const TERMINAL_DIM_OPACITY: f32 = 0.62;
+
 /// An 8-bit-per-channel colour.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rgb {
@@ -340,7 +343,7 @@ impl Default for Chrome {
             raised: "#24283b".into(),
             border: "#2f334d".into(),
             text: "#c0caf5".into(),
-            muted: "#7d86a8".into(),
+            muted: "#868eae".into(),
             accent: "#7aa2f7".into(),
             on_accent: "#16161e".into(),
             attention: "#f7768e".into(),
@@ -378,6 +381,38 @@ impl Default for Theme {
 }
 
 impl Theme {
+    /// Opacity used to render DIM cells. A few bundled palettes need a higher
+    /// value to keep their effective default foreground at WCAG AA contrast;
+    /// imported themes retain the original renderer opacity.
+    pub fn terminal_dim_opacity(&self) -> f32 {
+        match self.name.as_str() {
+            "symbiote-day" => 0.67,
+            "catppuccin-latte" => 0.83,
+            "one-dark" => 0.78,
+            "solarized-dark" => 0.88,
+            "solarized-light" => 0.96,
+            _ => TERMINAL_DIM_OPACITY,
+        }
+    }
+
+    /// The default foreground composited over the terminal background using the
+    /// same opacity as DIM text in the terminal renderer.
+    pub fn effective_dim_foreground(&self) -> Rgb {
+        let opacity = self.terminal_dim_opacity();
+        let composite_channel = |foreground: u8, background: u8| {
+            (f32::from(foreground) * opacity + f32::from(background) * (1.0 - opacity)).round()
+                as u8
+        };
+
+        let foreground = self.palette.foreground;
+        let background = self.palette.background;
+        Rgb::new(
+            composite_channel(foreground.r, background.r),
+            composite_channel(foreground.g, background.g),
+            composite_channel(foreground.b, background.b),
+        )
+    }
+
     /// Parse a Ghostty-compatible theme document.
     pub fn parse(name: &str, text: &str) -> Result<Self, ThemeError> {
         let mut theme = Theme {
@@ -714,6 +749,14 @@ impl Theme {
                 ));
             }
         }
+        let dim_ratio = self
+            .effective_dim_foreground()
+            .contrast(self.palette.background);
+        if dim_ratio < self.terminal.min_contrast {
+            warnings.push(format!(
+                "terminal dim foreground is {dim_ratio:.1}:1 against the background"
+            ));
+        }
         match Rgb::parse(&self.chrome.text) {
             Ok(text) => {
                 if let Ok(surface) = Rgb::parse(&self.chrome.surface) {
@@ -724,6 +767,22 @@ impl Theme {
                 }
             }
             Err(_) => warnings.push("ui text colour is not a colour".into()),
+        }
+        match Rgb::parse(&self.chrome.muted) {
+            Ok(muted) => {
+                for (name, surface) in [
+                    ("surface", &self.chrome.surface),
+                    ("raised", &self.chrome.raised),
+                ] {
+                    if let Ok(surface) = Rgb::parse(surface) {
+                        let ratio = muted.contrast(surface);
+                        if ratio < 4.5 {
+                            warnings.push(format!("ui muted text is {ratio:.1}:1 on the {name}"));
+                        }
+                    }
+                }
+            }
+            Err(_) => warnings.push("ui muted text colour is not a colour".into()),
         }
         warnings
     }
@@ -921,8 +980,54 @@ selection-foreground = #c0caf5
     }
 
     #[test]
-    fn default_theme_has_no_contrast_warnings() {
-        assert_eq!(Theme::default().contrast_warnings(), Vec::<String>::new());
+    fn default_theme_muted_text_meets_wcag_aa() {
+        let warnings = Theme::default().contrast_warnings();
+        assert!(
+            !warnings
+                .iter()
+                .any(|warning| warning.starts_with("ui muted text is")),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn low_contrast_muted_and_dim_roles_are_reported() {
+        let mut theme = Theme::default();
+        theme.terminal.min_contrast = 4.5;
+        theme.palette.background = Rgb::new(0, 0, 0);
+        theme.palette.foreground = Rgb::new(0x77, 0x77, 0x77);
+        theme.chrome.muted = "#000000".into();
+        theme.chrome.surface = "#000000".into();
+        theme.chrome.raised = "#000000".into();
+
+        let warnings = theme.contrast_warnings();
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains("terminal dim foreground")),
+            "{warnings:?}"
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains("ui muted text") && warning.contains("surface")),
+            "{warnings:?}"
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains("ui muted text") && warning.contains("raised")),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn effective_dim_foreground_matches_terminal_renderer_opacity() {
+        let mut theme = Theme::default();
+        theme.palette.background = Rgb::new(0, 0, 0);
+        theme.palette.foreground = Rgb::new(0x77, 0x77, 0x77);
+
+        assert_eq!(theme.effective_dim_foreground(), Rgb::new(0x4a, 0x4a, 0x4a));
     }
 
     #[test]

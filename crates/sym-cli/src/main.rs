@@ -10,11 +10,14 @@ mod remote;
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
-use std::path::PathBuf;
-use std::process::ExitCode;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
+use std::thread;
+use std::time::Duration;
 
 use sym_protocol::{
-    COMMANDS, Client, CommandSpec, Invocation, Request, Response, SshTarget, into_output,
+    COMMANDS, Client, CommandSpec, Invocation, Request, Response, SshTarget, default_socket_path,
+    into_output,
 };
 
 fn main() -> ExitCode {
@@ -393,10 +396,68 @@ fn render_response(response: Response, json: bool, out: &mut dyn Write) -> Resul
 }
 
 fn connect(socket: Option<PathBuf>) -> Result<Client, String> {
-    match socket {
-        Some(path) => Client::connect(&path).map_err(|err| err.to_string()),
-        None => Client::connect_default().map_err(|err| err.to_string()),
+    if socket.is_none() && Client::default_uses_ssh() {
+        return Client::connect_default().map_err(|err| err.to_string());
     }
+    let path = socket.unwrap_or_else(default_socket_path);
+    connect_with(
+        &path,
+        |path| Client::connect(path).map_err(|err| err.to_string()),
+        launch_symd,
+        || thread::sleep(Duration::from_millis(40)),
+    )
+}
+
+fn connect_with<T>(
+    path: &Path,
+    mut try_connect: impl FnMut(&Path) -> Result<T, String>,
+    launch: impl FnOnce(&Path) -> Result<(), String>,
+    mut wait: impl FnMut(),
+) -> Result<T, String> {
+    match try_connect(path) {
+        Ok(client) => Ok(client),
+        Err(initial_error) => {
+            let launch_result = launch(path);
+            for _ in 0..15 {
+                wait();
+                if let Ok(client) = try_connect(path) {
+                    return Ok(client);
+                }
+            }
+
+            match launch_result {
+                Ok(()) => Err(format!(
+                    "symd did not become available at {} after startup (initial connection: {initial_error})",
+                    path.display()
+                )),
+                Err(launch_error) => Err(format!(
+                    "{launch_error} (initial connection to {}: {initial_error})",
+                    path.display()
+                )),
+            }
+        }
+    }
+}
+
+fn launch_symd(socket: &Path) -> Result<(), String> {
+    let daemon = find_symd_binary();
+    Command::new(&daemon)
+        .arg("--socket")
+        .arg(socket)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(drop)
+        .map_err(|err| format!("could not start {}: {err}", daemon.display()))
+}
+
+fn find_symd_binary() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("symd")))
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| Path::new("symd").to_path_buf())
 }
 
 fn next(argv: &[String], index: &mut usize, flag: &str) -> Result<String, String> {
@@ -461,7 +522,10 @@ fn parse_args(command: &CommandSpec, words: &[String]) -> Result<Vec<(String, St
 }
 
 fn write_help(out: &mut dyn Write) {
-    let _ = writeln!(out, "sym — talk to the Symbiote workspace daemon");
+    let _ = writeln!(
+        out,
+        "sym — talk to the Symbiote workspace daemon (starts it when needed)"
+    );
     let _ = writeln!(out);
     let _ = writeln!(
         out,
@@ -812,6 +876,32 @@ mod tests {
         assert_eq!(code, ExitCode::FAILURE);
         assert!(stdout.is_empty());
         assert!(stderr.contains("sym: no pane `pane-404`"), "{stderr}");
+    }
+
+    #[test]
+    fn connection_launches_daemon_and_retries_until_ready() {
+        let mut attempts = 0;
+        let mut launched = false;
+        let result = connect_with(
+            Path::new("/tmp/symd-test.sock"),
+            |_| {
+                attempts += 1;
+                if attempts == 3 {
+                    Ok("connected")
+                } else {
+                    Err("not ready".into())
+                }
+            },
+            |_| {
+                launched = true;
+                Ok(())
+            },
+            || {},
+        );
+
+        assert_eq!(result, Ok("connected"));
+        assert!(launched);
+        assert_eq!(attempts, 3);
     }
 
     #[test]

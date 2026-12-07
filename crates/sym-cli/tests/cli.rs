@@ -270,8 +270,8 @@ fn uses_symbiote_socket_env_var_and_reports_unreachable_daemon() {
         "from-env-socket"
     );
 
-    let missing = daemon.dir.join("missing.sock");
-    let fail = sym(&["--socket", missing.to_str().unwrap(), "list"]);
+    let unreachable = daemon.dir.join(format!("{}.sock", "x".repeat(160)));
+    let fail = sym(&["--socket", unreachable.to_str().unwrap(), "list"]);
     assert!(!fail.status.success());
     let stderr = String::from_utf8_lossy(&fail.stderr);
     assert!(stderr.contains("symd"), "{stderr}");

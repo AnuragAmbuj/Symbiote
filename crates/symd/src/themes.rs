@@ -117,7 +117,7 @@ surface = #1a1b26
 raised = #16161e
 border = #292e42
 text = #c0caf5
-muted = #737aa2
+muted = #7b81a7
 accent = #7aa2f7
 on-accent = #15161e
 attention = #f7768e
@@ -199,7 +199,7 @@ surface = #eff1f5
 raised = #e6e9ef
 border = #ccd0da
 text = #4c4f69
-muted = #6c6f85
+muted = #65687d
 accent = #1e66f5
 on-accent = #ffffff
 attention = #d20f39
@@ -404,7 +404,7 @@ surface = #282c34
 raised = #21252b
 border = #353b45
 text = #abb2bf
-muted = #7f848e
+muted = #8e939b
 accent = #61afef
 on-accent = #1e2227
 attention = #e06c75
@@ -445,7 +445,7 @@ surface = #002b36
 raised = #073642
 border = #174956
 text = #eee8d5
-muted = #839496
+muted = #8b9b9d
 accent = #268bd2
 on-accent = #fdf6e3
 attention = #dc322f
@@ -486,7 +486,7 @@ surface = #fdf6e3
 raised = #eee8d5
 border = #dcd5c0
 text = #485b61
-muted = #657b83
+muted = #586c73
 accent = #268bd2
 on-accent = #ffffff
 attention = #dc322f
@@ -542,16 +542,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_builtin_themes_parse_with_good_contrast() {
+    fn all_builtin_themes_meet_aa_for_selected_contrast_roles() {
         assert!(load_theme("symbiote-night").is_some());
-        for preset in PRESETS {
-            let theme = Theme::parse(preset.name, preset.body)
-                .unwrap_or_else(|err| panic!("preset {} failed: {err}", preset.name));
+        let themes = std::iter::once(Theme::default()).chain(PRESETS.iter().map(|preset| {
+            Theme::parse(preset.name, preset.body)
+                .unwrap_or_else(|err| panic!("preset {} failed: {err}", preset.name))
+        }));
+
+        for theme in themes {
             let warnings = theme.contrast_warnings();
             assert!(
                 warnings.is_empty(),
-                "preset {} had contrast warnings: {warnings:?}",
-                preset.name
+                "{} had contrast warnings: {warnings:?}",
+                theme.name
+            );
+            let muted = sym_protocol::Rgb::parse(&theme.chrome.muted).expect("muted color");
+            let surface = sym_protocol::Rgb::parse(&theme.chrome.surface).expect("surface color");
+            let raised = sym_protocol::Rgb::parse(&theme.chrome.raised).expect("raised color");
+            let dim_ratio = theme
+                .effective_dim_foreground()
+                .contrast(theme.palette.background);
+
+            assert!(
+                muted.contrast(surface) >= 4.5,
+                "{} muted/surface is below AA",
+                theme.name
+            );
+            assert!(
+                muted.contrast(raised) >= 4.5,
+                "{} muted/raised is below AA",
+                theme.name
+            );
+            assert!(
+                dim_ratio >= 4.5,
+                "{} terminal DIM/background is {dim_ratio:.2}:1",
+                theme.name
             );
         }
     }

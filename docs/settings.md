@@ -1,74 +1,93 @@
 ---
-title: Settings and themes
-description: Customize terminal behavior, fonts, colors, and imported Ghostty-compatible themes.
+title: Settings, profiles, and TOML config
+description: Customize terminal behavior, built-in and custom profiles, fonts, colors, and ~/.config/symbiote/config.toml.
 permalink: /settings/
 ---
 
-# Settings and themes
+# Settings, profiles, and TOML config
 
-Open **Settings** from the app menu or toolbar. The settings window groups controls by Appearance, Typography, Terminal, Agents, and Shortcuts. Use **⌘,** on macOS or the platform command modifier shown in the shortcut list to open it. Most changes update the shared workspace through the daemon.
+Open **Settings** from the toolbar gear icon, the app menu, or with <kbd>⌘</kbd><kbd>,</kbd> (<kbd>Ctrl</kbd>+<kbd>,</kbd> on Linux). Changes update the live daemon immediately and persist with your workspace state.
 
-## Appearance
+## Terminal Profiles
 
-Choose a built-in theme or import a Ghostty-compatible `.conf` file. A theme affects the terminal palette and supported interface colors; palette-indexed terminal content can be redrawn in the new colors without restarting the shell. The bundled presets include light and dark appearances. Contrast tools help review readability, but you should still choose colors that work for your display and vision.
+**Settings → Terminal** includes five one-click presets out of the box, plus any custom `[profiles.<name>]` blocks you define in `config.toml`:
 
-## Typography
+- **Default**: Balanced dark `symbiote-night` workspace (`SF Mono`, `block` cursor, `8pt` padding, `96%` opacity).
+- **Compact**: Tighter padding (`4pt`), `1.12×` line height, `bar` cursor, and `25k` scrollback for dense multi-pane layouts.
+- **Presentation**: High-legibility `16pt` type (`1.30×` line height, `16pt` padding, `100%` opacity) for demos and screen sharing.
+- **High Contrast**: Enforces `7.0:1` minimum contrast (`100%` opacity, `1.25×` line height, steady `block` cursor).
+- **Liquid Glass**: Translucent `84%` terminal background opacity over macOS blurred window backing.
 
-Choose a monospace font family and point size for terminal cells. If a requested family is unavailable, the renderer uses its font fallback behavior. Installed fonts are provided by the operating system; Symbiote does not bundle commercial fonts. Set `SYMBIOTE_FONT` in the environment to provide an initial font override.
+## Appearance & Typography
 
-## Terminal options
+- **Appearance**: Switch between bundled presets (`symbiote-night`, `symbiote-day`, `tokyo-night`, `catppuccin-mocha`, `catppuccin-latte`, `gruvbox-dark`, `nord`, `dracula`, `rose-pine`, `one-dark`, `solarized-dark`, `solarized-light`) or import any Ghostty-compatible `.conf` file. Live WCAG 2.x contrast ratios cover Terminal FG/BG, Terminal Dim/BG, Chrome Text/Surface, Muted/Surface, Muted/Raised, and Accent/On-Accent.
+- **Typography**: Search installed monospace and Nerd Font families with live terminal preview cards and point-size presets (`11pt`–`20pt` or decimal sizes via profiles/`config.toml`). Set `SYMBIOTE_FONT` to override the initial startup font.
 
-- **Monospace font and size** affect terminal text.
-- **Cursor style** selects the terminal cursor shape.
-- **Pane padding** changes space around the terminal grid.
-- **Minimum contrast** adjusts the renderer's contrast treatment.
-- **Scrollback** sets the history limit for new panes. Existing pane histories are not resized.
+## Terminal Options in Settings
 
-The settings UI sends supported changes to the daemon. Cursor shape supports `block`, `bar`, and `underline`. Pane padding is measured in points; minimum contrast can be set to zero to disable the renderer treatment. Scrollback is a per-pane line limit and a settings change applies to new panes; existing pane histories are not resized. The active imported theme file is updated for supported font and terminal-option edits; built-in themes remain read-only. Workspace state, including the resolved theme, is saved locally and restored on startup.
+All runtime terminal controls in **Settings → Terminal** map directly to `theme.terminal.set`:
 
-## Advanced theme configuration
+| Option | Keys / Values | Effect |
+| --- | --- | --- |
+| **Cursor Style** | `block`, `bar`, `underline` | Shape of the active terminal cursor. |
+| **Cursor Blink** | `true` / `false` | Blink cursor while the pane holds focus. |
+| **Pane Padding** | `0pt` – `16pt` (up to `64`) | Inner margin around the terminal grid. |
+| **Line Height** | `1.05×` – `1.40×` | Vertical line-height multiplier for terminal rows. |
+| **Background Opacity** | `75%` – `100%` (`0.40..1.00`) | Terminal background opacity over Liquid Glass backing. |
+| **Minimum Contrast** | `Off`, `1.5:1` – `7.0:1` | Warn when palette colors or dim text fall below target contrast. |
+| **Bold Is Bright** | `true` / `false` | Render bold ANSI colors `0–7` using bright slots `8–15`. |
+| **Scrollback History** | `1k` – `100k` (up to `1,000,000`) | History line capacity retained by newly spawned panes. |
+| **Bell Mode** | `badge`, `flash`, `silent` | How BEL (`\x07`) events surface in the workspace UI. |
+| **Copy on Select** | `true` / `false` | Automatically copy dragged text selections on mouse release. |
+| **Option as Alt** | `true` / `false` | Send `Esc+key` Meta sequences when holding macOS Option. |
+| **Confirm on Close** | `true` / `false` | Prompt before closing panes with an active running process. |
+| **Login Shell** | `true` / `false` | Spawn local shells with `-l` (when `shell_args` is unset). |
+| **Scroll Multiplier** | `0.5×` – `2.0×` (`0.25..5.0`) | Scrollback speed multiplier for mouse wheel & trackpad. |
 
-Use **Settings → Appearance → Import Theme** to import a Ghostty-compatible `.conf` theme. Symbiote reads Ghostty palette keys and its own `[ui]`, `[ui.fonts]`, and `[terminal]` sections. Unknown keys and values outside supported ranges are rejected. The custom sections accept these keys:
+## TOML Configuration (`config.toml`)
 
-| Section | Keys |
-| --- | --- |
-| `[ui]` | `surface`, `raised`, `border`, `text`, `muted`, `accent`, `on-accent`, `attention`, `radius` |
-| `[ui.fonts]` | `ui`, `mono`, `ui-size`, `mono-size`, `line-height` |
-| `[terminal]` | `padding`, `cursor-style`, `min-contrast`, `scrollback` |
+Power-user options outside the Settings UI live in `~/.config/symbiote/config.toml` (overridable via `$SYMBIOTE_CONFIG` or `$XDG_CONFIG_HOME/symbiote/config.toml`). Edit the file and click **Reload config.toml** in **Settings → Terminal**, or run `sym config.reload`:
 
-```conf
-background = #16161e
-foreground = #c0caf5
+```toml
+[appearance]
+theme = "tokyo-night"
+background_opacity = 0.92
 
-[ui]
-accent = #7aa2f7
-on-accent = #16161e
-
-[ui.fonts]
-mono = "SF Mono"
-mono-size = 13
+[fonts]
+mono = "JetBrains Mono"
+mono_size = 13.0
+line_height = 1.20
 
 [terminal]
-cursor-style = bar
-padding = 12
-min-contrast = 4.5
-scrollback = 25000
+shell = "/bin/zsh"
+shell_args = ["-l"]
+cwd = "~/Developer"
+term = "xterm-256color"
+cursor_style = "bar"
+bold_is_bright = true
+copy_on_select = false
+option_as_alt = true
+word_separators = " ()[]{}'\",;"
+
+[terminal.env]
+EDITOR = "nvim"
+PAGER = "less -R"
+
+[profiles.work]
+description = "Compact multi-pane coding setup"
+theme = "tokyo-night"
+font = "JetBrains Mono"
+font_size = 12.5
+cursor_style = "bar"
+padding = 6.0
+scrollback = 50000
+background_opacity = 0.94
 ```
 
-Imported themes live under `$XDG_CONFIG_HOME/symbiote/themes/`, or `~/.config/symbiote/themes/` when the XDG variable is unset. Built-in themes are not overwritten. An invalid theme is rejected rather than partially applied.
+## Ghostty `.conf` Theme Import
 
-### Which value wins?
+Use **Settings → Appearance → Import Theme** to import Ghostty themes (`$XDG_CONFIG_HOME/symbiote/themes/`). Symbiote also reads `[ui]`, `[ui.fonts]`, and `[terminal]` sections and validates every key cleanly.
 
-On startup, Symbiote restores the saved workspace state from `~/.symbiote/state.json` (or the file named by `$SYMBIOTE_STATE`). That saved state includes the active, resolved theme and takes precedence over the imported theme's original defaults. Importing or selecting another theme replaces the active theme; subsequent supported Settings edits update the saved workspace and imported file.
+## Shell Completion & Titles
 
-## Completion and titles
-
-Tab completion is handled by the shell in the focused pane. Install or configure completion using the instructions for that shell; Symbiote passes Tab through the PTY unchanged.
-
-Tab titles follow an OSC title sent by the active pane, or its working directory and Git branch when no title is supplied. `tab.rename` sets a persistent title and disables automatic title updates for that tab.
-
-## Agent setup and shortcuts
-
-The Agents pane detects supported installations and offers a one-click setup for hooks, MCP, and generated skill files. Read [Agents and MCP]({{ '/agents/' | relative_url }}) before enabling an integration. The Shortcuts pane lists current keyboard bindings. A full quick-reference table is available in [Keyboard shortcuts]({{ '/keyboard-shortcuts/' | relative_url }}).
-
-Built-in and imported themes provide appearance profiles. Separate named terminal-profile switching is not currently supported.
+Tab completion is passed directly to the PTY so zsh, bash, fish, and CLI completion scripts work natively. Tab titles follow OSC title sequences or fall back to the active working directory and Git branch.

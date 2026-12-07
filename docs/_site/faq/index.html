@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en-US" data-theme="dark">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Quick answers about Symbiote&#39;s persistent sessions, shells, agents, SSH support, operating systems, and project status.">
+    <meta name="theme-color" content="#0c0e14">
+    <meta property="og:type" content="website">
+    <meta property="og:title" content="Frequently asked questions · Symbiote">
+    <meta property="og:description" content="Quick answers about Symbiote&#39;s persistent sessions, shells, agents, SSH support, operating systems, and project status.">
+    <meta property="og:image" content="http://localhost:4000/Symbiote/assets/screenshots/workspace.png">
+    <meta name="twitter:card" content="summary_large_image">
+    <title>Frequently asked questions · Symbiote</title>
+    <link rel="icon" type="image/svg+xml" href="/Symbiote/assets/symbiote.svg">
+    <link rel="stylesheet" href="/Symbiote/assets/site.css?v=1796681614">
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('symbiote-theme');
+          if (saved === 'light' || saved === 'dark') {
+            document.documentElement.dataset.theme = saved;
+            var meta = document.querySelector('meta[name="theme-color"]');
+            if (meta) meta.setAttribute('content', saved === 'light' ? '#f7f8fc' : '#0c0e14');
+          }
+        } catch (error) {}
+      })();
+    </script>
+    
+  </head>
+  <body class="page-doc" data-baseurl="/Symbiote">
+    <div class="scroll-progress" aria-hidden="true"><span data-scroll-progress></span></div>
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <header class="topbar">
+      <div class="topbar-inner">
+        <a class="brand" href="/Symbiote/" aria-label="Symbiote home">
+          <img src="/Symbiote/assets/symbiote.svg" width="28" height="28" alt="">
+          <span class="brand-word">Symbiote</span>
+          <span class="brand-badge">v0.2.0</span>
+        </a>
+
+        <nav class="top-links" aria-label="Primary">
+          <a href="/Symbiote/#product">Overview</a>
+          <a href="/Symbiote/first-session/">Guides</a>
+          <a href="/Symbiote/settings/">Settings &amp; TOML</a>
+          <a href="/Symbiote/remote-daemon/">Remote</a>
+          <a href="/Symbiote/commands/">CLI Reference</a>
+        </nav>
+
+        <div class="top-actions">
+          <a class="nav-repo" href="https://github.com/AnuragAmbuj/Symbiote" target="_blank" rel="noopener">GitHub <span aria-hidden="true">↗</span></a>
+          <a class="top-cta" href="/Symbiote/installation/">Download</a>
+          <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch color theme" title="Switch color theme">
+            <span class="theme-toggle-light" aria-hidden="true">☾</span>
+            <span class="theme-toggle-dark" aria-hidden="true">☀</span>
+          </button>
+          <button class="nav-toggle" type="button" data-nav-toggle aria-expanded="false" aria-controls="mobile-drawer" aria-label="Open navigation menu">
+            <span aria-hidden="true">☰</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <div class="mobile-drawer" id="mobile-drawer" data-mobile-nav hidden>
+      <div class="mobile-drawer-inner">
+        <div class="mobile-group">
+          <p class="side-label">Navigation</p>
+          <a class="side-link" href="/Symbiote/">Overview</a>
+          <a class="side-link" href="/Symbiote/installation/">Download &amp; Install</a>
+          <a class="side-link" href="/Symbiote/first-session/">First session</a>
+        </div>
+        <div class="mobile-group">
+          <p class="side-label">Product</p>
+          <a class="side-link" href="/Symbiote/architecture/">Architecture</a>
+          <a class="side-link" href="/Symbiote/workspaces/">Spaces, tabs &amp; panes</a>
+          <a class="side-link" href="/Symbiote/remote-boxes/">Remote Boxes</a>
+          <a class="side-link" href="/Symbiote/remote-daemon/">Remote daemon</a>
+        </div>
+        <div class="mobile-group">
+          <p class="side-label">Reference &amp; Guides</p>
+          <a class="side-link" href="/Symbiote/keyboard-shortcuts/">Keyboard shortcuts</a>
+          <a class="side-link" href="/Symbiote/settings/">Settings, profiles &amp; TOML</a>
+          <a class="side-link" href="/Symbiote/agents/">Agents &amp; MCP</a>
+          <a class="side-link" href="/Symbiote/commands/">CLI reference</a>
+          <a class="side-link" href="/Symbiote/troubleshooting/">Troubleshooting</a>
+          <a class="side-link is-current" href="/Symbiote/faq/">FAQ</a>
+          <a class="side-link" href="/Symbiote/security/">Security model</a>
+        </div>
+      </div>
+    </div>
+
+    <div class="page-shell">
+      
+        <aside class="sidebar" aria-label="Documentation" data-doc-sidebar>
+          <div class="sidebar-inner">
+            <p class="side-label">Start here</p>
+            <a class="side-link" href="/Symbiote/installation/">Install</a>
+            <a class="side-link" href="/Symbiote/first-session/">First session</a>
+
+            <p class="side-label">Product</p>
+            <a class="side-link" href="/Symbiote/architecture/">Architecture</a>
+            <a class="side-link" href="/Symbiote/workspaces/">Spaces, tabs &amp; panes</a>
+            <a class="side-link" href="/Symbiote/remote-boxes/">Remote Boxes</a>
+            <a class="side-link" href="/Symbiote/remote-daemon/">Remote daemon</a>
+
+            <p class="side-label">Guides</p>
+            <a class="side-link" href="/Symbiote/keyboard-shortcuts/">Keyboard shortcuts</a>
+            <a class="side-link" href="/Symbiote/settings/">Settings, profiles &amp; TOML</a>
+            <a class="side-link" href="/Symbiote/agents/">Agents &amp; MCP</a>
+            <a class="side-link" href="/Symbiote/commands/">CLI reference</a>
+
+            <p class="side-label">Help</p>
+            <a class="side-link" href="/Symbiote/troubleshooting/">Troubleshooting</a>
+            <a class="side-link is-current" href="/Symbiote/faq/">FAQ</a>
+            <a class="side-link" href="/Symbiote/security/">Security model</a>
+
+            <div class="sidebar-note">
+              <span class="status-dot" aria-hidden="true"></span>
+              <span>MIT · macOS + Linux</span>
+            </div>
+          </div>
+        </aside>
+      
+
+      <main id="main" class="content">
+        
+          <div class="doc-breadcrumb">
+            <a href="/Symbiote/">Symbiote</a>
+            <span aria-hidden="true">/</span>
+            <span>Frequently asked questions</span>
+          </div>
+        
+
+        <h1 id="frequently-asked-questions">Frequently asked questions</h1>
+
+<h2 id="does-closing-the-window-stop-my-shell">Does closing the window stop my shell?</h2>
+
+<p>No. The <code class="language-plaintext highlighter-rouge">symd</code> daemon owns panes and their PTY processes, so closing the desktop window does not stop them. Reopen the app to reconnect. Quitting the daemon or ending the operating-system session will stop local shells.</p>
+
+<h2 id="is-symbiote-a-shell-or-a-shell-replacement">Is Symbiote a shell or a shell replacement?</h2>
+
+<p>No. Symbiote is a desktop terminal workspace. Each pane starts a real shell in a PTY. Your shell, dotfiles, completion plugins, and command-line tools continue to provide shell behavior.</p>
+
+<h2 id="how-does-it-work-with-coding-agents">How does it work with coding agents?</h2>
+
+<p>The CLI, MCP server, and supported lifecycle hooks let an agent interact with the same workspace. The daemon validates requests against the shared command manifest, while commands that send input still run as the local user’s shell. Read <a href="/Symbiote/agents/">Agents and MCP</a> and the <a href="/Symbiote/security/">security model</a>.</p>
+
+<h2 id="does-symbiote-sandbox-an-agent">Does Symbiote sandbox an agent?</h2>
+
+<p>No. Manifest validation limits which daemon commands a client can request; it is not a sandbox. A shell can run programs with the current user’s operating-system permissions. Use the agent’s own approval controls and do not connect untrusted agents to sensitive workspaces.</p>
+
+<h2 id="which-operating-systems-and-architectures-are-supported">Which operating systems and architectures are supported?</h2>
+
+<p>The project targets macOS 13 or newer and Linux desktop environments using X11 or Wayland. The published <code class="language-plaintext highlighter-rouge">v0.2.0</code> release has Apple Silicon and Intel macOS bundles and Ubuntu x86-64 and ARM64 tarballs. Windows support is planned, but no official Windows build is available yet. The current daemon transport and PTY implementation use Unix-domain sockets. See <a href="/Symbiote/installation/">Installation</a> for dependencies and package details.</p>
+
+<h2 id="is-the-macos-app-signed">Is the macOS app signed?</h2>
+
+<p>No. Current public bundles are unsigned and not notarized. macOS may display an unidentified-developer warning. Review the source and release artifact before deciding whether to open it.</p>
+
+<h2 id="does-symbiote-include-a-shell-or-ssh-server">Does Symbiote include a shell or SSH server?</h2>
+
+<p>No. It uses the shell available to the current user. Remote Boxes use the local OpenSSH client to start remote shells. Remote daemon mode is different: it installs and supervises <code class="language-plaintext highlighter-rouge">symd</code> on the server and forwards its Unix socket over OpenSSH. See <a href="/Symbiote/remote-daemon/">Remote daemon</a>.</p>
+
+<h2 id="are-terminal-processes-restored-after-reboot">Are terminal processes restored after reboot?</h2>
+
+<p>No. Workspace layout, identifiers, and settings are persisted, but PTY processes are operating-system processes. A reboot ends them. Use remote process managers such as <code class="language-plaintext highlighter-rouge">tmux</code> or <code class="language-plaintext highlighter-rouge">screen</code> when work needs to continue on another host or across a disconnect.</p>
+
+<h2 id="where-are-settings-and-workspace-state-stored">Where are settings and workspace state stored?</h2>
+
+<p>Workspace state is in <code class="language-plaintext highlighter-rouge">~/.symbiote/state.json</code> by default. Set <code class="language-plaintext highlighter-rouge">SYMBIOTE_STATE</code> to use another state-file path. Imported themes are stored under <code class="language-plaintext highlighter-rouge">$XDG_CONFIG_HOME/symbiote/themes/</code>, or <code class="language-plaintext highlighter-rouge">~/.config/symbiote/themes/</code> when the XDG variable is unset.</p>
+
+<h2 id="does-it-require-an-account-or-paid-service">Does it require an account or paid service?</h2>
+
+<p>No account or paid service is required to use the open-source project or the GitHub Pages documentation site. The project is licensed under MIT.</p>
+
+<h2 id="how-can-i-contribute-or-report-a-problem">How can I contribute or report a problem?</h2>
+
+<p>Browse the <a href="https://github.com/AnuragAmbuj/Symbiote">source repository</a>, search <a href="https://github.com/AnuragAmbuj/Symbiote/issues">open issues</a>, or read the <a href="/Symbiote/troubleshooting/">troubleshooting guide</a>. Please use a private reporting route for security vulnerabilities.</p>
+
+
+        
+          <nav class="doc-pager" data-doc-pager aria-label="Document pagination"></nav>
+          <footer class="doc-footer">
+            <span>Symbiote is open source under the MIT license.</span>
+            <span class="footer-links">
+              <a href="/Symbiote/security/">Security</a>
+              <a href="https://github.com/AnuragAmbuj/Symbiote/releases" target="_blank" rel="noopener">Releases ↗</a>
+              <a href="https://github.com/AnuragAmbuj/Symbiote/issues" target="_blank" rel="noopener">Issues ↗</a>
+            </span>
+          </footer>
+        
+      </main>
+
+      
+        <aside class="toc" aria-label="On this page" data-toc-rail hidden>
+          <div class="toc-inner">
+            <p class="side-label">On this page</p>
+            <nav data-toc-list></nav>
+          </div>
+        </aside>
+      
+    </div>
+
+    <script src="/Symbiote/assets/site.js?v=1796681614" defer></script>
+  </body>
+</html>
