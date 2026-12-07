@@ -1,7 +1,7 @@
 //! One-click agent discovery and automatic hook / MCP / skill setup.
 //!
-//! Detects installed coding agents (Claude Code, Gemini CLI, Codex, Cursor,
-//! Antigravity) and idempotently installs:
+//! Detects installed coding agents (Claude Code, Gemini CLI, OpenCode, Codex,
+//! Cursor, Antigravity) and idempotently installs:
 //! 1. `~/.symbiote/hooks/sym-agent-hook.sh` (embedded, executable)
 //! 2. `~/.agents/skills/symbiote-terminal/SKILL.md` (generated from `COMMANDS`)
 //! 3. `mcpServers.symbiote` (`sym mcp`) and lifecycle hooks in each agent's config.
@@ -12,20 +12,23 @@ use serde_json::{Value, json};
 use sym_protocol::COMMANDS;
 
 const HOOK_SCRIPT: &str = include_str!("../../../hooks/sym-agent-hook.sh");
+const OPENCODE_PLUGIN: &str = include_str!("../../../hooks/opencode-plugin.js");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgentKind {
     ClaudeCode,
     GeminiCli,
+    OpenCode,
     Antigravity,
     Codex,
     Cursor,
 }
 
 impl AgentKind {
-    pub const ALL: [AgentKind; 5] = [
+    pub const ALL: [AgentKind; 6] = [
         AgentKind::ClaudeCode,
         AgentKind::GeminiCli,
+        AgentKind::OpenCode,
         AgentKind::Antigravity,
         AgentKind::Codex,
         AgentKind::Cursor,
@@ -35,6 +38,7 @@ impl AgentKind {
         match self {
             AgentKind::ClaudeCode => "Claude Code",
             AgentKind::GeminiCli => "Gemini CLI",
+            AgentKind::OpenCode => "OpenCode",
             AgentKind::Antigravity => "Antigravity",
             AgentKind::Codex => "Codex CLI",
             AgentKind::Cursor => "Cursor",
@@ -45,6 +49,7 @@ impl AgentKind {
         match self {
             AgentKind::ClaudeCode => "claude-code",
             AgentKind::GeminiCli => "gemini-cli",
+            AgentKind::OpenCode => "opencode",
             AgentKind::Antigravity => "antigravity",
             AgentKind::Codex => "codex",
             AgentKind::Cursor => "cursor",
@@ -55,6 +60,7 @@ impl AgentKind {
         match self {
             AgentKind::ClaudeCode => "Hooks + MCP + Skill",
             AgentKind::GeminiCli => "Hooks + MCP + Skill",
+            AgentKind::OpenCode => "Hooks + Skill",
             AgentKind::Antigravity => "MCP + Skill",
             AgentKind::Codex => "Skill",
             AgentKind::Cursor => "MCP + Skill",
@@ -119,6 +125,11 @@ pub fn detect_agents(home: &Path) -> Vec<DetectedAgent> {
                     home.join(".gemini/settings.json"),
                     "gemini",
                 ),
+                AgentKind::OpenCode => (
+                    home.join(".config/opencode"),
+                    home.join(".config/opencode/opencode.json"),
+                    "opencode",
+                ),
                 AgentKind::Antigravity => (
                     home.join(".gemini/antigravity"),
                     home.join(".gemini/antigravity/mcp_config.json"),
@@ -148,6 +159,17 @@ pub fn detect_agents(home: &Path) -> Vec<DetectedAgent> {
 }
 
 fn is_agent_connected(kind: AgentKind, config_path: &Path) -> bool {
+    if kind == AgentKind::OpenCode {
+        let Some(plugin_path) = config_path
+            .parent()
+            .map(|dir| dir.join("plugins/symbiote.js"))
+        else {
+            return false;
+        };
+        return std::fs::read_to_string(plugin_path)
+            .map(|text| text.contains("sym-agent-hook.sh"))
+            .unwrap_or(false);
+    }
     let Ok(text) = std::fs::read_to_string(config_path) else {
         return false;
     };
@@ -157,6 +179,7 @@ fn is_agent_connected(kind: AgentKind, config_path: &Path) -> bool {
         AgentKind::ClaudeCode | AgentKind::GeminiCli => {
             text.contains("sym-agent-hook.sh") && text.contains("\"symbiote\"")
         }
+        AgentKind::OpenCode => false,
     }
 }
 
@@ -211,6 +234,20 @@ pub fn connect_all_detected(home: &Path) -> Result<Vec<String>, String> {
             }
             AgentKind::GeminiCli => {
                 merge_gemini_settings(&agent.config_path, &hook_path, &sym_bin)?;
+                connected.push(agent.kind.name().to_string());
+            }
+            AgentKind::OpenCode => {
+                let plugin_path = agent
+                    .config_path
+                    .parent()
+                    .map(|dir| dir.join("plugins/symbiote.js"))
+                    .ok_or_else(|| "resolve OpenCode plugin path".to_string())?;
+                if let Some(parent) = plugin_path.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| format!("create OpenCode plugins dir: {e}"))?;
+                }
+                std::fs::write(&plugin_path, OPENCODE_PLUGIN)
+                    .map_err(|e| format!("write OpenCode plugin: {e}"))?;
                 connected.push(agent.kind.name().to_string());
             }
             AgentKind::Cursor | AgentKind::Antigravity => {
@@ -324,6 +361,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(base.join(".claude")).unwrap();
         std::fs::create_dir_all(base.join(".gemini")).unwrap();
+        std::fs::create_dir_all(base.join(".config/opencode")).unwrap();
         std::fs::write(
             base.join(".claude/settings.json"),
             r#"{"theme":"dark","mcpServers":{"other":{"command":"x"}}}"#,
@@ -334,7 +372,18 @@ mod tests {
         let connected = connect_all_detected(&base).expect("connect");
         assert!(connected.contains(&"Claude Code".to_string()));
         assert!(connected.contains(&"Gemini CLI".to_string()));
+        assert!(connected.contains(&"OpenCode".to_string()));
         assert!(!should_prompt_setup(&base));
+
+        let opencode_plugin = base.join(".config/opencode/plugins/symbiote.js");
+        assert!(opencode_plugin.is_file());
+        assert!(
+            detect_agents(&base)
+                .into_iter()
+                .find(|a| a.kind == AgentKind::OpenCode)
+                .unwrap()
+                .connected
+        );
 
         let claude: Value = serde_json::from_str(
             &std::fs::read_to_string(base.join(".claude/settings.json")).unwrap(),
