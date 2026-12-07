@@ -56,7 +56,7 @@ Official release builds are currently available for **macOS** (Apple Silicon and
 
 ## Install a release
 
-The [v0.1.0 GitHub Release](https://github.com/AnuragAmbuj/Symbiote/releases/tag/v0.1.0)
+The [v0.1.0 GitHub Release](https://github.com/AnuragAmbuj/Symbiote/releases/tag/v0.2.0)
 includes Apple Silicon and Intel macOS app bundles plus Ubuntu x86-64 and ARM64
 tarballs. Ubuntu archives include a per-user installer for the binaries,
 desktop entry, and icon. macOS bundles are currently unsigned and not

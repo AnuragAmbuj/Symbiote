@@ -295,7 +295,7 @@ sym remote restart</code></pre>
     </div>
   </section>
 
-  <footer class="marketing-footer"><a class="brand" href="{{ '/' | relative_url }}"><img src="{{ '/assets/mark.svg' | relative_url }}" width="30" height="30" alt=""><span>Symbiote</span></a><span>Terminal work, together. Open source under the MIT license.</span><a href="https://github.com/AnuragAmbuj/Symbiote" target="_blank" rel="noopener">GitHub ↗</a></footer>
+  <footer class="marketing-footer"><a class="brand" href="{{ '/' | relative_url }}"><img src="{{ '/assets/symbiote.svg' | relative_url }}" width="30" height="30" alt=""><span>Symbiote</span></a><span>Terminal work, together. Open source under the MIT license.</span><a href="https://github.com/AnuragAmbuj/Symbiote" target="_blank" rel="noopener">GitHub ↗</a></footer>
 </div>
 
 <script>

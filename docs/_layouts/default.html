@@ -11,7 +11,7 @@
     <meta property="og:image" content="{{ '/assets/screenshots/workspace.png' | absolute_url }}">
     <meta name="twitter:card" content="summary_large_image">
     <title>{% if page.title %}{{ page.title | escape }} · {% endif %}{{ site.title | escape }}</title>
-    <link rel="icon" type="image/svg+xml" href="{{ '/assets/mark.svg' | relative_url }}">
+    <link rel="icon" type="image/svg+xml" href="{{ '/assets/symbiote.svg' | relative_url }}">
     <link rel="stylesheet" href="{{ '/assets/site.css' | relative_url }}?v={{ site.time | date: '%s' }}">
     <script>
       (function () {
@@ -28,7 +28,7 @@
     <a class="skip-link" href="#main">Skip to content</a>
     <header class="topbar">
       <a class="brand" href="{{ '/' | relative_url }}" aria-label="Symbiote home">
-        <img src="{{ '/assets/mark.svg' | relative_url }}" width="30" height="30" alt="">
+        <img src="{{ '/assets/symbiote.svg' | relative_url }}" width="30" height="30" alt="">
         <span class="brand-word">Symbiote</span>
         <span class="brand-tag">{% if page.url == '/' %}terminal workspace{% else %}docs{% endif %}</span>
       </a>
