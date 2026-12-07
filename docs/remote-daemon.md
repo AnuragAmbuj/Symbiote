@@ -170,3 +170,23 @@ container that runs an SSH server.
   needs `loginctl enable-linger`, which setup requests but may not be allowed.
 - The keepalive values are fixed defaults; they are not configurable per
   endpoint yet.
+
+## Build your setup command
+
+Tweak the host and options below. The command is generated locally; no data
+leaves your browser.
+
+<div class="remote-builder" data-remote-builder>
+  <div>
+    <label>SSH host<input type="text" data-remote-host value="build.example.com" placeholder="build.example.com"></label>
+    <label>SSH port<input type="text" data-remote-port placeholder="22 (default)"></label>
+    <label>Remote socket<input type="text" data-remote-socket placeholder="~/.symbiote/symd.sock (default)"></label>
+    <label>Binary to upload<input type="text" data-remote-binary placeholder="sibling of sym (default)"></label>
+    <div class="builder-checks">
+      <label><input type="checkbox" data-remote-no-start> --no-start</label>
+      <label><input type="checkbox" data-remote-no-select> --no-select</label>
+    </div>
+    <p class="builder-note">Use <code>--binary PATH</code> when the server's OS or architecture differs from this machine.</p>
+  </div>
+  <pre data-remote-output></pre>
+</div>

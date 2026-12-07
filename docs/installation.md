@@ -20,7 +20,7 @@ uploaded to GitHub Releases manually; there is no automatic release workflow.
 | Ubuntu, x86-64 | `symbiote-<version>-linux-x86_64-unknown-linux-gnu.tar.gz` |
 | Ubuntu, ARM64 | `symbiote-<version>-linux-aarch64-unknown-linux-gnu.tar.gz` |
 
-Use the package matching both your operating system and processor. The app requires macOS 13 or newer. Linux builds target Ubuntu 22.04 and newer and require an X11 or Wayland desktop.
+Use the package matching both your operating system and processor. The app requires macOS 13 or newer. Linux builds target Ubuntu 22.04 and newer and require an X11 or Wayland desktop. Windows builds are not available yet: the daemon transport and PTY implementation use Unix-domain sockets.
 
 ## macOS
 

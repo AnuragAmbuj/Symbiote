@@ -25,7 +25,7 @@ No. Manifest validation limits which daemon commands a client can request; it is
 
 ## Which operating systems and architectures are supported?
 
-The project targets macOS 13 or newer and Linux desktop environments using X11 or Wayland. The published `v0.1.0` release has Apple Silicon and Intel macOS bundles and Ubuntu x86-64 and ARM64 tarballs. Windows is out of scope. See [Installation]({{ '/installation/' | relative_url }}) for dependencies and package details.
+The project targets macOS 13 or newer and Linux desktop environments using X11 or Wayland. The published `v0.1.0` release has Apple Silicon and Intel macOS bundles and Ubuntu x86-64 and ARM64 tarballs. Windows support is planned, but no official Windows build is available yet. The current daemon transport and PTY implementation use Unix-domain sockets. See [Installation]({{ '/installation/' | relative_url }}) for dependencies and package details.
 
 ## Is the macOS app signed?
 
@@ -33,7 +33,7 @@ No. Current public bundles are unsigned and not notarized. macOS may display an 
 
 ## Does Symbiote include a shell or SSH server?
 
-No. It uses the shell available to the current user. Remote Boxes use the local OpenSSH client to start remote shells; Symbiote does not run a daemon on the remote host or forward its local socket there.
+No. It uses the shell available to the current user. Remote Boxes use the local OpenSSH client to start remote shells. Remote daemon mode is different: it installs and supervises `symd` on the server and forwards its Unix socket over OpenSSH. See [Remote daemon]({{ '/remote-daemon/' | relative_url }}).
 
 ## Are terminal processes restored after reboot?
 
