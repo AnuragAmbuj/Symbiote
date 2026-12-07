@@ -7,7 +7,7 @@ use gpui_kit::{
     Bounds, Font, FontFeatures, Pixels, SharedString, StrikethroughStyle, Styled as _, TextAlign,
     TextRun, UnderlineStyle, canvas, fill, font, point, px, size,
 };
-use sym_protocol::{Attrs, CursorShape, PaneId, PaneSnapshot, Theme};
+use sym_protocol::{Attrs, ColorSpec, CursorShape, PaneId, PaneSnapshot, Theme};
 
 use crate::icons::{hex_u32, hsla_u32, mono_fallbacks, resolve_color, resolve_mono_font, rgb_u32};
 
@@ -186,8 +186,9 @@ pub fn terminal_canvas(
             let sel_fg = rgb_u32(theme.palette.selection_foreground);
             let accent = hex_u32(&theme.chrome.accent, 0x7aa2f7);
 
-            // Paint terminal background.
-            window.paint_quad(fill(bounds, hsla_u32(default_bg, 1.0)));
+            // Paint terminal background (respects configured opacity over glass window backing).
+            let bg_alpha = theme.terminal.background_opacity.clamp(0.4, 1.0);
+            window.paint_quad(fill(bounds, hsla_u32(default_bg, bg_alpha)));
 
             let origin_x: f32 = bounds.origin.x.into();
             let origin_y: f32 = bounds.origin.y.into();
@@ -374,12 +375,25 @@ pub fn terminal_canvas(
 
                     let selected = active_sel.is_some_and(|s| s.contains(col, row));
                     let inverse = cell.attrs.contains(Attrs::INVERSE);
+                    let fg_spec = if !inverse
+                        && theme.terminal.bold_is_bright
+                        && cell.attrs.contains(Attrs::BOLD)
+                    {
+                        match cell.fg {
+                            Some(ColorSpec::Index { index }) if index < 8 => {
+                                Some(ColorSpec::Index { index: index + 8 })
+                            }
+                            other => other,
+                        }
+                    } else {
+                        cell.fg
+                    };
                     let mut fg = if selected {
                         sel_fg
                     } else if inverse {
                         resolve_color(&theme, cell.bg, default_bg)
                     } else {
-                        resolve_color(&theme, cell.fg, default_fg)
+                        resolve_color(&theme, fg_spec, default_fg)
                     };
                     if focused
                         && pane.cursor_visible

@@ -429,6 +429,13 @@ impl Shell {
     pub fn with_daemon(daemon: DaemonHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
+        let mut settings = settings::SettingsState::default();
+        if cfg!(not(test)) {
+            let cfg_path = sym_protocol::config::config_path();
+            if let Ok(cfg) = sym_protocol::config::load_or_init_config(&cfg_path) {
+                settings.sync_user_config(&cfg, &cfg_path);
+            }
+        }
         Self {
             focus_handle,
             daemon,
@@ -458,7 +465,7 @@ impl Shell {
             divider_drag: None,
             hovered_pane: None,
             window_drag_pending: false,
-            settings: settings::SettingsState::default(),
+            settings,
             settings_window: None,
             remote_box_dialog: None,
             prompt: None,
@@ -705,7 +712,7 @@ impl Shell {
             .snapshot
             .find_pane(&pane)
             .is_some_and(|(_, _, p)| p.running);
-        if running {
+        if running && self.snapshot.theme.terminal.confirm_on_close {
             self.confirm_close_pane = Some(pane);
         } else {
             self.run_cmd("pane.close", &[("pane", pane.0)]);
@@ -969,10 +976,16 @@ impl Shell {
         if let Some((win_handle, entity)) = &self.settings_window {
             let theme = self.snapshot.theme.clone();
             let themes = self.themes.clone();
+            let custom_profiles = self.settings.custom_profiles.clone();
+            let active_profile = self.settings.active_profile.clone();
+            let config_path = self.settings.config_path.clone();
             if win_handle
                 .update(cx, |_, window, cx| {
                     entity.update(cx, |win, cx| {
                         win.settings.open_on(tab);
+                        win.settings.custom_profiles = custom_profiles;
+                        win.settings.active_profile = active_profile;
+                        win.settings.config_path = config_path;
                         win.theme = theme;
                         win.themes = themes;
                         cx.notify();
@@ -988,7 +1001,12 @@ impl Shell {
         let parent = cx.entity().downgrade();
         let theme = self.snapshot.theme.clone();
         let themes = self.themes.clone();
-        let mut settings_state = settings::SettingsState::default();
+        let mut settings_state = settings::SettingsState {
+            custom_profiles: self.settings.custom_profiles.clone(),
+            active_profile: self.settings.active_profile.clone(),
+            config_path: self.settings.config_path.clone(),
+            ..Default::default()
+        };
         settings_state.open_on(tab);
 
         let options = WindowOptions {
@@ -1054,6 +1072,27 @@ impl Shell {
             }
             settings::SettingsAction::SetScrollback(lines) => {
                 self.set_terminal_option("scrollback", lines.to_string());
+            }
+            settings::SettingsAction::SetTerminalOption { key, value } => {
+                self.set_terminal_option(key, value);
+            }
+            settings::SettingsAction::ApplyProfile(profile) => {
+                self.apply_profile(*profile);
+            }
+            settings::SettingsAction::ReloadConfig => {
+                let path = sym_protocol::config::config_path();
+                match sym_protocol::config::load_or_init_config(&path) {
+                    Ok(cfg) => {
+                        self.settings.sync_user_config(&cfg, &path);
+                        self.settings
+                            .set_status(format!("Reloading {}…", path.display()), false);
+                        self.settings_status_pending = true;
+                        self.run_cmd("config.reload", &[]);
+                    }
+                    Err(err) => {
+                        self.settings.set_status(err, true);
+                    }
+                }
             }
             settings::SettingsAction::ImportTheme => {
                 let rx = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
@@ -1140,28 +1179,80 @@ impl Shell {
         }
     }
 
+    fn apply_profile(&mut self, profile: sym_protocol::ProfileConfig) {
+        self.settings.active_profile = Some(profile.name.clone());
+        if let Some(theme_name) = profile.theme.clone() {
+            self.run_cmd("theme.set", &[("name", theme_name)]);
+        }
+        if profile.font.is_some() || profile.font_size.is_some() {
+            let family = profile
+                .font
+                .clone()
+                .unwrap_or_else(|| self.snapshot.theme.fonts.mono.clone());
+            let size = profile
+                .font_size
+                .unwrap_or(self.snapshot.theme.fonts.mono_size);
+            self.snapshot.theme.fonts.mono = family.clone();
+            self.snapshot.theme.fonts.mono_size = size;
+            self.last_sent_sizes.clear();
+            self.sync_pane_sizes();
+            self.run_cmd(
+                "theme.font",
+                &[("family", family), ("size", format!("{size:.1}"))],
+            );
+        }
+        let pairs: [(&'static str, Option<String>); 14] = [
+            (
+                "line-height",
+                profile.line_height.map(|v| format!("{v:.2}")),
+            ),
+            ("cursor-style", profile.cursor_style.clone()),
+            ("cursor-blink", profile.cursor_blink.map(|v| v.to_string())),
+            ("padding", profile.padding.map(|v| format!("{v}"))),
+            ("min-contrast", profile.min_contrast.map(|v| format!("{v}"))),
+            ("scrollback", profile.scrollback.map(|v| v.to_string())),
+            (
+                "background-opacity",
+                profile.background_opacity.map(|v| format!("{v:.2}")),
+            ),
+            (
+                "bold-is-bright",
+                profile.bold_is_bright.map(|v| v.to_string()),
+            ),
+            ("bell-mode", profile.bell_mode.clone()),
+            (
+                "copy-on-select",
+                profile.copy_on_select.map(|v| v.to_string()),
+            ),
+            (
+                "option-as-alt",
+                profile.option_as_alt.map(|v| v.to_string()),
+            ),
+            (
+                "confirm-on-close",
+                profile.confirm_on_close.map(|v| v.to_string()),
+            ),
+            ("login-shell", profile.login_shell.map(|v| v.to_string())),
+            (
+                "scroll-multiplier",
+                profile.scroll_multiplier.map(|v| format!("{v:.2}")),
+            ),
+        ];
+        for (key, maybe_val) in pairs {
+            if let Some(val) = maybe_val {
+                self.set_terminal_option(key, val);
+            }
+        }
+        self.settings
+            .set_status(format!("Applied profile “{}”", profile.name), false);
+    }
+
     fn set_terminal_option(&mut self, key: &str, value: impl Into<String>) {
         let value = value.into();
-        match key {
-            "cursor-style" => self.snapshot.theme.terminal.cursor_style = value.clone(),
-            "padding" => {
-                if let Ok(padding) = value.parse() {
-                    self.snapshot.theme.terminal.padding = padding;
-                    self.last_sent_sizes.clear();
-                    self.sync_pane_sizes();
-                }
-            }
-            "min-contrast" => {
-                if let Ok(contrast) = value.parse() {
-                    self.snapshot.theme.terminal.min_contrast = contrast;
-                }
-            }
-            "scrollback" => {
-                if let Ok(lines) = value.parse() {
-                    self.snapshot.theme.terminal.scrollback = lines;
-                }
-            }
-            _ => {}
+        let _ = self.snapshot.theme.set_terminal_option(key, &value);
+        if matches!(key, "padding" | "line-height") {
+            self.last_sent_sizes.clear();
+            self.sync_pane_sizes();
         }
         self.settings.set_status("Saving terminal settings…", false);
         self.settings_status_pending = true;
@@ -1413,7 +1504,13 @@ impl Shell {
             }
             return false;
         }
-        let lines = (dy / 14.0).round() as i64;
+        let mult = self
+            .snapshot
+            .theme
+            .terminal
+            .scroll_multiplier
+            .clamp(0.25, 5.0);
+        let lines = ((dy * mult) / 14.0).round() as i64;
         if lines != 0 {
             self.run_cmd(
                 "pane.scroll",
@@ -5599,7 +5696,13 @@ impl Render for Shell {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                    this.selecting_pane = None;
+                    let finished_select = this.selecting_pane.take().is_some();
+                    if finished_select
+                        && this.snapshot.theme.terminal.copy_on_select
+                        && this.selection.is_some_and(|s| s.anchor != s.focus)
+                    {
+                        this.copy_selection(cx);
+                    }
                     this.mouse_reported_down = None;
                     this.last_mouse_cell = None;
                     this.divider_drag = None;
@@ -5936,7 +6039,11 @@ impl Render for Shell {
                 {
                     this.send_key(&format!("ctrl-{key}"));
                 } else if event.keystroke.modifiers.alt && key.len() == 1 {
-                    this.send_key(&format!("alt-{key}"));
+                    if this.snapshot.theme.terminal.option_as_alt {
+                        this.send_key(&format!("alt-{key}"));
+                    } else if let Some(text) = event.keystroke.key_char.as_deref() {
+                        this.send_text(text);
+                    }
                 } else if !event.keystroke.modifiers.platform
                     && !linux_mod
                     && let Some(named) = named
@@ -6279,6 +6386,9 @@ impl Render for SettingsWindow {
                             this.settings.status_note = view.settings.status_note.clone();
                             this.settings.status_is_error = view.settings.status_is_error;
                             this.settings.agents_connecting = view.settings.agents_connecting;
+                            this.settings.custom_profiles = view.settings.custom_profiles.clone();
+                            this.settings.active_profile = view.settings.active_profile.clone();
+                            this.settings.config_path = view.settings.config_path.clone();
                         });
                     }
                 },

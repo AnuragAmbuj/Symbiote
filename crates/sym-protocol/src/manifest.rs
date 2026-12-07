@@ -233,6 +233,13 @@ pub const COMMANDS: &[CommandSpec] = &[
         mutates: false,
     },
     CommandSpec {
+        name: "config.reload",
+        category: "system",
+        summary: "Reload ~/.config/symbiote/config.toml and apply terminal/shell settings",
+        args: &[],
+        mutates: true,
+    },
+    CommandSpec {
         name: "list",
         category: "workspace",
         summary: "Print the workspace as text: spaces, tabs, panes and agent state",
@@ -777,7 +784,22 @@ pub const COMMANDS: &[CommandSpec] = &[
         args: &[
             ArgSpec::required(
                 "key",
-                ArgKind::Enum(&["cursor-style", "padding", "min-contrast", "scrollback"]),
+                ArgKind::Enum(&[
+                    "cursor-style",
+                    "cursor-blink",
+                    "padding",
+                    "min-contrast",
+                    "scrollback",
+                    "bold-is-bright",
+                    "background-opacity",
+                    "bell-mode",
+                    "copy-on-select",
+                    "option-as-alt",
+                    "confirm-on-close",
+                    "login-shell",
+                    "scroll-multiplier",
+                    "line-height",
+                ]),
                 "Terminal option to change",
             ),
             ArgSpec::required("value", ArgKind::Text, "New option value"),

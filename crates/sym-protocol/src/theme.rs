@@ -228,17 +228,38 @@ impl Palette {
     }
 }
 
-/// Terminal geometry and cursor options that are not colours.
+/// Terminal geometry, cursor, and behaviour options that are not colours.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TerminalStyle {
     /// Padding inside a pane, in points.
     pub padding: f32,
-    /// Cursor shape.
+    /// Cursor shape (`block`, `bar`, `underline`).
     pub cursor_style: String,
+    /// Whether the cursor blinks when focused.
+    pub cursor_blink: bool,
     /// Minimum contrast between text and background; 0 disables.
     pub min_contrast: f32,
     /// Scrollback lines kept per pane.
     pub scrollback: usize,
+    /// Render SGR bold foreground ANSI 0..7 using bright slots 8..15.
+    pub bold_is_bright: bool,
+    /// Terminal background opacity (0.50..=1.00) over Liquid Glass window backing.
+    pub background_opacity: f32,
+    /// Terminal bell behaviour (`badge`, `flash`, `silent`).
+    pub bell_mode: String,
+    /// Automatically copy selected cells to the system clipboard on mouse release.
+    pub copy_on_select: bool,
+    /// Send macOS Option key as Esc+key (`Meta`) for shell word/line navigation.
+    pub option_as_alt: bool,
+    /// Confirm before closing a pane with an active foreground/running process.
+    pub confirm_on_close: bool,
+    /// Spawn interactive shells as login shells (`-l`).
+    pub login_shell: bool,
+    /// Mouse wheel / trackpad scroll speed multiplier (`0.25..=5.0`).
+    pub scroll_multiplier: f32,
+    /// Word delimiter characters for double-click word selection (TOML configurable).
+    pub word_separators: String,
 }
 
 impl Default for TerminalStyle {
@@ -246,8 +267,18 @@ impl Default for TerminalStyle {
         Self {
             padding: 8.0,
             cursor_style: "block".into(),
+            cursor_blink: true,
             min_contrast: 3.0,
             scrollback: 10_000,
+            bold_is_bright: true,
+            background_opacity: 0.96,
+            bell_mode: "badge".into(),
+            copy_on_select: false,
+            option_as_alt: true,
+            confirm_on_close: true,
+            login_shell: false,
+            scroll_multiplier: 1.0,
+            word_separators: " ()[]{}'\",;".into(),
         }
     }
 }
@@ -431,6 +462,18 @@ impl Theme {
             ("line-height", self.fonts.line_height, 1.0, 2.0),
             ("padding", self.terminal.padding, 0.0, 64.0),
             ("min-contrast", self.terminal.min_contrast, 0.0, 21.0),
+            (
+                "background-opacity",
+                self.terminal.background_opacity,
+                0.4,
+                1.0,
+            ),
+            (
+                "scroll-multiplier",
+                self.terminal.scroll_multiplier,
+                0.25,
+                5.0,
+            ),
         ] {
             if !valid_range(value, min, max) {
                 return Err(ThemeError::BadValue {
@@ -452,6 +495,15 @@ impl Theme {
             return Err(ThemeError::BadValue {
                 key: "cursor-style".into(),
                 value: self.terminal.cursor_style.clone(),
+            });
+        }
+        if !matches!(
+            self.terminal.bell_mode.as_str(),
+            "badge" | "flash" | "silent"
+        ) {
+            return Err(ThemeError::BadValue {
+                key: "bell-mode".into(),
+                value: self.terminal.bell_mode.clone(),
             });
         }
         Ok(())
@@ -506,15 +558,54 @@ impl Theme {
             key: key.into(),
             value: value.into(),
         };
+        let parse_bool = |v: &str| match v.trim().to_ascii_lowercase().as_str() {
+            "true" | "1" | "yes" | "on" => Ok(true),
+            "false" | "0" | "no" | "off" => Ok(false),
+            _ => Err(bad()),
+        };
         match key {
             "padding" => self.terminal.padding = value.parse().map_err(|_| bad())?,
             "scrollback" => self.terminal.scrollback = value.parse().map_err(|_| bad())?,
-            "min-contrast" => self.terminal.min_contrast = value.parse().map_err(|_| bad())?,
-            "cursor-style" => {
+            "min-contrast" | "min_contrast" => {
+                self.terminal.min_contrast = value.parse().map_err(|_| bad())?;
+            }
+            "cursor-style" | "cursor_style" => {
                 if !matches!(value, "block" | "bar" | "underline") {
                     return Err(bad());
                 }
                 self.terminal.cursor_style = value.to_string();
+            }
+            "cursor-blink" | "cursor_blink" => self.terminal.cursor_blink = parse_bool(value)?,
+            "bold-is-bright" | "bold_is_bright" => {
+                self.terminal.bold_is_bright = parse_bool(value)?;
+            }
+            "background-opacity" | "background_opacity" => {
+                self.terminal.background_opacity = value.parse().map_err(|_| bad())?;
+            }
+            "bell-mode" | "bell_mode" => {
+                if !matches!(value, "badge" | "flash" | "silent") {
+                    return Err(bad());
+                }
+                self.terminal.bell_mode = value.to_string();
+            }
+            "copy-on-select" | "copy_on_select" => {
+                self.terminal.copy_on_select = parse_bool(value)?;
+            }
+            "option-as-alt" | "option_as_alt" => {
+                self.terminal.option_as_alt = parse_bool(value)?;
+            }
+            "confirm-on-close" | "confirm_on_close" => {
+                self.terminal.confirm_on_close = parse_bool(value)?;
+            }
+            "login-shell" | "login_shell" => self.terminal.login_shell = parse_bool(value)?,
+            "scroll-multiplier" | "scroll_multiplier" => {
+                self.terminal.scroll_multiplier = value.parse().map_err(|_| bad())?;
+            }
+            "line-height" | "line_height" => {
+                self.fonts.line_height = value.parse().map_err(|_| bad())?;
+            }
+            "word-separators" | "word_separators" => {
+                self.terminal.word_separators = value.to_string();
             }
             other => return Err(ThemeError::UnknownKey(format!("[terminal] {other}"))),
         }
@@ -569,8 +660,35 @@ impl Theme {
         out.push_str("[terminal]\n");
         out.push_str(&format!("padding = {}\n", self.terminal.padding));
         out.push_str(&format!("cursor-style = {}\n", self.terminal.cursor_style));
+        out.push_str(&format!("cursor-blink = {}\n", self.terminal.cursor_blink));
         out.push_str(&format!("min-contrast = {}\n", self.terminal.min_contrast));
         out.push_str(&format!("scrollback = {}\n", self.terminal.scrollback));
+        out.push_str(&format!(
+            "bold-is-bright = {}\n",
+            self.terminal.bold_is_bright
+        ));
+        out.push_str(&format!(
+            "background-opacity = {:.2}\n",
+            self.terminal.background_opacity
+        ));
+        out.push_str(&format!("bell-mode = {}\n", self.terminal.bell_mode));
+        out.push_str(&format!(
+            "copy-on-select = {}\n",
+            self.terminal.copy_on_select
+        ));
+        out.push_str(&format!(
+            "option-as-alt = {}\n",
+            self.terminal.option_as_alt
+        ));
+        out.push_str(&format!(
+            "confirm-on-close = {}\n",
+            self.terminal.confirm_on_close
+        ));
+        out.push_str(&format!("login-shell = {}\n", self.terminal.login_shell));
+        out.push_str(&format!(
+            "scroll-multiplier = {:.2}\n",
+            self.terminal.scroll_multiplier
+        ));
         out
     }
 

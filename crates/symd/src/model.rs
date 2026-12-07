@@ -16,7 +16,7 @@ use portable_pty::ChildKiller;
 use sym_protocol::{
     AgentState, Invocation, Layout, Palette, PaneId, PaneSnapshot, RemoteBoxSnapshot,
     RemoteBoxStatus, Request, Response, SpaceId, SplitDir, TabGroupId, TabGroupSnapshot, TabId,
-    Theme, WorkspaceSnapshot,
+    Theme, UserConfig, WorkspaceSnapshot,
 };
 
 use crate::keys;
@@ -410,6 +410,7 @@ pub struct Workspace {
     active_space: Option<SpaceId>,
     focused_pane: Option<PaneId>,
     theme: Theme,
+    user_config: UserConfig,
     clipboard: Option<String>,
     clipboard_seq: u64,
     boxes: Vec<RemoteBoxSnapshot>,
@@ -444,6 +445,7 @@ impl Workspace {
             active_space: None,
             focused_pane: None,
             theme,
+            user_config: UserConfig::default(),
             clipboard: None,
             clipboard_seq: 0,
             boxes: Vec::new(),
@@ -468,6 +470,23 @@ impl Workspace {
             eprintln!("symd: could not start the first shell: {err}");
         }
         self
+    }
+
+    /// Attach a loaded `config.toml` and apply its explicit overrides to the active theme.
+    pub fn with_user_config(mut self, config: UserConfig) -> Self {
+        self.apply_user_config(config);
+        self
+    }
+
+    fn apply_user_config(&mut self, config: UserConfig) {
+        let mut theme = config
+            .theme
+            .as_deref()
+            .and_then(load_theme)
+            .unwrap_or_else(|| self.theme.clone());
+        config.apply_to_theme(&mut theme);
+        self.user_config = config;
+        self.apply_theme(theme);
     }
 
     /// Snapshot the workspace structure for persistence.
@@ -1155,14 +1174,8 @@ impl Workspace {
                     args.push(port.to_string());
                 }
                 if let Some(key) = b.identity_file.as_deref().filter(|s| !s.trim().is_empty()) {
-                    let expanded = if let Some(rest) = key.strip_prefix("~/") {
-                        let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-                        format!("{home}/{rest}")
-                    } else {
-                        key.to_string()
-                    };
                     args.push("-i".to_string());
-                    args.push(expanded);
+                    args.push(expand_tilde(key));
                 }
                 if b.auto_reconnect {
                     let ctrl_dir = crate::keyring::ensure_control_dir();
@@ -1194,8 +1207,40 @@ impl Workspace {
                 }
                 (Some("ssh".to_string()), args, env)
             }
-            None => (None, Vec::new(), Vec::new()),
+            None => {
+                let program = self
+                    .user_config
+                    .shell
+                    .clone()
+                    .filter(|s| !s.trim().is_empty());
+                let args = if !self.user_config.shell_args.is_empty() {
+                    self.user_config.shell_args.clone()
+                } else if self.theme.terminal.login_shell {
+                    vec!["-l".to_string()]
+                } else {
+                    Vec::new()
+                };
+                let mut env: Vec<(String, String)> = self
+                    .user_config
+                    .env
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                if !self.user_config.term.trim().is_empty()
+                    && !self.user_config.env.contains_key("TERM")
+                {
+                    env.push(("TERM".to_string(), self.user_config.term.clone()));
+                }
+                (program, args, env)
+            }
         };
+        let cwd = cwd.or_else(|| {
+            self.user_config
+                .cwd
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(|raw| PathBuf::from(expand_tilde(raw)))
+        });
         let spec = SpawnSpec {
             cols: DEFAULT_COLS as u16,
             rows: DEFAULT_ROWS as u16,
@@ -2398,6 +2443,13 @@ impl Workspace {
                 self.apply_theme(theme);
                 Ok(Outcome::Text(format!("terminal font is {family} {size}")))
             }
+            "config.reload" => {
+                let path = sym_protocol::config::config_path();
+                let cfg = sym_protocol::config::load_or_init_config(&path)?;
+                self.apply_user_config(cfg);
+                save_user_theme(&self.theme)?;
+                Ok(Outcome::Text(format!("reloaded {}", path.display())))
+            }
             "theme.terminal.set" => {
                 let key = arg("key");
                 let value = arg("value");
@@ -2701,6 +2753,17 @@ pub fn manifest_json() -> serde_json::Value {
     })
 }
 
+fn expand_tilde(raw: &str) -> String {
+    if let Some(rest) = raw.strip_prefix("~/") {
+        let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+        return format!("{home}/{rest}");
+    }
+    if raw == "~" {
+        return std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+    }
+    raw.to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2939,5 +3002,103 @@ mod tests {
             .expect("box.remove");
         assert!(ws.snapshot().boxes.is_empty());
         assert_eq!(ws.snapshot().spaces[0].remote_box, None);
+    }
+
+    #[test]
+    fn user_config_applies_to_local_spawns_and_runtime_options() {
+        use std::sync::mpsc;
+        use std::sync::{Arc, Mutex};
+
+        struct RecordingHost {
+            specs: Arc<Mutex<Vec<SpawnSpec>>>,
+        }
+
+        impl Host for RecordingHost {
+            fn spawn(&self, spec: &SpawnSpec) -> Result<SpawnedPane, String> {
+                self.specs.lock().unwrap().push(spec.clone());
+                struct DummyWriter;
+                impl std::io::Write for DummyWriter {
+                    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                        Ok(buf.len())
+                    }
+                    fn flush(&mut self) -> std::io::Result<()> {
+                        Ok(())
+                    }
+                }
+                Ok(SpawnedPane {
+                    reader: None,
+                    writer: Some(Box::new(DummyWriter)),
+                    resize: None,
+                    killer: None,
+                    pid: None,
+                })
+            }
+        }
+
+        let cfg = UserConfig::parse(
+            r#"
+[appearance]
+background_opacity = 0.85
+
+[fonts]
+line_height = 1.35
+
+[terminal]
+shell = "/bin/zsh"
+shell_args = ["-l", "-i"]
+cwd = "/tmp"
+term = "xterm-ghostty"
+bold_is_bright = false
+bell_mode = "flash"
+copy_on_select = true
+option_as_alt = false
+scroll_multiplier = 1.5
+
+[terminal.env]
+EDITOR = "nvim"
+"#,
+        )
+        .expect("parse UserConfig");
+
+        let specs = Arc::new(Mutex::new(Vec::new()));
+        let host: Arc<dyn Host> = Arc::new(RecordingHost {
+            specs: Arc::clone(&specs),
+        });
+        let (tx, _rx) = mpsc::channel();
+        let mut ws = Workspace::new(host, tx, Theme::default(), PathBuf::from("/tmp/symd.sock"))
+            .with_user_config(cfg);
+
+        assert!((ws.theme.terminal.background_opacity - 0.85).abs() < 0.01);
+        assert!((ws.theme.fonts.line_height - 1.35).abs() < 0.01);
+        assert!(!ws.theme.terminal.bold_is_bright);
+        assert_eq!(ws.theme.terminal.bell_mode, "flash");
+        assert!(ws.theme.terminal.copy_on_select);
+        assert!(!ws.theme.terminal.option_as_alt);
+
+        ws.dispatch_builtin("space.new", &[("name".into(), "work".into())])
+            .expect("space.new");
+
+        let recorded = specs.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].program.as_deref(), Some("/bin/zsh"));
+        assert_eq!(recorded[0].args, vec!["-l", "-i"]);
+        assert_eq!(recorded[0].cwd, Some(PathBuf::from("/tmp")));
+        assert!(recorded[0].env.contains(&("EDITOR".into(), "nvim".into())));
+        assert!(
+            recorded[0]
+                .env
+                .contains(&("TERM".into(), "xterm-ghostty".into()))
+        );
+        drop(recorded);
+
+        ws.dispatch_builtin(
+            "theme.terminal.set",
+            &[
+                ("key".into(), "bold-is-bright".into()),
+                ("value".into(), "true".into()),
+            ],
+        )
+        .expect("set bold-is-bright");
+        assert!(ws.theme.terminal.bold_is_bright);
     }
 }

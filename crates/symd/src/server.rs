@@ -66,14 +66,19 @@ pub fn run_on(
 ) -> Result<(), String> {
     let (events, inbox) = mpsc::channel::<Event>();
     let state_file = crate::persist::state_path();
+    let user_config =
+        sym_protocol::config::load_or_init_config(&sym_protocol::config::config_path())
+            .unwrap_or_default();
     let workspace = match crate::persist::load_state(&state_file) {
         Some(persisted) => Workspace::from_persisted(
             Arc::new(SystemHost),
             events.clone(),
             socket.clone(),
             persisted,
-        ),
+        )
+        .with_user_config(user_config),
         None => Workspace::new(Arc::new(SystemHost), events.clone(), theme, socket.clone())
+            .with_user_config(user_config)
             .with_default_space(),
     };
     run_workspace(listener, workspace, inbox, events, socket)

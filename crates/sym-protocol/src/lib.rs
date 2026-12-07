@@ -10,6 +10,7 @@
 //!   turns the palette indices carried by terminal cells into pixels.
 
 pub mod client;
+pub mod config;
 pub mod framing;
 pub mod invocation;
 pub mod manifest;
@@ -21,6 +22,7 @@ pub use client::{
     default_remote_target, default_socket_path, into_output, remote_config_path, remote_failure,
     save_default_remote,
 };
+pub use config::{ProfileConfig, UserConfig};
 pub use framing::{MAX_FRAME, read_frame, write_frame};
 pub use invocation::{Invocation, InvocationError};
 pub use manifest::{ArgSpec, COMMANDS, CommandSpec, MANIFEST_VERSION, names};

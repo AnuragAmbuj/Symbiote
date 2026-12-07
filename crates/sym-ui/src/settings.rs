@@ -125,6 +125,12 @@ pub enum SettingsAction {
     SetMinContrast(f32),
     /// Update scrollback buffer line limit per pane.
     SetScrollback(usize),
+    /// Update any key supported by `theme.terminal.set`.
+    SetTerminalOption { key: &'static str, value: String },
+    /// Apply a built-in or `config.toml` terminal profile.
+    ApplyProfile(Box<sym_protocol::ProfileConfig>),
+    /// Reload `~/.config/symbiote/config.toml` and apply overrides.
+    ReloadConfig,
     /// Prompt for a Ghostty `.conf` file and import it via `theme.import`.
     ImportTheme,
     /// One-click install hook script, `SKILL.md`, and MCP config for detected agents.
@@ -150,9 +156,18 @@ pub struct SettingsState {
     pub status_note: Option<String>,
     pub status_is_error: bool,
     pub agents_connecting: bool,
+    pub custom_profiles: Vec<sym_protocol::ProfileConfig>,
+    pub active_profile: Option<String>,
+    pub config_path: Option<String>,
 }
 
 impl SettingsState {
+    /// Sync custom TOML profiles and resolved config path from a loaded `UserConfig`.
+    pub fn sync_user_config(&mut self, cfg: &sym_protocol::UserConfig, path: &std::path::Path) {
+        self.custom_profiles = cfg.profiles.values().cloned().collect();
+        self.active_profile = cfg.active_profile.clone();
+        self.config_path = Some(path.display().to_string());
+    }
     /// Open Settings directly on a chosen tab.
     pub fn open_on(&mut self, tab: SettingsTab) {
         self.open = true;
@@ -1735,163 +1750,333 @@ fn render_terminal_tab<V: 'static>(
 ) -> AnyElement {
     let term = &theme.terminal;
 
-    let cursor_options = [
-        ("block", "Block"),
-        ("bar", "Bar"),
-        ("underline", "Underline"),
-    ];
-    let mut cursor_row = div()
-        .flex()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .gap(px(6.0));
-    for (val, label) in cursor_options {
-        let active = term.cursor_style == val;
-        let val_owned = val.to_string();
-        cursor_row = cursor_row.child(
-            div()
-                .id(SharedString::from(format!("term-cursor-{val}")))
-                .px(px(12.0))
-                .py(px(6.0))
-                .rounded(px(7.0))
-                .border_1()
-                .border_color(rgb(if active { p.accent } else { p.border }))
-                .bg(rgb(if active { p.raised } else { p.chrome }))
-                .text_size(px(12.5))
-                .font_weight(if active {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(rgb(if active { p.foreground } else { p.muted }))
-                .cursor_pointer()
-                .hover(|s| s.bg(rgb(p.hover)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    on_action(this, SettingsAction::SetCursorStyle(val_owned.clone()), cx);
-                    cx.notify();
-                }))
-                .child(shared(label)),
-        );
-    }
+    let option_row = |id_prefix: &'static str,
+                      items: Vec<(String, String, bool, SettingsAction)>| {
+        let mut row = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.0));
+        for (suffix, label, active, action) in items {
+            row = row.child(
+                div()
+                    .id(SharedString::from(format!("{id_prefix}-{suffix}")))
+                    .px(px(11.0))
+                    .py(px(6.0))
+                    .rounded(px(7.0))
+                    .border_1()
+                    .border_color(rgb(if active { p.accent } else { p.border }))
+                    .bg(rgb(if active { p.raised } else { p.chrome }))
+                    .text_size(px(12.2))
+                    .font_weight(if active {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(rgb(if active { p.foreground } else { p.muted }))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(p.hover)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        on_action(this, action.clone(), cx);
+                        cx.notify();
+                    }))
+                    .child(shared(label)),
+            );
+        }
+        row
+    };
 
-    let padding_options = [0.0_f32, 4.0, 8.0, 12.0, 16.0];
-    let mut padding_row = div()
-        .flex()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .gap(px(6.0));
-    for val in padding_options {
-        let active = (term.padding - val).abs() < 0.1;
-        padding_row = padding_row.child(
-            div()
-                .id(SharedString::from(format!("term-pad-{val:.0}")))
-                .px(px(11.0))
-                .py(px(6.0))
-                .rounded(px(7.0))
-                .border_1()
-                .border_color(rgb(if active { p.accent } else { p.border }))
-                .bg(rgb(if active { p.raised } else { p.chrome }))
-                .text_size(px(12.5))
-                .font_weight(if active {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(rgb(if active { p.foreground } else { p.muted }))
-                .cursor_pointer()
-                .hover(|s| s.bg(rgb(p.hover)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    on_action(this, SettingsAction::SetPadding(val), cx);
-                    cx.notify();
-                }))
-                .child(shared(format!("{val:.0}pt"))),
-        );
-    }
+    let toggle_row = |id_prefix: &'static str, key: &'static str, current: bool| {
+        option_row(
+            id_prefix,
+            vec![
+                (
+                    "on".into(),
+                    "On".into(),
+                    current,
+                    SettingsAction::SetTerminalOption {
+                        key,
+                        value: "true".into(),
+                    },
+                ),
+                (
+                    "off".into(),
+                    "Off".into(),
+                    !current,
+                    SettingsAction::SetTerminalOption {
+                        key,
+                        value: "false".into(),
+                    },
+                ),
+            ],
+        )
+    };
 
-    let contrast_options = [
-        (0.0_f32, "Off"),
-        (1.5, "1.5:1"),
-        (3.0, "3.0:1"),
-        (4.5, "4.5:1"),
-        (7.0, "7.0:1"),
-    ];
-    let mut contrast_row = div()
-        .flex()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .gap(px(6.0));
-    for (val, label) in contrast_options {
-        let active = (term.min_contrast - val).abs() < 0.05;
-        contrast_row = contrast_row.child(
-            div()
-                .id(SharedString::from(format!("term-contrast-{label}")))
-                .px(px(11.0))
-                .py(px(6.0))
-                .rounded(px(7.0))
-                .border_1()
-                .border_color(rgb(if active { p.accent } else { p.border }))
-                .bg(rgb(if active { p.raised } else { p.chrome }))
-                .text_size(px(12.5))
-                .font_weight(if active {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(rgb(if active { p.foreground } else { p.muted }))
-                .cursor_pointer()
-                .hover(|s| s.bg(rgb(p.hover)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    on_action(this, SettingsAction::SetMinContrast(val), cx);
-                    cx.notify();
-                }))
-                .child(shared(label)),
-        );
+    // Profiles (built-in presets + custom [profiles.<name>] from config.toml)
+    let mut profiles = sym_protocol::config::builtin_profiles();
+    for custom in &state.custom_profiles {
+        if let Some(existing) = profiles
+            .iter_mut()
+            .find(|p| p.name.eq_ignore_ascii_case(&custom.name))
+        {
+            *existing = custom.clone();
+        } else {
+            profiles.push(custom.clone());
+        }
     }
+    let profile_items: Vec<_> = profiles
+        .iter()
+        .map(|prof| {
+            let active = state
+                .active_profile
+                .as_deref()
+                .is_some_and(|cur| cur.eq_ignore_ascii_case(&prof.name));
+            (
+                prof.name.to_lowercase().replace(' ', "-"),
+                prof.name.clone(),
+                active,
+                SettingsAction::ApplyProfile(Box::new(prof.clone())),
+            )
+        })
+        .collect();
+    let active_prof_desc = state
+        .active_profile
+        .as_deref()
+        .and_then(|name| profiles.iter().find(|p| p.name.eq_ignore_ascii_case(name)))
+        .map(|p| p.description.clone())
+        .unwrap_or_else(|| {
+            "One-click presets for theme, font, cursor, padding, contrast, and opacity.".to_string()
+        });
+    let profiles_block = div()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(option_row("term-profile", profile_items))
+        .child(
+            div()
+                .text_size(px(11.0))
+                .text_color(rgb(p.dim))
+                .child(shared(active_prof_desc)),
+        );
 
-    let scrollback_options = [
-        (1_000_usize, "1k"),
-        (5_000, "5k"),
-        (10_000, "10k"),
-        (25_000, "25k"),
-        (50_000, "50k"),
-        (100_000, "100k"),
-    ];
-    let mut scrollback_row = div()
+    let cursor_row = option_row(
+        "term-cursor",
+        [
+            ("block", "Block"),
+            ("bar", "Bar"),
+            ("underline", "Underline"),
+        ]
+        .into_iter()
+        .map(|(val, label)| {
+            (
+                val.to_string(),
+                label.to_string(),
+                term.cursor_style == val,
+                SettingsAction::SetCursorStyle(val.to_string()),
+            )
+        })
+        .collect(),
+    );
+
+    let cursor_blink_row = toggle_row("term-blink", "cursor-blink", term.cursor_blink);
+
+    let padding_row = option_row(
+        "term-pad",
+        [0.0_f32, 4.0, 8.0, 12.0, 16.0]
+            .into_iter()
+            .map(|val| {
+                (
+                    format!("{val:.0}"),
+                    format!("{val:.0}pt"),
+                    (term.padding - val).abs() < 0.1,
+                    SettingsAction::SetPadding(val),
+                )
+            })
+            .collect(),
+    );
+
+    let line_height_row = option_row(
+        "term-lh",
+        [1.05_f32, 1.15, 1.20, 1.30, 1.40]
+            .into_iter()
+            .map(|val| {
+                (
+                    format!("{val:.2}"),
+                    format!("{val:.2}×"),
+                    (theme.fonts.line_height - val).abs() < 0.02,
+                    SettingsAction::SetTerminalOption {
+                        key: "line-height",
+                        value: format!("{val:.2}"),
+                    },
+                )
+            })
+            .collect(),
+    );
+
+    let opacity_row = option_row(
+        "term-opacity",
+        [0.75_f32, 0.85, 0.92, 0.96, 1.0]
+            .into_iter()
+            .map(|val| {
+                (
+                    format!("{:.0}", val * 100.0),
+                    format!("{:.0}%", val * 100.0),
+                    (term.background_opacity - val).abs() < 0.025,
+                    SettingsAction::SetTerminalOption {
+                        key: "background-opacity",
+                        value: format!("{val:.2}"),
+                    },
+                )
+            })
+            .collect(),
+    );
+
+    let contrast_row = option_row(
+        "term-contrast",
+        [
+            (0.0_f32, "Off"),
+            (1.5, "1.5:1"),
+            (3.0, "3.0:1"),
+            (4.5, "4.5:1"),
+            (7.0, "7.0:1"),
+        ]
+        .into_iter()
+        .map(|(val, label)| {
+            (
+                label.to_string(),
+                label.to_string(),
+                (term.min_contrast - val).abs() < 0.05,
+                SettingsAction::SetMinContrast(val),
+            )
+        })
+        .collect(),
+    );
+
+    let bold_bright_row = toggle_row("term-bold-bright", "bold-is-bright", term.bold_is_bright);
+
+    let scrollback_row = option_row(
+        "term-scroll",
+        [
+            (1_000_usize, "1k"),
+            (5_000, "5k"),
+            (10_000, "10k"),
+            (25_000, "25k"),
+            (50_000, "50k"),
+            (100_000, "100k"),
+        ]
+        .into_iter()
+        .map(|(val, label)| {
+            (
+                val.to_string(),
+                label.to_string(),
+                term.scrollback == val,
+                SettingsAction::SetScrollback(val),
+            )
+        })
+        .collect(),
+    );
+
+    let bell_row = option_row(
+        "term-bell",
+        [("badge", "Badge"), ("flash", "Flash"), ("silent", "Silent")]
+            .into_iter()
+            .map(|(val, label)| {
+                (
+                    val.to_string(),
+                    label.to_string(),
+                    term.bell_mode == val,
+                    SettingsAction::SetTerminalOption {
+                        key: "bell-mode",
+                        value: val.to_string(),
+                    },
+                )
+            })
+            .collect(),
+    );
+
+    let copy_select_row = toggle_row("term-copy-select", "copy-on-select", term.copy_on_select);
+    let option_alt_row = toggle_row("term-opt-alt", "option-as-alt", term.option_as_alt);
+    let confirm_close_row = toggle_row(
+        "term-confirm-close",
+        "confirm-on-close",
+        term.confirm_on_close,
+    );
+    let login_shell_row = toggle_row("term-login-shell", "login-shell", term.login_shell);
+
+    let scroll_speed_row = option_row(
+        "term-scroll-mult",
+        [0.5_f32, 1.0, 1.5, 2.0]
+            .into_iter()
+            .map(|val| {
+                (
+                    format!("{val:.1}"),
+                    format!("{val:.1}×"),
+                    (term.scroll_multiplier - val).abs() < 0.05,
+                    SettingsAction::SetTerminalOption {
+                        key: "scroll-multiplier",
+                        value: format!("{val:.2}"),
+                    },
+                )
+            })
+            .collect(),
+    );
+
+    let resolved_cfg_path = state
+        .config_path
+        .clone()
+        .unwrap_or_else(|| sym_protocol::config::config_path().display().to_string());
+    let toml_card = div()
         .flex()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .gap(px(6.0));
-    for (val, label) in scrollback_options {
-        let active = term.scrollback == val;
-        scrollback_row = scrollback_row.child(
+        .flex_col()
+        .gap(px(8.0))
+        .child(
             div()
-                .id(SharedString::from(format!("term-scroll-{val}")))
-                .px(px(11.0))
-                .py(px(6.0))
-                .rounded(px(7.0))
+                .px(px(10.0))
+                .py(px(7.0))
+                .rounded(px(6.0))
+                .bg(rgb(p.term_bg))
                 .border_1()
-                .border_color(rgb(if active { p.accent } else { p.border }))
-                .bg(rgb(if active { p.raised } else { p.chrome }))
-                .text_size(px(12.5))
-                .font_weight(if active {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(rgb(if active { p.foreground } else { p.muted }))
-                .cursor_pointer()
-                .hover(|s| s.bg(rgb(p.hover)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    on_action(this, SettingsAction::SetScrollback(val), cx);
-                    cx.notify();
-                }))
-                .child(shared(label)),
+                .border_color(rgb(p.border))
+                .text_size(px(11.2))
+                .text_color(rgb(p.muted))
+                .child(shared(resolved_cfg_path)),
+        )
+        .child(
+            div()
+                .text_size(px(11.3))
+                .text_color(rgb(p.dim))
+                .child(shared(
+                    "TOML-only options: shell, shell_args, cwd, term, [terminal.env], word_separators, and custom [profiles.<name>] blocks.",
+                )),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .id("term-reload-toml")
+                        .px(px(12.0))
+                        .py(px(6.0))
+                        .rounded(px(7.0))
+                        .border_1()
+                        .border_color(rgb(p.accent))
+                        .bg(hsla_u32(p.accent, 0.14))
+                        .text_size(px(12.2))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.foreground))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(hsla_u32(p.accent, 0.24)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            on_action(this, SettingsAction::ReloadConfig, cx);
+                            cx.notify();
+                        }))
+                        .child(shared("Reload config.toml")),
+                ),
         );
-    }
 
     let section = |title: &'static str, desc: &'static str, control: gpui_kit::Div| {
         div()
@@ -1938,44 +2123,87 @@ fn render_terminal_tab<V: 'static>(
     if let Some(note) = state.status_note.as_ref() {
         body = body.child(render_settings_status(note, state.status_is_error, p));
     }
-    body
-        .child(section(
-            "Cursor Style",
-            "Shape of the terminal cursor in active panes.",
-            cursor_row,
-        ))
-        .child(section(
-            "Pane Padding",
-            "Inner margin around the terminal grid in points.",
-            padding_row,
-        ))
-        .child(section(
-            "Minimum Contrast",
-            "Warn when terminal colors fall below this contrast ratio.",
-            contrast_row,
-        ))
-        .child(section(
-            "Scrollback History",
-            "Maximum history retained by new panes.",
-            scrollback_row,
-        ))
-        .child(section(
-            "Shell Completion",
-            "Tab asks your shell for completion. Suggestions and behavior follow its configuration.",
-            div()
-                .text_size(px(11.5))
-                .text_color(rgb(p.dim))
-                .child(shared("Symbiote passes Tab through to the PTY and does not replace shell completion.")),
-        ))
-        .child(section(
-            "Advanced Configuration",
-            "Import a Ghostty-compatible .conf theme from Appearance. Unsupported options are rejected.",
-            div()
-                .text_size(px(11.5))
-                .text_color(rgb(p.dim))
-                .child(shared("Theme settings are applied from the active workspace and saved with its state.")),
-        ))
-        .into_any_element()
+    body.child(section(
+        "Terminal Profiles",
+        "Switch presets or define [profiles.<name>] entries in config.toml.",
+        profiles_block,
+    ))
+    .child(section(
+        "Cursor Style",
+        "Shape of the terminal cursor in active panes.",
+        cursor_row,
+    ))
+    .child(section(
+        "Cursor Blink",
+        "Blink the cursor while a pane has keyboard focus.",
+        cursor_blink_row,
+    ))
+    .child(section(
+        "Pane Padding",
+        "Inner margin around the terminal grid in points.",
+        padding_row,
+    ))
+    .child(section(
+        "Line Height",
+        "Vertical line spacing multiplier for terminal rows.",
+        line_height_row,
+    ))
+    .child(section(
+        "Background Opacity",
+        "Terminal background opacity over the macOS Liquid Glass backing.",
+        opacity_row,
+    ))
+    .child(section(
+        "Minimum Contrast",
+        "Warn when terminal colors fall below this contrast ratio.",
+        contrast_row,
+    ))
+    .child(section(
+        "Bold Text Uses Bright Colors",
+        "Render bold ANSI colors 0–7 using bright palette slots 8–15.",
+        bold_bright_row,
+    ))
+    .child(section(
+        "Scrollback History",
+        "Maximum history retained by new panes.",
+        scrollback_row,
+    ))
+    .child(section(
+        "Bell Behavior",
+        "How BEL (\\x07) notifications are surfaced in the tab bar.",
+        bell_row,
+    ))
+    .child(section(
+        "Copy on Selection",
+        "Automatically copy selected text to the clipboard on mouse release.",
+        copy_select_row,
+    ))
+    .child(section(
+        "Option Key as Alt (Meta)",
+        "Send Esc+key sequences when holding Option in terminal panes.",
+        option_alt_row,
+    ))
+    .child(section(
+        "Confirm Before Closing Pane",
+        "Prompt for confirmation before closing panes with an active process.",
+        confirm_close_row,
+    ))
+    .child(section(
+        "Start as Login Shell",
+        "Pass -l when spawning new local shells (unless shell_args overrides it).",
+        login_shell_row,
+    ))
+    .child(section(
+        "Wheel Scroll Speed",
+        "Scrollback speed multiplier for mouse wheel and trackpad gestures.",
+        scroll_speed_row,
+    ))
+    .child(section(
+        "TOML Configuration (config.toml)",
+        "Edit this file for shell, environment variables, word separators, and custom profiles.",
+        toml_card,
+    ))
+    .into_any_element()
 }
 
 fn render_settings_status(note: &str, is_error: bool, p: &UiPalette) -> AnyElement {
