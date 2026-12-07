@@ -56,8 +56,40 @@ The optional `auto_reconnect` setting enables SSH ControlMaster-based relogin be
 
 ## Boundaries and troubleshooting
 
-- Remote panes do not make the local `symd` daemon run on the remote host.
-- Symbiote does not currently forward its local daemon socket over SSH.
+- Remote Boxes are still SSH-backed shells managed by the local daemon. They are
+  separate from remote daemon mode, where an SSH tunnel connects clients to a
+  `symd` process running on the server.
+- Remote daemon mode is currently opt-in for CLI, MCP, and the desktop process
+  through environment variables:
+
+  ```sh
+  export SYMBIOTE_SSH_HOST=build.example.com
+  export SYMBIOTE_REMOTE_SOCKET=/home/me/.symbiote/symd.sock
+  # Optional overrides; OpenSSH config handles aliases, ProxyJump, and defaults.
+  export SYMBIOTE_SSH_PORT=22
+  export SYMBIOTE_SSH_IDENTITY_FILE="$HOME/.ssh/build_ed25519"
+  unset SYMBIOTE_SOCKET # explicit local socket selection takes precedence
+  sym list
+  ```
+
+  Install and start the server daemon from the local machine with
+  `sym remote setup --host HOST`, which uploads a matching `symd`, starts it,
+  verifies it over SSH, and can save it as the local default. See
+  [Remote daemon]({{ '/remote-daemon/' | relative_url }}) for the full flow and
+  options. The local client starts an OpenSSH local Unix-socket forward and
+  keeps it alive for the connection. OpenSSH host-key checking is
+  retained; configure non-interactive key/agent authentication and verify the
+  host key before starting an agent or GUI client. `--socket PATH` explicitly
+  selects a local socket and takes precedence over the SSH environment target;
+  `SYMBIOTE_SOCKET` also takes precedence and selects a local socket for clients
+  using the default target.
+- An agent running on the server can use the same remote daemon directly by
+  running `sym`/`sym mcp` there with `SYMBIOTE_SOCKET` set to the server socket.
+  Local and server-side clients then share one workspace, while the local UI
+  observes the same remote agent panes.
+- This gives shell commands the permissions of the remote daemon's OS account;
+  command-manifest validation does not sandbox them. The remote daemon should
+  run as the intended user, not as root.
 - Shell completions, environment variables, and installed tools come from the remote shell.
 - If a connection fails, run `ssh -vv <host>` locally, check the host alias and key permissions, and verify the remote host key.
 - If a password lookup fails, check that your desktop keyring is running and unlocked; remove and re-add the box if you need to update stored credentials.

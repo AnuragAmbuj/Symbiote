@@ -85,6 +85,16 @@ fn sym_with_env(args: &[&str], socket_env: &Path) -> Output {
         .expect("run sym binary")
 }
 
+fn sym_with_remote_env(args: &[&str], socket_env: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_sym"))
+        .args(args)
+        .env("SYMBIOTE_SSH_HOST", "")
+        .env("SYMBIOTE_REMOTE_SOCKET", "/run/user/1000/symd.sock")
+        .env("SYMBIOTE_SOCKET", socket_env)
+        .output()
+        .expect("run sym binary")
+}
+
 #[test]
 fn commands_json_prints_manifest_and_exits_zero() {
     let daemon = MockDaemon::start("commands", |req| match req {
@@ -265,6 +275,89 @@ fn uses_symbiote_socket_env_var_and_reports_unreachable_daemon() {
     assert!(!fail.status.success());
     let stderr = String::from_utf8_lossy(&fail.stderr);
     assert!(stderr.contains("symd"), "{stderr}");
+}
+
+#[test]
+fn explicit_local_socket_overrides_remote_ssh_target() {
+    let daemon = MockDaemon::start("local-overrides-remote", |req| match req {
+        Request::Invoke { invocation } if invocation.command() == "list" => Response::Ok {
+            output: "local target selected".to_string(),
+        },
+        _ => Response::Error {
+            message: "unexpected request".to_string(),
+        },
+    });
+
+    let output = sym_with_remote_env(&["list"], &daemon.socket);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "local target selected"
+    );
+}
+
+#[test]
+fn remote_status_reports_saved_endpoint_and_remote_local_clears_it() {
+    let dir = std::env::temp_dir().join(format!(
+        "sym-cli-remote-config-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let config = dir.join("remote.json");
+    std::fs::write(
+        &config,
+        r#"{"host":"build.example.com","remote_socket":"/home/me/.symbiote/symd.sock","port":2222,"identity_file":null,"ssh_config":null}"#,
+    )
+    .expect("write remote config");
+
+    // The saved host is not reachable from tests, so status must fail while
+    // naming the endpoint and the dropped tunnel instead of silently showing a
+    // local daemon.
+    let status = Command::new(env!("CARGO_BIN_EXE_sym"))
+        .args(["remote", "status"])
+        .env("SYMBIOTE_REMOTE_CONFIG", &config)
+        .output()
+        .expect("run sym binary");
+    assert!(!status.status.success());
+    let stderr = String::from_utf8_lossy(&status.stderr);
+    assert!(stderr.contains("build.example.com"), "{stderr}");
+    assert!(stderr.contains("SSH tunnel"), "{stderr}");
+
+    let local = Command::new(env!("CARGO_BIN_EXE_sym"))
+        .args(["remote", "local"])
+        .env("SYMBIOTE_REMOTE_CONFIG", &config)
+        .output()
+        .expect("run sym binary");
+    assert!(
+        local.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&local.stderr)
+    );
+    assert!(!config.exists(), "remote config was not removed");
+
+    let status = Command::new(env!("CARGO_BIN_EXE_sym"))
+        .args(["remote", "status"])
+        .env("SYMBIOTE_REMOTE_CONFIG", &config)
+        .output()
+        .expect("run sym binary");
+    assert!(String::from_utf8_lossy(&status.stdout).contains("Local daemon is the default target"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn remote_setup_help_prints_its_own_usage() {
+    let out = sym(&["remote", "setup", "--help"]);
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("sym remote setup --host"), "{stdout}");
+    assert!(!stdout.contains("Commands:"), "{stdout}");
 }
 
 #[test]

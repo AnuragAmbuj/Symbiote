@@ -3,6 +3,7 @@
 //! All Unix-socket I/O runs on a dedicated worker thread so typing, scrolling,
 //! and split dragging never stall the GPUI render thread.
 
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{
@@ -12,7 +13,9 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use sym_protocol::{Client, Request, Response, TabId, Theme, WorkspaceSnapshot};
+use sym_protocol::{
+    Client, RemoteFailure, Request, Response, SshTarget, TabId, Theme, WorkspaceSnapshot,
+};
 
 const IDLE_POLL: Duration = Duration::from_millis(24);
 const SUB_HEALTH_POLL: Duration = Duration::from_millis(200);
@@ -135,6 +138,69 @@ fn find_symd_binary() -> PathBuf {
     PathBuf::from("symd")
 }
 
+/// The SSH host when the effective default target is a remote workspace.
+///
+/// This consults the saved endpoint as well as the environment (in the same
+/// precedence order as `Client::connect_default`), so a saved remote endpoint
+/// is never silently replaced by a daemon spawned on this machine. An explicit
+/// local socket (`SYMBIOTE_SOCKET`, `sym remote local`) still resolves to
+/// `None`, which keeps local-daemon usage working.
+fn selected_remote_host() -> Option<String> {
+    let socket_override = std::env::var_os("SYMBIOTE_SOCKET").is_some();
+    let env_host = std::env::var("SYMBIOTE_SSH_HOST").ok();
+    let saved = sym_protocol::configured_default_remote();
+    resolve_remote_host(socket_override, env_host.as_deref(), &saved)
+}
+
+fn resolve_remote_host(
+    socket_override: bool,
+    env_host: Option<&str>,
+    saved: &Result<Option<SshTarget>, io::Error>,
+) -> Option<String> {
+    if socket_override {
+        return None;
+    }
+    if let Some(host) = env_host.filter(|host| !host.trim().is_empty()) {
+        return Some(host.to_string());
+    }
+    match saved {
+        Ok(Some(target)) => Some(target.host.clone()),
+        Ok(None) => None,
+        // A remote endpoint was selected but its config cannot be read; still
+        // remote, so do not fall back to starting a local daemon.
+        Err(_) => Some("the saved remote endpoint".to_string()),
+    }
+}
+
+fn unreachable_remote(host: &str, err: &str) -> String {
+    format!(
+        "remote workspace on {host} is unreachable: {err}; run `sym remote status` to inspect the endpoint, or `sym remote local` to use this machine's daemon"
+    )
+}
+
+/// The status line for a classified remote failure.
+fn remote_failure_status(failure: &RemoteFailure) -> String {
+    match failure {
+        RemoteFailure::TunnelDropped { host, detail } => {
+            format!("SSH tunnel to {host} dropped ({detail}); retrying…")
+        }
+        RemoteFailure::DaemonUnreachable { host, detail } => {
+            format!("remote workspace on {host}: daemon error ({detail}); retrying…")
+        }
+    }
+}
+
+/// Build the status shown after a connection failure.
+fn connection_status(host: Option<&str>, err: &io::Error) -> String {
+    if let Some(failure) = sym_protocol::remote_failure(err) {
+        return remote_failure_status(failure);
+    }
+    match host {
+        Some(host) => unreachable_remote(host, &err.to_string()),
+        None => format!("daemon disconnected: {err}"),
+    }
+}
+
 fn try_spawn_daemon() -> Result<(), String> {
     let bin = find_symd_binary();
     Command::new(&bin)
@@ -146,8 +212,8 @@ fn try_spawn_daemon() -> Result<(), String> {
         .map_err(|e| format!("failed to launch {}: {e}", bin.display()))
 }
 
-fn connect_and_hello() -> Result<(Client, Vec<String>), String> {
-    let mut client = Client::connect_default().map_err(|e| e.to_string())?;
+fn connect_and_hello() -> io::Result<(Client, Vec<String>)> {
+    let mut client = Client::connect_default()?;
     let _ = client.hello("sym-ui");
     let themes = fetch_themes(&mut client);
     Ok((client, themes))
@@ -167,14 +233,21 @@ fn fetch_themes(client: &mut Client) -> Vec<String> {
 struct Subscription {
     writer: Client,
     alive: Arc<AtomicBool>,
+    /// Why the push stream ended, when the error can be classified.
+    failure: Arc<Mutex<Option<RemoteFailure>>>,
 }
 
 fn open_subscription(
     socket: &Path,
+    remote: bool,
     active_tab: Option<TabId>,
     state: Arc<Mutex<DaemonState>>,
 ) -> Option<Subscription> {
-    let mut writer = Client::connect(socket).ok()?;
+    let mut writer = if remote {
+        Client::connect_default().ok()?
+    } else {
+        Client::connect(socket).ok()?
+    };
     let _ = writer.set_read_timeout(Some(Duration::from_secs(2)));
     writer.send(&Request::Subscribe { active_tab }).ok()?;
     let initial = match writer.recv().ok()? {
@@ -189,6 +262,8 @@ fn open_subscription(
     let mut reader = writer.try_clone().ok()?;
     let alive = Arc::new(AtomicBool::new(true));
     let alive_flag = Arc::clone(&alive);
+    let failure: Arc<Mutex<Option<RemoteFailure>>> = Arc::new(Mutex::new(None));
+    let failure_slot = Arc::clone(&failure);
     let _ = std::thread::Builder::new()
         .name("sym-ui-push".to_string())
         .spawn(move || {
@@ -207,14 +282,21 @@ fn open_subscription(
                         });
                     }
                     Ok(_) => {}
-                    Err(_) => {
+                    Err(err) => {
+                        if let Ok(mut slot) = failure_slot.lock() {
+                            *slot = sym_protocol::remote_failure(&err).cloned();
+                        }
                         alive_flag.store(false, Ordering::Relaxed);
                         return;
                     }
                 }
             }
         });
-    Some(Subscription { writer, alive })
+    Some(Subscription {
+        writer,
+        alive,
+        failure,
+    })
 }
 
 fn run_worker(rx: Receiver<WorkerMsg>, state: Arc<Mutex<DaemonState>>) {
@@ -229,43 +311,61 @@ fn run_worker(rx: Receiver<WorkerMsg>, state: Arc<Mutex<DaemonState>>) {
         if let Some(active_sub) = &sub
             && !active_sub.alive.load(Ordering::Relaxed)
         {
+            let failure = active_sub.failure.lock().ok().and_then(|slot| slot.clone());
             sub = None;
             client = None;
             last_rev = 0;
+            let status = match failure {
+                Some(failure) => remote_failure_status(&failure),
+                None => match selected_remote_host() {
+                    Some(host) => format!("remote workspace on {host} disconnected"),
+                    None => "daemon disconnected".to_string(),
+                },
+            };
             publish(&state, |s| {
                 s.connected = false;
-                s.status = "daemon disconnected".into();
+                s.status = status;
                 s.status_is_error = true;
             });
         }
 
         if client.is_none() && last_reconnect.elapsed() >= RECONNECT_INTERVAL {
             last_reconnect = Instant::now();
-            let first_try = connect_and_hello();
-            let attempt = match first_try {
+            let remote_host = selected_remote_host();
+            let attempt = match connect_and_hello() {
                 Ok(ok) => Ok(ok),
-                Err(_) if !spawned_once => {
-                    spawned_once = true;
-                    match try_spawn_daemon() {
-                        Ok(()) => {
-                            let mut connected = Err("starting symd daemon…".to_string());
-                            for _ in 0..15 {
-                                std::thread::sleep(Duration::from_millis(40));
-                                if let Ok(ok) = connect_and_hello() {
-                                    connected = Ok(ok);
-                                    break;
+                // A selected remote workspace is never replaced by a daemon
+                // spawned on this machine. A dropped tunnel and a daemon that
+                // stopped answering are reported differently; `sym remote local`
+                // or `SYMBIOTE_SOCKET` still switches back.
+                Err(err) => match remote_host.as_deref() {
+                    Some(host) => Err(connection_status(Some(host), &err)),
+                    None if !spawned_once => {
+                        spawned_once = true;
+                        match try_spawn_daemon() {
+                            Ok(()) => {
+                                let mut connected = Err(err.to_string());
+                                for _ in 0..15 {
+                                    std::thread::sleep(Duration::from_millis(40));
+                                    if let Ok(ok) = connect_and_hello() {
+                                        connected = Ok(ok);
+                                        break;
+                                    }
                                 }
+                                connected
                             }
-                            connected
+                            Err(spawn_err) => Err(spawn_err),
                         }
-                        Err(spawn_err) => Err(spawn_err),
                     }
-                }
-                Err(err) => Err(err),
+                    None => Err(connection_status(None, &err)),
+                },
             };
             match attempt {
                 Ok((c, themes)) => {
-                    sub = open_subscription(c.socket(), active_tab.clone(), Arc::clone(&state));
+                    let socket = c.socket().to_path_buf();
+                    let remote = Client::default_uses_ssh();
+                    sub =
+                        open_subscription(&socket, remote, active_tab.clone(), Arc::clone(&state));
                     client = Some(c);
                     spawned_once = false;
                     last_rev = 0;
@@ -275,7 +375,11 @@ fn run_worker(rx: Receiver<WorkerMsg>, state: Arc<Mutex<DaemonState>>) {
                         if !themes.is_empty() {
                             s.themes = themes;
                         }
-                        s.status = "connected".into();
+                        s.status = if let Some(host) = Client::default_remote_host() {
+                            format!("connected to remote · {host}")
+                        } else {
+                            "connected".into()
+                        };
                     });
                 }
                 Err(err) => {
@@ -382,12 +486,14 @@ fn run_worker(rx: Receiver<WorkerMsg>, state: Arc<Mutex<DaemonState>>) {
                                     }
                                 }
                                 Err(err) => {
+                                    let status =
+                                        connection_status(selected_remote_host().as_deref(), &err);
                                     client = None;
                                     sub = None;
                                     last_rev = 0;
                                     publish(&state, |s| {
                                         s.connected = false;
-                                        s.status = format!("daemon disconnected: {err}");
+                                        s.status = status;
                                         s.status_is_error = true;
                                     });
                                 }
@@ -423,12 +529,13 @@ fn run_worker(rx: Receiver<WorkerMsg>, state: Arc<Mutex<DaemonState>>) {
                 }
                 Ok(_) => {}
                 Err(err) => {
+                    let status = connection_status(selected_remote_host().as_deref(), &err);
                     client = None;
                     sub = None;
                     last_rev = 0;
                     publish(&state, |s| {
                         s.connected = false;
-                        s.status = format!("daemon disconnected: {err}");
+                        s.status = status;
                         s.status_is_error = true;
                     });
                 }
@@ -442,6 +549,86 @@ mod tests {
     use super::*;
     use std::os::unix::net::UnixListener;
     use sym_protocol::{read_frame, write_frame};
+
+    fn target(host: &str) -> SshTarget {
+        SshTarget {
+            host: host.to_string(),
+            remote_socket: PathBuf::from("/home/me/.symbiote/symd.sock"),
+            port: None,
+            identity_file: None,
+            ssh_config: None,
+        }
+    }
+
+    #[test]
+    fn saved_remote_endpoint_blocks_local_daemon_spawn() {
+        // The saved endpoint selects a remote workspace even when no SSH env
+        // vars are set, so the UI must not fall back to a local daemon.
+        let saved: Result<Option<SshTarget>, io::Error> = Ok(Some(target("build.example.com")));
+        assert_eq!(
+            resolve_remote_host(false, None, &saved).as_deref(),
+            Some("build.example.com")
+        );
+    }
+
+    #[test]
+    fn explicit_local_socket_and_local_default_still_use_local_daemon() {
+        let saved: Result<Option<SshTarget>, io::Error> = Ok(Some(target("build.example.com")));
+        assert_eq!(resolve_remote_host(true, None, &saved), None);
+
+        let none: Result<Option<SshTarget>, io::Error> = Ok(None);
+        assert_eq!(resolve_remote_host(false, None, &none), None);
+        assert_eq!(resolve_remote_host(false, Some("   "), &none), None);
+    }
+
+    #[test]
+    fn ssh_environment_host_beats_saved_endpoint() {
+        let saved: Result<Option<SshTarget>, io::Error> = Ok(Some(target("saved.example.com")));
+        assert_eq!(
+            resolve_remote_host(false, Some("env.example.com"), &saved).as_deref(),
+            Some("env.example.com")
+        );
+    }
+
+    #[test]
+    fn unreadable_saved_endpoint_is_treated_as_remote() {
+        let saved: Result<Option<SshTarget>, io::Error> =
+            Err(io::Error::new(io::ErrorKind::InvalidData, "bad config"));
+        assert!(resolve_remote_host(false, None, &saved).is_some());
+    }
+
+    #[test]
+    fn unreachable_remote_reports_host_and_how_to_switch_back() {
+        let message = unreachable_remote("build.example.com", "ssh exited 255");
+        assert!(message.contains("build.example.com"));
+        assert!(message.contains("unreachable"));
+        assert!(message.contains("sym remote local"));
+    }
+
+    #[test]
+    fn a_dropped_tunnel_and_a_dead_daemon_get_different_statuses() {
+        let dropped = io::Error::new(
+            io::ErrorKind::ConnectionAborted,
+            RemoteFailure::TunnelDropped {
+                host: "build.example.com".into(),
+                detail: "OpenSSH exited with exit status 255".into(),
+            },
+        );
+        let status = connection_status(Some("build.example.com"), &dropped);
+        assert!(status.contains("SSH tunnel"), "{status}");
+        assert!(status.contains("retrying"), "{status}");
+
+        let dead = io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            RemoteFailure::DaemonUnreachable {
+                host: "build.example.com".into(),
+                detail: "the daemon closed the socket".into(),
+            },
+        );
+        let status = connection_status(Some("build.example.com"), &dead);
+        assert!(status.contains("daemon error"), "{status}");
+        assert!(!status.contains("tunnel"), "{status}");
+    }
 
     #[test]
     fn open_subscription_falls_back_cleanly_on_error_response() {
@@ -460,7 +647,7 @@ mod tests {
             let _ = write_frame(&mut stream, &payload);
         });
         let state = Arc::new(Mutex::new(DaemonState::default()));
-        assert!(open_subscription(&sock, None, Arc::clone(&state)).is_none());
+        assert!(open_subscription(&sock, false, None, Arc::clone(&state)).is_none());
         let _ = handle.join();
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -505,7 +692,8 @@ mod tests {
         });
 
         let state = Arc::new(Mutex::new(DaemonState::default()));
-        let mut sub = open_subscription(&sock, None, Arc::clone(&state)).expect("subscribed");
+        let mut sub =
+            open_subscription(&sock, false, None, Arc::clone(&state)).expect("subscribed");
         sub.writer
             .send(&Request::SetSubscriptionTab {
                 active_tab: Some(TabId("tab-9".into())),

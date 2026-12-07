@@ -3,12 +3,9 @@
 //! with every terminal and multiplexer action a human performs.
 
 use std::io::{BufRead, Write};
-use std::path::PathBuf;
 
 use serde_json::{Value, json};
-use sym_protocol::{
-    COMMANDS, Client, CommandSpec, Invocation, Request, Response, manifest::ArgKind,
-};
+use sym_protocol::{COMMANDS, CommandSpec, Invocation, Request, Response, manifest::ArgKind};
 
 /// Convert a dotted manifest command name (`pane.split`) to a valid MCP tool name (`sym_pane_split`).
 pub fn tool_name(command: &str) -> String {
@@ -271,11 +268,6 @@ fn write_json_line<W: Write + ?Sized>(writer: &mut W, value: &Value) -> Result<(
     let encoded = serde_json::to_string(value).map_err(|err| err.to_string())?;
     writeln!(writer, "{encoded}").map_err(|err| err.to_string())?;
     writer.flush().map_err(|err| err.to_string())
-}
-
-pub fn connect_for_mcp(socket: Option<PathBuf>) -> Result<Client, String> {
-    let path = socket.unwrap_or_else(sym_protocol::default_socket_path);
-    Client::connect(&path).map_err(|err| err.to_string())
 }
 
 #[cfg(test)]

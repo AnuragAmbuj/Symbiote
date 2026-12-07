@@ -6,15 +6,14 @@
 //! the point: the command surface *is* the feature surface.
 
 mod mcp;
+mod remote_setup;
 
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use sym_protocol::{
-    COMMANDS, Client, CommandSpec, Invocation, Request, Response, default_socket_path, into_output,
-};
+use sym_protocol::{COMMANDS, Client, CommandSpec, Invocation, Request, Response, into_output};
 
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -30,6 +29,11 @@ enum ParsedCli {
     Help,
     Version,
     Skill,
+    RemoteUsage,
+    RemoteSetup(remote_setup::Options),
+    RemoteLocal,
+    RemoteStatus,
+    RemoteStop,
     Mcp {
         socket: Option<PathBuf>,
     },
@@ -59,11 +63,64 @@ where
                 let _ = write!(out, "{}", mcp::render_skill_markdown());
                 Ok(())
             }
+            ParsedCli::RemoteUsage => {
+                writeln!(out, "{}", remote_setup::USAGE).map_err(|err| err.to_string())
+            }
+            ParsedCli::RemoteSetup(options) => remote_setup::run(options, out),
+            ParsedCli::RemoteLocal => {
+                sym_protocol::clear_default_remote()
+                    .map_err(|err| format!("cannot clear remote endpoint: {err}"))?;
+                writeln!(out, "Using the local Symbiote daemon by default.")
+                    .map_err(|err| err.to_string())
+            }
+            ParsedCli::RemoteStatus => {
+                if let Some(target) = sym_protocol::default_remote_target()
+                    .map_err(|err| format!("cannot read remote endpoint: {err}"))?
+                {
+                    let mut client = Client::connect_ssh(&target).map_err(|err| err.to_string())?;
+                    let response = client
+                        .hello("sym-remote-status")
+                        .map_err(|err| err.to_string())?;
+                    let Response::Welcome { pid, version, .. } = response else {
+                        return Err(format!(
+                            "unexpected response from remote daemon: {response:?}"
+                        ));
+                    };
+                    writeln!(
+                        out,
+                        "Remote daemon ready: {}:{} · {version} · pid {pid}",
+                        target.host,
+                        target.remote_socket.display()
+                    )
+                    .map_err(|err| err.to_string())?;
+                } else {
+                    writeln!(out, "Local daemon is the default target.")
+                        .map_err(|err| err.to_string())?;
+                }
+                Ok(())
+            }
+            ParsedCli::RemoteStop => {
+                let target = sym_protocol::default_remote_target()
+                    .map_err(|err| format!("cannot read remote endpoint: {err}"))?
+                    .ok_or_else(|| {
+                        "no remote endpoint selected; run `sym remote setup --host HOST` first"
+                            .to_string()
+                    })?;
+                let mut client = Client::connect_ssh(&target).map_err(|err| err.to_string())?;
+                match client.shutdown().map_err(|err| err.to_string())? {
+                    Response::Ok { output } => {
+                        writeln!(out, "{output}").map_err(|err| err.to_string())
+                    }
+                    response => Err(format!(
+                        "unexpected response while stopping remote daemon: {response:?}"
+                    )),
+                }
+            }
             ParsedCli::Mcp { socket } => {
                 let stdin = io::stdin();
                 let mut reader = stdin.lock();
+                let mut client = connect(socket)?;
                 mcp::serve_stdio(&mut reader, out, |req| {
-                    let mut client = mcp::connect_for_mcp(socket.clone())?;
                     client.call(req).map_err(|err| err.to_string())
                 })
             }
@@ -93,6 +150,17 @@ where
 }
 
 fn parse_cli(argv: &[String], json: &mut bool) -> Result<ParsedCli, String> {
+    // `remote setup` owns its own flags; the global `--help`/`--socket` handling
+    // below must not consume them first.
+    if argv.first().map(String::as_str) == Some("remote")
+        && argv.get(1).map(String::as_str) == Some("setup")
+        && argv[2..]
+            .iter()
+            .any(|word| word == "--help" || word == "-h" || word == "help")
+    {
+        return Ok(ParsedCli::RemoteUsage);
+    }
+
     let mut socket: Option<PathBuf> = None;
     let mut rest: Vec<String> = Vec::new();
     let mut index = 0;
@@ -142,6 +210,27 @@ fn parse_cli(argv: &[String], json: &mut bool) -> Result<ParsedCli, String> {
     if head == "skill" {
         return Ok(ParsedCli::Skill);
     }
+    if head == "remote" && rest.get(1).is_some_and(|word| word == "setup") {
+        if rest[2..]
+            .iter()
+            .any(|word| word == "--help" || word == "-h" || word == "help")
+        {
+            return Ok(ParsedCli::RemoteUsage);
+        }
+        return parse_remote_setup(&rest[2..]).map(ParsedCli::RemoteSetup);
+    }
+    if head == "remote" {
+        match rest.get(1).map(String::as_str) {
+            Some("local") => return Ok(ParsedCli::RemoteLocal),
+            Some("status") | None => return Ok(ParsedCli::RemoteStatus),
+            Some("stop") => return Ok(ParsedCli::RemoteStop),
+            Some(other) => {
+                return Err(format!(
+                    "unknown remote command `{other}`; use `sym remote --help`"
+                ));
+            }
+        }
+    }
     let (command, consumed) = resolve(&head, &rest[1..])
         .ok_or_else(|| format!("`{head}` is not a command; `sym commands` lists them"))?;
     let trailing = &rest[1 + consumed..];
@@ -153,6 +242,78 @@ fn parse_cli(argv: &[String], json: &mut bool) -> Result<ParsedCli, String> {
 
     let invocation = Invocation::new(command.name, args).map_err(|err| err.to_string())?;
     Ok(ParsedCli::Invoke { socket, invocation })
+}
+
+fn parse_remote_setup(words: &[String]) -> Result<remote_setup::Options, String> {
+    let mut host = None;
+    let mut socket = None;
+    let mut binary = None;
+    let mut port = None;
+    let mut identity_file = None;
+    let mut ssh_config = None;
+    let mut install_dir = None;
+    let mut select = true;
+    let mut no_start = false;
+    let mut index = 0;
+    while index < words.len() {
+        let flag = &words[index];
+        index += 1;
+        let (name, inline) = match flag.strip_prefix("--") {
+            Some(rest) => match rest.split_once('=') {
+                Some((name, value)) => (name, Some(value.to_string())),
+                None => (rest, None),
+            },
+            None => {
+                return Err(format!(
+                    "unexpected `{flag}`; use `sym remote setup --help`"
+                ));
+            }
+        };
+        if name == "select" {
+            select = true;
+            continue;
+        }
+        if name == "no-select" {
+            select = false;
+            continue;
+        }
+        if name == "no-start" {
+            no_start = true;
+            continue;
+        }
+        let value = match inline {
+            Some(value) => value,
+            None => next(words, &mut index, &format!("--{name}"))?,
+        };
+        match name {
+            "host" => host = Some(value),
+            "remote-socket" => socket = Some(PathBuf::from(value)),
+            "binary" => binary = Some(PathBuf::from(value)),
+            "port" => {
+                port = Some(
+                    value
+                        .parse::<u16>()
+                        .map_err(|err| format!("invalid SSH port `{value}`: {err}"))?,
+                )
+            }
+            "identity-file" => identity_file = Some(PathBuf::from(value)),
+            "ssh-config" => ssh_config = Some(PathBuf::from(value)),
+            "install-dir" => install_dir = Some(PathBuf::from(value)),
+            other => return Err(format!("unknown remote setup option `--{other}`")),
+        }
+    }
+    let host = host.ok_or_else(|| "remote setup needs --host HOST".to_string())?;
+    Ok(remote_setup::Options {
+        host,
+        socket,
+        binary,
+        port,
+        identity_file,
+        ssh_config,
+        install_dir,
+        select,
+        no_start,
+    })
 }
 
 fn render_response(response: Response, json: bool, out: &mut dyn Write) -> Result<(), String> {
@@ -197,8 +358,10 @@ fn render_response(response: Response, json: bool, out: &mut dyn Write) -> Resul
 }
 
 fn connect(socket: Option<PathBuf>) -> Result<Client, String> {
-    let path = socket.unwrap_or_else(default_socket_path);
-    Client::connect(&path).map_err(|err| err.to_string())
+    match socket {
+        Some(path) => Client::connect(&path).map_err(|err| err.to_string()),
+        None => Client::connect_default().map_err(|err| err.to_string()),
+    }
 }
 
 fn next(argv: &[String], index: &mut usize, flag: &str) -> Result<String, String> {
@@ -286,6 +449,18 @@ fn write_help(out: &mut dyn Write) {
     let _ = writeln!(
         out,
         "`sym commands --json` prints the manifest; `sym mcp` starts a stdio MCP server; `sym skill` prints the agent skill."
+    );
+    let _ = writeln!(
+        out,
+        "Remote daemon: set SYMBIOTE_SSH_HOST and SYMBIOTE_REMOTE_SOCKET (plus optional SYMBIOTE_SSH_PORT / SYMBIOTE_SSH_IDENTITY_FILE)."
+    );
+    let _ = writeln!(
+        out,
+        "Install/start remote daemon: `sym remote setup --host HOST [--remote-socket PATH] [--binary PATH] [--install-dir PATH]`."
+    );
+    let _ = writeln!(
+        out,
+        "Manage default target: `sym remote status` or `sym remote local`."
     );
 }
 

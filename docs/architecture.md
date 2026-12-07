@@ -11,7 +11,7 @@ Symbiote is organized around one rule: the terminal workspace belongs to a backg
 
 <div class="diagram" role="img" aria-label="Desktop app, CLI, and agents connect through a shared protocol to symd, which owns workspaces and pseudo-terminals">
   <div class="diagram-clients"><span>Desktop UI</span><span><code>sym</code> CLI</span><span>Agents / MCP</span></div>
-  <div class="diagram-wire"><span>manifest/v1 · local Unix socket</span></div>
+  <div class="diagram-wire"><span>manifest/v1 · local socket or SSH-forwarded Unix socket</span></div>
   <div class="diagram-daemon"><strong><code>symd</code></strong><span>spaces · tabs · panes · state</span></div>
   <div class="diagram-wire"><span>one real PTY per local pane</span></div>
   <div class="diagram-clients diagram-shells"><span>your shell</span><span>your tools</span><span>SSH process</span></div>
@@ -21,7 +21,7 @@ Symbiote is organized around one rule: the terminal workspace belongs to a backg
 
 `symd` owns workspace state, terminal grids, and the pseudo-terminal (PTY) process for each local pane. The app paints terminal snapshots and sends input or commands. The daemon continues running when the UI window closes, and a later client can reconnect to the same workspace.
 
-The default socket is `$XDG_RUNTIME_DIR/symbiote/symd.sock` when `XDG_RUNTIME_DIR` is set, otherwise `~/.symbiote/symd.sock`. Set `SYMBIOTE_SOCKET` to use a different socket path. The socket is local to the current user; Symbiote does not expose a network listener for this protocol.
+The default socket is `$XDG_RUNTIME_DIR/symbiote/symd.sock` when `XDG_RUNTIME_DIR` is set, otherwise `~/.symbiote/symd.sock`. Set `SYMBIOTE_SOCKET` to use a different local socket path. Symbiote does not expose a network listener for this protocol. A client can instead opt into SSH forwarding by setting `SYMBIOTE_SSH_HOST` and `SYMBIOTE_REMOTE_SOCKET`; it uses OpenSSH to map a private local Unix socket to the remote daemon socket.
 
 ## One protocol, several clients
 
@@ -39,7 +39,7 @@ Themes use a Ghostty-compatible configuration format with Symbiote-specific `[ui
 
 Workspace state is saved locally and restored at daemon startup. By default the state file is `~/.symbiote/state.json`; `SYMBIOTE_STATE` can override it. Live PTY processes exist for the lifetime of the daemon and operating-system session. A machine restart ends those processes; persistence does not turn a local shell into a remote job runner.
 
-Remote Boxes use SSH to start a remote shell process, but the controlling workspace daemon remains local. See [Remote Boxes]({{ '/remote-boxes/' | relative_url }}) for the boundary and setup steps.
+Remote Boxes use SSH to start a remote shell process, but the controlling workspace daemon remains local. Remote daemon mode is distinct: `symd` runs on the server, local clients reach it over SSH, and server-side agents can use their local `sym`/MCP client against the same daemon socket. See [Remote Boxes]({{ '/remote-boxes/' | relative_url }}) for setup and security details.
 
 ## Project modules
 
