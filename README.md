@@ -48,7 +48,11 @@
 ## Requirements
 
 macOS 13 or newer, or Linux with X11/Wayland, plus a Rust toolchain (edition
-2024, so Rust 1.85 or newer; developed on 1.100). Windows is out of scope.
+2024, so Rust 1.85 or newer; developed on 1.100). Windows support is planned for a future release.
+
+## Official builds
+
+Official release builds are currently available for **macOS** (Apple Silicon and Intel) and **Linux** (Ubuntu x86-64 and ARM64). Windows builds are not yet available.
 
 ## Install a release
 
@@ -88,11 +92,11 @@ Start the daemon. It listens on `$XDG_RUNTIME_DIR/symbiote/symd.sock`, or on
 Then talk to it from anywhere:
 
     sym list                       # spaces, tabs, panes and agent states
-    sym split --dir down           # split the focused pane (up/down/left/right)
-    sym send --pane pane-2 "cargo test"
-    sym send_keys --pane pane-2 enter
-    sym wait --pane pane-2 --idle-ms 500 --timeout-ms 10000
-    sym dump --pane pane-2         # read the screen back
+    sym pane.split --dir down      # split the focused pane (up/down/left/right)
+    sym pane.send --pane pane-2 --text "cargo test"
+    sym pane.send_keys --pane pane-2 --keys enter
+    sym pane.wait --pane pane-2 --pattern "test result" --timeout_ms 60000
+    sym pane.dump --pane pane-2    # read the screen back
     sym commands --json            # the whole manifest, for an agent or a script
     sym mcp                        # stdio JSON-RPC 2.0 MCP server (sym_<cmd> tools)
     sym skill                      # print generated Markdown skill reference
@@ -192,12 +196,15 @@ Install and start `symd` on the server from the local machine with one command:
 
     sym remote setup --host build.example.com
 
-This uploads a matching `symd` to `~/.local/bin`, starts it at
+This uploads a matching `symd` to `~/.local/bin`, installs a systemd user unit
+(Linux) or launchd LaunchAgent (macOS) that starts and supervises it at
 `~/.symbiote/symd.sock`, verifies the daemon through OpenSSH, and saves the
 endpoint as the local default for `sym`, `sym mcp`, and the desktop app. Use
 `--binary PATH` to install a cross-built daemon, `--no-start` to upload only,
-and `--no-select` to leave the local daemon as the default. Check or change the
-saved target with `sym remote status` and `sym remote local`.
+and `--no-select` to leave the local daemon as the default. Manage the
+supervised daemon with `sym remote start`, `sym remote stop`, `sym remote
+restart`, and `sym remote logs`; check or change the saved target with
+`sym remote status` and `sym remote local`.
 
 The endpoint can also come from the environment for one process:
 
@@ -224,8 +231,9 @@ workspace. Remote shells run with the remote daemon account's permissions; use
 an unprivileged account and review [the security model](docs/security.md).
 
 A saved endpoint is visible in the desktop app's connection status. There is no
-in-app server picker yet, the remote daemon is not supervised across reboots,
-and the uploaded binary must match the server's OS and architecture. See the
+in-app server picker yet; the daemon is supervised by the server's systemd user
+manager or launchd, and the uploaded binary must match the server's OS and
+architecture. See the
 [remote daemon guide](docs/remote-daemon.md) for setup, the saved-endpoint
 format, and scope. `scripts/test-remote-setup.sh` exercises the whole flow
 against a throwaway local `sshd`, so end-to-end behavior can be tested without
@@ -238,7 +246,8 @@ a public server.
 - [ ] Live interactive desktop verification (`Tab` autocomplete, drag-reorder tabs/spaces/groups, split divider dragging, `⌘←/→/↑/↓` & Linux `Ctrl+Shift+Arrows`, live SSH Remote Boxes)
 - [ ] Verify `.github/workflows/ci.yml` on Ubuntu and macOS
 - [ ] Saved remote-daemon profiles and a UI endpoint picker
-- [ ] Supported remote `symd` installation and lifecycle workflow
+- [x] Supervised remote `symd` lifecycle (systemd user unit / launchd) with stop, restart, and logs
 - [ ] Live SSH integration coverage and broader OpenSSH/socket-path testing
 - [ ] Guided server-side agent setup for CLI, MCP, and hooks
 - [ ] Signed/notarized macOS packages and Homebrew distribution
+- [ ] Windows support (ConPTY transport and official Windows builds)

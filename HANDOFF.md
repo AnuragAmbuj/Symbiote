@@ -11,12 +11,15 @@
 > daemon and remote agents” and `docs/remote-boxes.md` for setup/security.
 >
 > **Saved endpoint and server install (implemented):** `sym remote setup --host
-> HOST` uploads a matching `symd` to `~/.local/bin`, starts it at
+> HOST` uploads a matching `symd` to `~/.local/bin`, installs a systemd user unit
+> (Linux) or launchd LaunchAgent (macOS) that supervises it at
 > `~/.symbiote/symd.sock`, verifies the daemon with a `Hello` handshake, and saves
 > the endpoint to `~/.config/symbiote/remote.json` (mode `0600`). `sym remote
-> status` and `sym remote local` inspect and clear it, and the desktop app shows
-> the remote host in its connection status. `scripts/test-remote-setup.sh`
-> exercises the flow against a throwaway local `sshd`. The command stays local to
+> start`, `sym remote stop`, `sym remote restart`, and `sym remote logs` manage
+> the supervised daemon; `sym remote status` and `sym remote local` inspect and
+> clear the saved endpoint, and the desktop app shows the remote host in its
+> connection status. `scripts/test-remote-setup.sh` exercises the flow against a
+> throwaway local `sshd` and launchd on macOS. The command stays local to
 > `sym` (it is not in the daemon manifest) because it uploads and starts a binary
 > on another machine. The tunnel runs with OpenSSH keepalives
 > (`ServerAliveInterval=15`, `ServerAliveCountMax=3`), and clients report a
@@ -24,8 +27,7 @@
 >
 > **Known next steps:** add an in-app server picker/profile editor instead of
 > CLI/environment selection; integrate Remote Box records with remote-daemon
-> endpoints where appropriate; add a supervised daemon lifecycle (service file,
-> restart) instead of `nohup`; test SSH forwarding across supported OpenSSH
+> endpoints where appropriate; test SSH forwarding across supported OpenSSH
 > versions and remote socket path conventions; build remote-agent setup that
 > installs or configures CLI/MCP/hooks on the server. The forwarding currently
 > requires an absolute remote socket path without whitespace or `:` and existing
