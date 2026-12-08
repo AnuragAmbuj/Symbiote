@@ -127,6 +127,13 @@ build_linux() {
     echo "docker CLI not found in PATH." >&2
     exit 1
   fi
+  if [[ -z "${DOCKER_HOST:-}" ]]; then
+    local ctx_host
+    ctx_host="$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null || true)"
+    if [[ -n "$ctx_host" ]]; then
+      export DOCKER_HOST="$ctx_host"
+    fi
+  fi
   local docker_cfg_tmp=""
   local docker_cfg="${DOCKER_CONFIG:-}"
   if [[ -z "$docker_cfg" ]] && ! command -v docker-credential-osxkeychain >/dev/null 2>&1; then
