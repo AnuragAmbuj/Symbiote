@@ -9,7 +9,7 @@ section: terminal workspace
   <section class="hero-wrap">
     <div class="hero-copy">
       <div class="hero-brand-row">
-        <span class="eyebrow"><span class="status-dot"></span> v0.2.0 · macOS + Linux · MIT</span>
+        <span class="eyebrow"><span class="status-dot"></span> v0.2.1 · macOS + Linux · MIT</span>
       </div>
       <h1>The terminal that <span>remembers the work.</span></h1>
       <p class="hero-lead">Symbiote keeps your spaces, Safari-style tab groups, real pseudo-terminals, and agent state alive inside a background daemon. Reopen the desktop app anytime, script it from the CLI, or run the workspace on a remote host over SSH.</p>

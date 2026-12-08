@@ -25,7 +25,7 @@ No. Manifest validation limits which daemon commands a client can request; it is
 
 ## Which operating systems and architectures are supported?
 
-The project targets macOS 13 or newer and Linux desktop environments using X11 or Wayland. The published `v0.2.0` release has Apple Silicon and Intel macOS bundles and Ubuntu x86-64 and ARM64 tarballs. Windows support is planned, but no official Windows build is available yet. The current daemon transport and PTY implementation use Unix-domain sockets. See [Installation]({{ '/installation/' | relative_url }}) for dependencies and package details.
+The project targets macOS 13 or newer and Linux desktop environments using X11 or Wayland. The published `v0.2.1` release has Apple Silicon and Intel macOS bundles and Ubuntu x86-64 and ARM64 tarballs. Windows support is planned, but no official Windows build is available yet. The current daemon transport and PTY implementation use Unix-domain sockets. See [Installation]({{ '/installation/' | relative_url }}) for dependencies and package details.
 
 ## Is the macOS app signed?
 

@@ -6938,7 +6938,7 @@ dependencies = [
 
 [[package]]
 name = "sym-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde_json",
  "sym-protocol",
@@ -6946,7 +6946,7 @@ dependencies = [
 
 [[package]]
 name = "sym-protocol"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -6955,7 +6955,7 @@ dependencies = [
 
 [[package]]
 name = "sym-ui"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "gpui-kit",
  "serde_json",
@@ -6964,7 +6964,7 @@ dependencies = [
 
 [[package]]
 name = "symd"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "alacritty_terminal",
  "libc",

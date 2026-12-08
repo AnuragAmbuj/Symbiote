@@ -6,7 +6,7 @@ permalink: /installation/
 
 # Install Symbiote
 
-The [v0.1.0 GitHub Release](https://github.com/AnuragAmbuj/Symbiote/releases/tag/v0.2.0)
+The [v0.2.1 GitHub Release](https://github.com/AnuragAmbuj/Symbiote/releases/tag/v0.2.1)
 includes packages for Apple Silicon macOS, Intel macOS, Ubuntu x86-64, and
 Ubuntu ARM64. Check the [releases page](https://github.com/AnuragAmbuj/Symbiote/releases)
 for newer assets. The release includes unsigned macOS app bundles and Linux

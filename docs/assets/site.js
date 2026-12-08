@@ -254,7 +254,7 @@
         { text: "Remote symd is ready (systemd user unit symbiote-symd.service).", tone: "ok" },
         { text: "Remote endpoint: SYMBIOTE_SSH_HOST=build.example.com SYMBIOTE_REMOTE_SOCKET=/home/me/.symbiote/symd.sock", tone: "out" },
         { text: "$ sym remote logs --lines 2" },
-        { text: "symd 0.2.0 listening on /home/me/.symbiote/symd.sock", tone: "ok" },
+        { text: "symd 0.2.1 listening on /home/me/.symbiote/symd.sock", tone: "ok" },
         { text: "$ ", cursor: true }
       ]
     }
