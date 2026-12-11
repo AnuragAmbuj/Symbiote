@@ -194,8 +194,17 @@ pub fn generate_skill_markdown() -> String {
     out
 }
 
-/// Install the hook script, `SKILL.md`, and configure all detected agents in one click.
-pub fn connect_all_detected(home: &Path) -> Result<Vec<String>, String> {
+fn resolve_sym_bin() -> String {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("sym")))
+        .filter(|p| p.is_file())
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "sym".to_string())
+}
+
+/// Write/refresh `~/.symbiote/hooks/sym-agent-hook.sh` and `sym-bin`.
+pub fn install_hook_files(home: &Path) -> Result<(PathBuf, String), String> {
     let hook_path = home.join(".symbiote/hooks/sym-agent-hook.sh");
     if let Some(parent) = hook_path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("create hooks dir: {e}"))?;
@@ -208,19 +217,31 @@ pub fn connect_all_detected(home: &Path) -> Result<Vec<String>, String> {
             .map_err(|e| format!("make hook executable {}: {e}", hook_path.display()))?;
     }
 
+    let sym_bin = resolve_sym_bin();
+    let sym_bin_path = Path::new(&sym_bin);
+    if sym_bin_path.is_absolute() && sym_bin_path.is_file() {
+        let _ = std::fs::write(home.join(".symbiote/hooks/sym-bin"), format!("{sym_bin}\n"));
+    }
+    Ok((hook_path, sym_bin))
+}
+
+/// Keep installed hook scripts in sync on app startup after setup has completed.
+pub fn sync_installed_hooks(home: &Path) {
+    if setup_marker_path(home).exists() || home.join(".symbiote/hooks/sym-agent-hook.sh").exists() {
+        let _ = install_hook_files(home);
+    }
+}
+
+/// Install the hook script, `SKILL.md`, and configure all detected agents in one click.
+pub fn connect_all_detected(home: &Path) -> Result<Vec<String>, String> {
+    let (hook_path, sym_bin) = install_hook_files(home)?;
+
     let skill_path = home.join(".agents/skills/symbiote-terminal/SKILL.md");
     if let Some(parent) = skill_path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("create skill dir: {e}"))?;
     }
     std::fs::write(&skill_path, generate_skill_markdown())
         .map_err(|e| format!("write skill: {e}"))?;
-
-    let sym_bin = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join("sym")))
-        .filter(|p| p.is_file())
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|| "sym".to_string());
 
     let mut connected = Vec::new();
     for agent in detect_agents(home) {
@@ -297,6 +318,27 @@ fn merge_mcp_entry(root: &mut Value, sym_bin: &str) {
     }
 }
 
+fn upsert_hook_event(
+    hooks_map: &mut serde_json::Map<String, Value>,
+    event: &str,
+    matcher: Option<&str>,
+    hook_cmd: &str,
+) {
+    let sym_entry = if let Some(m) = matcher {
+        json!({ "matcher": m, "hooks": [{ "type": "command", "command": hook_cmd }] })
+    } else {
+        json!({ "hooks": [{ "type": "command", "command": hook_cmd }] })
+    };
+    let mut entries = hooks_map
+        .get(event)
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    entries.retain(|item| !item.to_string().contains("sym-agent-hook.sh"));
+    entries.push(sym_entry);
+    hooks_map.insert(event.to_string(), Value::Array(entries));
+}
+
 fn merge_claude_settings(path: &Path, hook_path: &Path, sym_bin: &str) -> Result<(), String> {
     let mut root = read_json_obj(path)?;
     merge_mcp_entry(&mut root, sym_bin);
@@ -308,18 +350,18 @@ fn merge_claude_settings(path: &Path, hook_path: &Path, sym_bin: &str) -> Result
         .or_insert_with(|| json!({}));
     if let Some(map) = hooks.as_object_mut() {
         for (event, matcher) in [
+            ("UserPromptSubmit", None),
             ("PreToolUse", Some("*")),
             ("PostToolUse", Some("*")),
+            ("PostToolUseFailure", Some("*")),
+            ("PermissionRequest", None),
             ("Notification", None),
             ("Stop", None),
+            ("SubagentStop", None),
+            ("SessionStart", None),
             ("SessionEnd", None),
         ] {
-            let entry = if let Some(m) = matcher {
-                json!([{ "matcher": m, "hooks": [{ "type": "command", "command": hook_cmd }] }])
-            } else {
-                json!([{ "hooks": [{ "type": "command", "command": hook_cmd }] }])
-            };
-            map.insert(event.to_string(), entry);
+            upsert_hook_event(map, event, matcher, &hook_cmd);
         }
     }
     write_json_pretty(path, &root)
@@ -335,11 +377,17 @@ fn merge_gemini_settings(path: &Path, hook_path: &Path, sym_bin: &str) -> Result
         .entry("hooks")
         .or_insert_with(|| json!({}));
     if let Some(map) = hooks.as_object_mut() {
-        for event in ["BeforeTool", "AfterTool", "Notification", "SessionEnd"] {
-            map.insert(
-                event.to_string(),
-                json!([{ "hooks": [{ "type": "command", "command": hook_cmd }] }]),
-            );
+        for event in [
+            "BeforeAgent",
+            "AfterAgent",
+            "BeforeModel",
+            "AfterModel",
+            "BeforeTool",
+            "AfterTool",
+            "Notification",
+            "SessionEnd",
+        ] {
+            upsert_hook_event(map, event, None, &hook_cmd);
         }
     }
     write_json_pretty(path, &root)
@@ -364,7 +412,7 @@ mod tests {
         std::fs::create_dir_all(base.join(".config/opencode")).unwrap();
         std::fs::write(
             base.join(".claude/settings.json"),
-            r#"{"theme":"dark","mcpServers":{"other":{"command":"x"}}}"#,
+            r#"{"theme":"dark","hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"other-hook"}]}]},"mcpServers":{"other":{"command":"x"}}}"#,
         )
         .unwrap();
 
@@ -393,6 +441,8 @@ mod tests {
         assert_eq!(claude["mcpServers"]["other"]["command"], "x");
         assert_eq!(claude["mcpServers"]["symbiote"]["args"][0], "mcp");
         assert!(claude["hooks"]["PreToolUse"].is_array());
+        assert!(claude["hooks"]["UserPromptSubmit"].is_array());
+        assert_eq!(claude["hooks"]["SessionStart"].as_array().unwrap().len(), 2);
         assert!(
             base.join(".agents/skills/symbiote-terminal/SKILL.md")
                 .is_file()

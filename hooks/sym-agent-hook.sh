@@ -132,17 +132,26 @@ find_sym() {
     printf '%s\n' "$SYM_BIN"
     return 0
   fi
+  local script_dir repo_root candidate saved_bin
+  script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  if [ -f "${script_dir}/sym-bin" ]; then
+    saved_bin="$(head -n 1 "${script_dir}/sym-bin" 2>/dev/null || true)"
+    if [ -n "$saved_bin" ] && [ -x "$saved_bin" ]; then
+      printf '%s\n' "$saved_bin"
+      return 0
+    fi
+  fi
   if command -v sym >/dev/null 2>&1; then
     command -v sym
     return 0
   fi
-  local script_dir repo_root candidate
-  script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   repo_root="$(cd "${script_dir}/.." && pwd)"
   for candidate in \
+    "${HOME:-}/.local/bin/sym" \
     "${HOME:-}/.cargo/bin/sym" \
     "/usr/local/bin/sym" \
     "/opt/homebrew/bin/sym" \
+    "/Applications/Symbiote.app/Contents/MacOS/sym" \
     "${repo_root}/target/debug/sym" \
     "${repo_root}/target/release/sym"
   do

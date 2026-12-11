@@ -472,6 +472,8 @@ pub struct Shell {
     attention_open: bool,
     had_spaces: bool,
     confirm_close_pane: Option<PaneId>,
+    progress_phase: u8,
+    last_progress_tick: std::time::Instant,
 
     // Per-window UI viewport focus (kept separate from daemon/agent focus).
     ui_space: Option<SpaceId>,
@@ -517,6 +519,7 @@ impl Shell {
             if let Ok(cfg) = sym_protocol::config::load_or_init_config(&cfg_path) {
                 settings.sync_user_config(&cfg, &cfg_path);
             }
+            agent_setup::sync_installed_hooks(&agent_setup::home_dir());
         }
         Self {
             focus_handle,
@@ -535,6 +538,8 @@ impl Shell {
             attention_open: false,
             had_spaces: false,
             confirm_close_pane: None,
+            progress_phase: 0,
+            last_progress_tick: std::time::Instant::now(),
             ui_space: None,
             ui_tab: None,
             ui_pane: None,
@@ -590,6 +595,18 @@ impl Shell {
         }) = self.daemon.read_if_newer(self.daemon_seq)
         else {
             self.sync_pane_sizes();
+            let has_working = self
+                .snapshot
+                .spaces
+                .iter()
+                .flat_map(|s| &s.tabs)
+                .flat_map(|t| &t.panes)
+                .any(|p| p.agent == AgentState::Working);
+            if has_working && self.last_progress_tick.elapsed() >= Duration::from_millis(120) {
+                self.last_progress_tick = std::time::Instant::now();
+                self.progress_phase = (self.progress_phase + 1) % 12;
+                return true;
+            }
             return false;
         };
         let theme_changed = snapshot.theme != self.snapshot.theme;
@@ -1008,7 +1025,9 @@ impl Shell {
         }
     }
 
-    fn open_remote_box_dialog(&mut self) {
+    /// Open the "Add remote box" form. Public so visual tests and menu actions
+    /// share exactly the same entry point.
+    pub fn open_remote_box_dialog(&mut self) {
         self.settings.close();
         self.palette = None;
         self.prompt = None;
@@ -1120,8 +1139,53 @@ impl Shell {
         self.prompt = None;
         self.palette = None;
         self.context_menu = None;
+        self.remote_box_dialog = None;
         self.settings.open_on(tab);
         self.daemon.refresh_themes();
+    }
+
+    /// Open the command palette through the same path the shortcut uses.
+    pub fn open_command_palette(&mut self) {
+        if self.palette.is_none() {
+            self.toggle_palette();
+        }
+    }
+
+    /// Set the command palette query so a test can capture filtered results.
+    pub fn set_command_palette_query(&mut self, query: &str) {
+        if let Some(palette) = self.palette.as_mut() {
+            palette.query = query.to_string();
+            palette.cursor = 0;
+        }
+    }
+
+    /// Open the "New space" name prompt.
+    pub fn open_new_space_prompt(&mut self) {
+        self.open_prompt(PromptKind::NewSpace, "New space", "");
+    }
+
+    /// Open the agent attention popover.
+    pub fn open_attention(&mut self) {
+        self.settings.close();
+        self.palette = None;
+        self.prompt = None;
+        self.context_menu = None;
+        self.remote_box_dialog = None;
+        self.attention_open = true;
+    }
+
+    /// Fill the remote-box form, for the screenshots of a completed form.
+    pub fn fill_remote_box_dialog(&mut self, name: &str, host: &str, port: &str) {
+        if let Some(dialog) = self.remote_box_dialog.as_mut() {
+            dialog.name = name.to_string();
+            dialog.host = host.to_string();
+            dialog.port = port.to_string();
+        }
+    }
+
+    /// Close whatever overlay is open, from the outside.
+    pub fn close_overlay(&mut self) {
+        while self.dismiss_modal_on_close() {}
     }
 
     pub fn open_settings_window(&mut self, tab: settings::SettingsTab, cx: &mut Context<Self>) {
@@ -2139,6 +2203,28 @@ fn agent_color(pane: &PaneSnapshot, theme: &Theme) -> u32 {
         AgentState::Done => rgb_u32(theme.palette.get(2)),
         AgentState::Idle => muted,
     }
+}
+
+fn render_working_progress_bar(phase: u8, color: u32) -> Div {
+    let p = phase % 12;
+    let step = if p <= 6 { p } else { 12 - p };
+    let left_grow = step as f32;
+    let right_grow = (6 - step) as f32;
+    div()
+        .w_full()
+        .h(px(2.5))
+        .rounded_full()
+        .bg(hsla_u32(color, 0.16))
+        .overflow_hidden()
+        .flex()
+        .flex_row()
+        .when(left_grow > 0.0, |row| {
+            row.child(div().flex_grow(left_grow).h_full())
+        })
+        .child(div().w(px(36.0)).h_full().rounded_full().bg(rgb(color)))
+        .when(right_grow > 0.0, |row| {
+            row.child(div().flex_grow(right_grow).h_full())
+        })
 }
 
 impl Shell {
@@ -3569,7 +3655,13 @@ impl Shell {
                                             p.muted
                                         }))
                                         .child(shared(progress_label)),
-                                ),
+                                )
+                                .when(pane.agent == AgentState::Working, |col| {
+                                    col.child(div().pt(px(2.0)).child(render_working_progress_bar(
+                                        self.progress_phase,
+                                        p.working,
+                                    )))
+                                }),
                         )
                         .child(
                             div()
@@ -3578,7 +3670,16 @@ impl Shell {
                                 .h(px(6.0))
                                 .flex_shrink_0()
                                 .rounded_full()
-                                .bg(rgb(dot_color)),
+                                .bg(if pane.agent == AgentState::Working {
+                                    let pulse = if self.progress_phase.is_multiple_of(4) {
+                                        1.0
+                                    } else {
+                                        0.55
+                                    };
+                                    hsla_u32(dot_color, pulse)
+                                } else {
+                                    hsla_u32(dot_color, 1.0)
+                                }),
                         ),
                 );
             }
@@ -4426,6 +4527,71 @@ impl Shell {
                 }),
             )
             .when(multi_pane, |card| card.child(header.test_observed()))
+            .when(!multi_pane && pane.agent != AgentState::Idle, |card| {
+                let (state_label, state_color) = match pane.agent {
+                    AgentState::Working => ("Working", p.working),
+                    AgentState::NeedsInput => ("Needs you", p.blocked),
+                    AgentState::Done => ("Done", p.done),
+                    AgentState::Failed => ("Failed", p.blocked),
+                    AgentState::Idle => ("Idle", p.dim),
+                };
+                let detail = if !pane.agent_detail.is_empty() {
+                    pane.agent_detail.clone()
+                } else {
+                    match pane.agent {
+                        AgentState::Working => "running…".to_string(),
+                        AgentState::NeedsInput => "waiting for input".to_string(),
+                        AgentState::Done => "finished".to_string(),
+                        AgentState::Failed => "failed".to_string(),
+                        AgentState::Idle => String::new(),
+                    }
+                };
+                card.child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "pane-agent-strip-{}",
+                            pane.id.0
+                        )))
+                        .flex()
+                        .flex_col()
+                        .flex_shrink_0()
+                        .bg(hsla_u32(p.term_bg, bg_alpha))
+                        .border_b_1()
+                        .border_color(hsla_u32(p.border, 0.7))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .h(px(26.0))
+                                .px(px(10.0))
+                                .gap(px(8.0))
+                                .text_size(px(11.5))
+                                .child(icon(
+                                    agent_icon_bytes(pane).unwrap_or(TERMINAL),
+                                    13.0,
+                                    state_color,
+                                ))
+                                .child(
+                                    div()
+                                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                        .text_color(rgb(state_color))
+                                        .child(shared(state_label)),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_color(rgb(p.muted))
+                                        .child(shared(detail)),
+                                ),
+                        )
+                        .when(pane.agent == AgentState::Working, |strip| {
+                            strip.child(render_working_progress_bar(self.progress_phase, p.working))
+                        }),
+                )
+            })
             .child(grid_wrap)
             .into_any_element()
     }
@@ -5706,6 +5872,7 @@ impl Shell {
                     .id("prompt-backdrop")
                     .absolute()
                     .inset_0()
+                    .bg(hsla_u32(0x000000, 0.45))
                     .flex()
                     .justify_center()
                     .items_start()
@@ -5750,6 +5917,20 @@ impl Shell {
             .map(|t| t.panes.len())
             .sum();
         let needs = self.snapshot.needing_input();
+        let mut working_count = 0usize;
+        let mut working_detail = String::new();
+        for space in &self.snapshot.spaces {
+            for tab in &space.tabs {
+                for pane in &tab.panes {
+                    if pane.agent == AgentState::Working {
+                        working_count += 1;
+                        if working_detail.is_empty() || self.ui_pane.as_ref() == Some(&pane.id) {
+                            working_detail = pane.agent_detail.clone();
+                        }
+                    }
+                }
+            }
+        }
         let scrolled_up = self
             .ui_pane
             .as_ref()
@@ -5810,6 +5991,20 @@ impl Shell {
                             "· {needs} {} you",
                             if needs == 1 { "needs" } else { "need" }
                         ))))
+                    })
+                    .when(working_count > 0, |el| {
+                        let label = if working_count == 1 && !working_detail.is_empty() {
+                            format!("· working: {working_detail}")
+                        } else {
+                            format!("· {working_count} working")
+                        };
+                        el.child(
+                            div()
+                                .max_w(px(280.0))
+                                .truncate()
+                                .text_color(rgb(p.working))
+                                .child(shared(label)),
+                        )
                     }),
             )
             .when(!self.status.is_empty(), |el| {
@@ -5910,11 +6105,16 @@ impl Render for Shell {
                         ),
                 );
             } else {
+                let message = if self.snapshot.spaces.is_empty() {
+                    "No spaces yet — press ⌘N to create one"
+                } else {
+                    "Empty space — press ⌘T to open a terminal tab"
+                };
                 box_el = box_el.items_center().justify_center().child(
                     div()
                         .text_size(px(13.0))
                         .text_color(rgb(p.muted))
-                        .child(shared("Empty space — press ⌘T to open a terminal tab")),
+                        .child(shared(message)),
                 );
             }
             box_el

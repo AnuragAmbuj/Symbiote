@@ -84,6 +84,13 @@ impl PtySpawn for SystemSpawner {
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
         command.env("TERM_PROGRAM", "Symbiote");
+        if let Some(sym_bin) = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|dir| dir.join("sym")))
+            .filter(|path| path.is_file())
+        {
+            command.env("SYM_BIN", sym_bin);
+        }
         if let Some(pane_id) = &spec.pane_id {
             command.env("SYMBIOTE_PANE_ID", pane_id);
         }
