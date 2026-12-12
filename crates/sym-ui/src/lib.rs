@@ -2337,26 +2337,18 @@ fn agent_color(pane: &PaneSnapshot, theme: &Theme) -> u32 {
     }
 }
 
-fn render_working_progress_bar(phase: u8, color: u32) -> Div {
-    let p = phase % 12;
-    let step = if p <= 6 { p } else { 12 - p };
-    let left_grow = step as f32;
-    let right_grow = (6 - step) as f32;
-    div()
-        .w_full()
-        .h(px(2.5))
-        .rounded_full()
-        .bg(hsla_u32(color, 0.16))
-        .overflow_hidden()
-        .flex()
-        .flex_row()
-        .when(left_grow > 0.0, |row| {
-            row.child(div().flex_grow(left_grow).h_full())
-        })
-        .child(div().w(px(36.0)).h_full().rounded_full().bg(rgb(color)))
-        .when(right_grow > 0.0, |row| {
-            row.child(div().flex_grow(right_grow).h_full())
-        })
+fn working_neon_border<T: gpui_kit::Styled>(el: T, phase: u8, color: u32) -> T {
+    let t = (phase as f32 / 12.0) * std::f32::consts::TAU;
+    let wave = 0.5 - 0.5 * t.cos();
+    el.border_1()
+        .border_color(hsla_u32(color, 0.25 + 0.50 * wave))
+        .shadow(vec![gpui_kit::BoxShadow {
+            color: hsla_u32(color, 0.08 + 0.16 * wave),
+            offset: point(px(0.0), px(0.0)),
+            blur_radius: px(6.0 + 6.0 * wave),
+            spread_radius: px(0.0),
+            inset: false,
+        }])
 }
 
 impl Shell {
@@ -4041,6 +4033,9 @@ impl Shell {
                         } else {
                             hsla_u32(p.chrome, 0.0)
                         })
+                        .when(pane.agent == AgentState::Working, |card| {
+                            working_neon_border(card, self.progress_phase, p.working)
+                        })
                         .hover(|s| s.bg(rgb(p.hover)))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -4103,13 +4098,7 @@ impl Shell {
                                             p.muted
                                         }))
                                         .child(shared(progress_label)),
-                                )
-                                .when(pane.agent == AgentState::Working, |col| {
-                                    col.child(div().pt(px(2.0)).child(render_working_progress_bar(
-                                        self.progress_phase,
-                                        p.working,
-                                    )))
-                                }),
+                                ),
                         )
                         .child(
                             div()
@@ -5074,7 +5063,7 @@ impl Shell {
                                 ),
                         )
                         .when(pane.agent == AgentState::Working, |strip| {
-                            strip.child(render_working_progress_bar(self.progress_phase, p.working))
+                            working_neon_border(strip, self.progress_phase, p.working)
                         }),
                 )
             })
