@@ -731,16 +731,23 @@ impl Workspace {
             if !bytes.is_empty()
                 && let Some((s, _)) = self.locate(pane_id)
                 && let Some(box_id) = self.spaces[s].remote_box.clone()
+                && let Some(tail) = self.pane_mut(pane_id).map(|p| p.grid.tail_text(6))
                 && let Some(b) = self.boxes.iter_mut().find(|b| b.id == box_id)
                 && b.status == RemoteBoxStatus::Connecting
             {
-                let chunk = String::from_utf8_lossy(bytes);
-                if let Some(err_line) = extract_ssh_error_line(&chunk) {
+                if let Some(err_line) = extract_ssh_error_line(&tail) {
                     b.status = RemoteBoxStatus::Error;
                     b.detail = err_line;
                 } else {
-                    b.status = RemoteBoxStatus::Connected;
-                    b.detail = format!("connected to {}", b.host);
+                    let has_live_output = tail.lines().map(str::trim).any(|line| {
+                        !line.is_empty()
+                            && !line.starts_with("Connecting to ")
+                            && !line.to_ascii_lowercase().starts_with("ssh:")
+                    });
+                    if has_live_output {
+                        b.status = RemoteBoxStatus::Connected;
+                        b.detail = format!("connected to {}", b.host);
+                    }
                 }
             }
             self.refresh_auto_tab_title(pane_id);
@@ -1549,9 +1556,12 @@ impl Workspace {
                     .iter()
                     .position(|s| s.remote_box.as_deref() == Some(box_id.as_str()))
                 {
-                    if self.spaces[idx].tabs.is_empty() {
+                    let opened_fresh = if self.spaces[idx].tabs.is_empty() {
                         self.new_tab(idx, None, None)?;
-                    }
+                        true
+                    } else {
+                        false
+                    };
                     let space = &self.spaces[idx];
                     let space_id = space.id.clone();
                     let focused = space
@@ -1563,9 +1573,15 @@ impl Workspace {
                     if focused.is_some() {
                         self.focused_pane = focused;
                     }
-                    if let Some(b) = self.boxes.iter_mut().find(|b| b.id == box_id) {
-                        b.status = RemoteBoxStatus::Connected;
-                        b.detail = format!("connected to {box_host}");
+                    if let Some(b) = self.boxes.iter_mut().find(|b| b.id == box_id)
+                        && (opened_fresh
+                            || matches!(
+                                b.status,
+                                RemoteBoxStatus::Disconnected | RemoteBoxStatus::Error
+                            ))
+                    {
+                        b.status = RemoteBoxStatus::Connecting;
+                        b.detail = format!("connecting to {box_host}…");
                     }
                     self.touch();
                     return Ok(Outcome::Text(space_id.0));
