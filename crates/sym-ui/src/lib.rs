@@ -8,6 +8,7 @@
 
 pub mod agent_setup;
 pub mod client;
+pub mod debug_log;
 pub mod grid;
 pub mod icons;
 pub mod menus;
@@ -632,6 +633,9 @@ impl Shell {
         } else {
             status.clone()
         };
+        if self.status_is_error && !self.status.is_empty() {
+            debug_log::error(format!("daemon status error: {}", self.status));
+        }
         if self.settings_status_pending && status != "connected" {
             self.settings.set_status(status, status_is_error);
             self.settings_status_pending = false;
@@ -2693,6 +2697,10 @@ impl Shell {
                 })
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.attention_open = !this.attention_open;
+                    debug_log::info(format!(
+                        "toolbar attention bell clicked: attention_open={}",
+                        this.attention_open
+                    ));
                     if this.attention_open {
                         this.settings.close();
                         this.palette = None;
@@ -7416,6 +7424,7 @@ fn menus() -> Vec<Menu> {
 }
 
 pub fn run() {
+    debug_log::init();
     gpui_kit::application().run(|cx| {
         gpui_kit::init(cx);
         sync_kit_theme(&Theme::default(), cx);
@@ -8442,6 +8451,48 @@ mod tests {
             }),
             "expected agent.resume invocation for opencode, got: {cmds:?}"
         );
+        let _ = win_handle;
+    }
+
+    #[gpui_kit::test]
+    fn attention_inbox_renders_and_closes_without_panicking(cx: &mut gpui_kit::TestAppContext) {
+        let mut snap = test_snapshot();
+        snap.spaces[0].tabs[0].panes[0].agent = AgentState::NeedsInput;
+        snap.spaces[0].tabs[0].panes[0].agent_detail = "Allow bash command?".into();
+        let (daemon, _rx) = DaemonHandle::mock(snap);
+
+        let mut shell_entity = None;
+        let win_handle = cx.update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        gpui_kit::point(px(0.0), px(0.0)),
+                        size(px(1000.0), px(700.0)),
+                    ))),
+                    ..herdr_window_options()
+                },
+                cx,
+                |window, cx| {
+                    let entity = cx.new(|cx| {
+                        let mut s = Shell::with_daemon(daemon, window, cx);
+                        s.sync_from_daemon(cx);
+                        s.attention_open = true;
+                        s
+                    });
+                    shell_entity = Some(entity.clone());
+                    entity
+                },
+            )
+            .expect("open window")
+        });
+        cx.run_until_parked();
+        let shell_entity = shell_entity.expect("shell entity");
+        shell_entity.update(cx, |shell, cx| {
+            assert!(shell.attention_open);
+            shell.attention_open = false;
+            cx.notify();
+        });
+        cx.run_until_parked();
         let _ = win_handle;
     }
 }
