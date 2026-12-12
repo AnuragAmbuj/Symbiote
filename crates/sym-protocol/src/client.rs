@@ -53,6 +53,54 @@ pub struct SshTarget {
     pub ssh_config: Option<PathBuf>,
 }
 
+/// A named remote daemon endpoint kept in the user's remote profile list.
+///
+/// The SSH target is flattened into the profile JSON so a saved profile has the
+/// same shape as the legacy single-endpoint file plus a `name`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RemoteEndpoint {
+    /// User-facing profile name (`build`, `staging`, …).
+    pub name: String,
+    /// SSH host, socket, port, identity and config for this endpoint.
+    #[serde(flatten)]
+    pub target: SshTarget,
+}
+
+impl RemoteEndpoint {
+    /// Build a profile from its parts.
+    pub fn new(name: impl Into<String>, target: SshTarget) -> Self {
+        Self {
+            name: name.into(),
+            target,
+        }
+    }
+}
+
+/// On-disk shape for the remote profile list.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct RemoteStore {
+    #[serde(default = "remote_store_version")]
+    version: u32,
+    #[serde(default)]
+    active: Option<String>,
+    #[serde(default)]
+    endpoints: Vec<RemoteEndpoint>,
+}
+
+impl Default for RemoteStore {
+    fn default() -> Self {
+        Self {
+            version: remote_store_version(),
+            active: None,
+            endpoints: Vec::new(),
+        }
+    }
+}
+
+const fn remote_store_version() -> u32 {
+    1
+}
+
 /// How often OpenSSH probes the server, and how many missed probes end the
 /// tunnel. Without keepalives a link that dies silently (laptop suspend, NAT or
 /// VPN timeout, a server reboot) leaves a forwarded socket that never reports
@@ -109,52 +157,88 @@ pub fn remote_config_path() -> PathBuf {
     home.join(".config").join("symbiote").join("remote.json")
 }
 
-/// Save this endpoint as the default target for local `sym` and `sym-ui` clients.
+/// Save this endpoint as the active profile for local `sym` and `sym-ui` clients.
+///
+/// The profile name is derived from the host so repeated setup calls update the
+/// same entry instead of creating duplicates.
 pub fn save_default_remote(target: &SshTarget) -> io::Result<()> {
-    let path = remote_config_path();
-    let parent = path.parent().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "remote config path has no parent",
-        )
-    })?;
-    std::fs::create_dir_all(parent)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
-    }
-    let bytes = serde_json::to_vec_pretty(target)
-        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-    let mut options = std::fs::OpenOptions::new();
-    options.create(true).truncate(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    use std::io::Write;
-    options.open(&path)?.write_all(&bytes)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-    }
-    Ok(())
+    let name = endpoint_name_for_host(&target.host);
+    save_remote_endpoint(&RemoteEndpoint::new(name, target.clone()), true)
 }
 
-/// Remove the active remote endpoint, restoring the normal local socket default.
-pub fn clear_default_remote() -> io::Result<()> {
-    match std::fs::remove_file(remote_config_path()) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(err),
-    }
+/// List every saved remote endpoint in profile order.
+pub fn list_remote_endpoints() -> io::Result<Vec<RemoteEndpoint>> {
+    Ok(load_remote_store_from(&remote_config_path())?.endpoints)
+}
+
+/// Read the active remote endpoint, if one is selected.
+pub fn active_remote_endpoint() -> io::Result<Option<RemoteEndpoint>> {
+    let store = load_remote_store_from(&remote_config_path())?;
+    Ok(store.active.and_then(|name| {
+        store
+            .endpoints
+            .into_iter()
+            .find(|endpoint| endpoint.name == name)
+    }))
 }
 
 /// Read the configured default remote endpoint, if any.
 pub fn configured_default_remote() -> io::Result<Option<SshTarget>> {
-    load_default_remote()
+    Ok(active_remote_endpoint()?.map(|endpoint| endpoint.target))
+}
+
+/// Save a named endpoint, replacing a profile with the same name. When
+/// `select` is true it also becomes the active target.
+pub fn save_remote_endpoint(endpoint: &RemoteEndpoint, select: bool) -> io::Result<()> {
+    save_remote_endpoint_to(&remote_config_path(), endpoint, select)
+}
+
+/// Remove a named endpoint. Returns whether it existed. Removing the active
+/// endpoint leaves the other profiles intact and selects the local daemon.
+pub fn remove_remote_endpoint(name: &str) -> io::Result<bool> {
+    remove_remote_endpoint_at(&remote_config_path(), name)
+}
+
+fn remove_remote_endpoint_at(path: &Path, name: &str) -> io::Result<bool> {
+    let mut store = load_remote_store_from(path)?;
+    let before = store.endpoints.len();
+    store.endpoints.retain(|endpoint| endpoint.name != name);
+    let removed = store.endpoints.len() != before;
+    if store.active.as_deref() == Some(name) {
+        store.active = None;
+    }
+    if removed {
+        write_remote_store(path, &store)?;
+    }
+    Ok(removed)
+}
+
+/// Select a saved endpoint by name, or `None` for the local daemon. Existing
+/// profiles are kept; only the active selection changes.
+pub fn select_remote_endpoint(name: Option<&str>) -> io::Result<()> {
+    select_remote_endpoint_at(&remote_config_path(), name)
+}
+
+fn select_remote_endpoint_at(path: &Path, name: Option<&str>) -> io::Result<()> {
+    let mut store = load_remote_store_from(path)?;
+    if let Some(name) = name {
+        validate_endpoint_name(name)?;
+        if !store.endpoints.iter().any(|endpoint| endpoint.name == name) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("no saved remote endpoint named `{name}`"),
+            ));
+        }
+    }
+    store.active = name.map(str::to_string);
+    write_remote_store(path, &store)
+}
+
+/// Remove the active remote endpoint, restoring the normal local socket
+/// default. Named profiles are preserved; a legacy single-endpoint file is
+/// removed entirely because it has no profile list to keep.
+pub fn clear_default_remote() -> io::Result<()> {
+    clear_default_remote_at(&remote_config_path())
 }
 
 /// Return the effective SSH endpoint selected by environment or saved config.
@@ -164,24 +248,202 @@ pub fn default_remote_target() -> io::Result<Option<SshTarget>> {
     }
     match ssh_target_from_env()? {
         Some(target) => Ok(Some(target)),
-        None => load_default_remote(),
+        None => configured_default_remote(),
     }
 }
 
-fn load_default_remote() -> io::Result<Option<SshTarget>> {
-    let path = remote_config_path();
-    let bytes = match std::fs::read(&path) {
+fn clear_default_remote_at(path: &Path) -> io::Result<()> {
+    let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(err) => return Err(err),
     };
-    let target: SshTarget = serde_json::from_slice(&bytes).map_err(|err| {
+    if is_store_document(&bytes) {
+        let mut store = parse_remote_store(&bytes, path)?;
+        store.active = None;
+        write_remote_store(path, &store)
+    } else {
+        match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err),
+        }
+    }
+}
+
+fn load_remote_store_from(path: &Path) -> io::Result<RemoteStore> {
+    match std::fs::read(path) {
+        Ok(bytes) => parse_remote_store(&bytes, path),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(RemoteStore::default()),
+        Err(err) => Err(err),
+    }
+}
+
+fn parse_remote_store(bytes: &[u8], path: &Path) -> io::Result<RemoteStore> {
+    let value: serde_json::Value = serde_json::from_slice(bytes)
+        .map_err(|err| invalid_remote_config(path, err.to_string()))?;
+    let store = if value.get("endpoints").is_some() {
+        serde_json::from_value::<RemoteStore>(value)
+            .map_err(|err| invalid_remote_config(path, err.to_string()))?
+    } else {
+        // Legacy `remote.json` is one bare `SshTarget`; keep reading it and
+        // migrate it in memory to a single named profile.
+        let target: SshTarget = serde_json::from_value(value)
+            .map_err(|err| invalid_remote_config(path, err.to_string()))?;
+        let name = endpoint_name_for_host(&target.host);
+        RemoteStore {
+            version: remote_store_version(),
+            active: Some(name.clone()),
+            endpoints: vec![RemoteEndpoint::new(name, target)],
+        }
+    };
+    validate_remote_store(&store, path)?;
+    Ok(store)
+}
+
+fn is_store_document(bytes: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(bytes)
+        .map(|value| value.get("endpoints").is_some())
+        .unwrap_or(false)
+}
+
+fn save_remote_endpoint_to(path: &Path, endpoint: &RemoteEndpoint, select: bool) -> io::Result<()> {
+    validate_endpoint(endpoint)?;
+    let mut store = load_remote_store_from(path)?;
+    match store
+        .endpoints
+        .iter_mut()
+        .find(|existing| existing.name == endpoint.name)
+    {
+        Some(existing) => *existing = endpoint.clone(),
+        None => store.endpoints.push(endpoint.clone()),
+    }
+    if select {
+        store.active = Some(endpoint.name.clone());
+    }
+    write_remote_store(path, &store)
+}
+
+fn write_remote_store(path: &Path, store: &RemoteStore) -> io::Result<()> {
+    validate_remote_store(store, path)?;
+    let parent = path.parent().ok_or_else(|| {
         io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("invalid remote endpoint config {}: {err}", path.display()),
+            io::ErrorKind::InvalidInput,
+            "remote config path has no parent",
         )
     })?;
-    Ok(Some(target))
+    let mut dirs = std::fs::DirBuilder::new();
+    dirs.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        dirs.mode(0o700);
+    }
+    dirs.create(parent)?;
+    let bytes = serde_json::to_vec_pretty(store)
+        .map_err(|err| invalid_remote_config(path, err.to_string()))?;
+    // Publish a complete private file, even while other clients are reading.
+    use std::io::Write;
+    let mut pending = tempfile::NamedTempFile::new_in(parent)?;
+    pending.write_all(&bytes)?;
+    pending.as_file().sync_all()?;
+    pending.persist(path).map_err(|err| err.error)?;
+    Ok(())
+}
+
+fn validate_remote_store(store: &RemoteStore, path: &Path) -> io::Result<()> {
+    let mut names = std::collections::BTreeSet::new();
+    for endpoint in &store.endpoints {
+        validate_endpoint(endpoint).map_err(|err| invalid_remote_config(path, err.to_string()))?;
+        if !names.insert(endpoint.name.as_str()) {
+            return Err(invalid_remote_config(
+                path,
+                format!("duplicate endpoint name `{}`", endpoint.name),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_endpoint(endpoint: &RemoteEndpoint) -> io::Result<()> {
+    validate_endpoint_name(&endpoint.name)?;
+    validate_target(&endpoint.target)?;
+    Ok(())
+}
+
+fn validate_target(target: &SshTarget) -> io::Result<()> {
+    if target.host.trim().is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "SSH host cannot be empty",
+        ));
+    }
+    if !target.remote_socket.is_absolute() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "remote symd socket must be an absolute path",
+        ));
+    }
+    if target
+        .remote_socket
+        .as_os_str()
+        .to_string_lossy()
+        .chars()
+        .any(|character| character.is_whitespace() || character == ':')
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "remote symd socket path cannot contain whitespace or ':' for OpenSSH forwarding",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_endpoint_name(name: &str) -> io::Result<()> {
+    if name.trim().is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "remote endpoint name cannot be empty",
+        ));
+    }
+    if name != name.trim() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "remote endpoint name cannot start or end with whitespace",
+        ));
+    }
+    if name.chars().count() > 64 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "remote endpoint name must be 64 characters or fewer",
+        ));
+    }
+    if name.chars().any(char::is_control) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "remote endpoint name cannot contain control characters",
+        ));
+    }
+    Ok(())
+}
+
+fn endpoint_name_for_host(host: &str) -> String {
+    let host = host.trim();
+    if host.is_empty() {
+        "remote".to_string()
+    } else {
+        host.chars().take(64).collect()
+    }
+}
+
+fn invalid_remote_config(path: &Path, detail: String) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!(
+            "invalid remote endpoint config {}: {detail}",
+            path.display()
+        ),
+    )
 }
 
 static TUNNEL_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -547,7 +809,7 @@ fn ssh_target_from_env() -> io::Result<Option<SshTarget>> {
         remote_socket,
         port,
         identity_file,
-        ssh_config: None,
+        ssh_config: std::env::var_os("SYMBIOTE_SSH_CONFIG").map(PathBuf::from),
     }))
 }
 
@@ -860,5 +1122,172 @@ mod tests {
             assert_eq!(mode, 0o700);
         }
         std::fs::remove_dir_all(directory).expect("remove temp dir");
+    }
+
+    fn remote_store_path(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "symbiote-remote-store-{label}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir.join("remote.json")
+    }
+
+    fn endpoint(name: &str) -> RemoteEndpoint {
+        RemoteEndpoint::new(
+            name,
+            SshTarget {
+                host: format!("{name}.example.com"),
+                remote_socket: PathBuf::from("/home/me/.symbiote/symd.sock"),
+                port: None,
+                identity_file: None,
+                ssh_config: None,
+            },
+        )
+    }
+
+    #[test]
+    fn legacy_single_endpoint_migrates_to_a_named_profile() {
+        let path = remote_store_path("legacy");
+        let target = ssh_target("build.example.com");
+        std::fs::write(&path, serde_json::to_vec(&target).expect("serialize"))
+            .expect("write legacy config");
+
+        let store = load_remote_store_from(&path).expect("load legacy config");
+        assert_eq!(store.active.as_deref(), Some("build.example.com"));
+        assert_eq!(store.endpoints.len(), 1);
+        assert_eq!(store.endpoints[0].target, target);
+        assert_eq!(store.endpoints[0].name, "build.example.com");
+
+        let _ = std::fs::remove_dir_all(path.parent().expect("parent"));
+    }
+
+    #[test]
+    fn profiles_persist_selection_and_removal() {
+        let path = remote_store_path("profiles");
+
+        save_remote_endpoint_to(&path, &endpoint("build"), true).expect("save build");
+        save_remote_endpoint_to(&path, &endpoint("staging"), false).expect("save staging");
+        let store = load_remote_store_from(&path).expect("load profiles");
+        assert_eq!(store.active.as_deref(), Some("build"));
+        assert_eq!(store.endpoints.len(), 2);
+
+        select_remote_endpoint_at(&path, Some("staging")).expect("select staging");
+        assert_eq!(
+            load_remote_store_from(&path)
+                .expect("reload")
+                .active
+                .as_deref(),
+            Some("staging")
+        );
+
+        assert!(remove_remote_endpoint_at(&path, "build").expect("remove build"));
+        let store = load_remote_store_from(&path).expect("reload after remove");
+        assert_eq!(store.endpoints.len(), 1);
+        assert_eq!(store.active.as_deref(), Some("staging"));
+
+        assert!(remove_remote_endpoint_at(&path, "staging").expect("remove active"));
+        let store = load_remote_store_from(&path).expect("reload after removing active");
+        assert!(store.endpoints.is_empty());
+        assert_eq!(store.active, None);
+
+        let _ = std::fs::remove_dir_all(path.parent().expect("parent"));
+    }
+
+    #[test]
+    fn clearing_keeps_named_profiles_but_removes_a_legacy_file() {
+        let legacy = remote_store_path("clear-legacy");
+        std::fs::write(
+            &legacy,
+            serde_json::to_vec(&ssh_target("build.example.com")).expect("serialize"),
+        )
+        .expect("write legacy config");
+        clear_default_remote_at(&legacy).expect("clear legacy");
+        assert!(!legacy.exists(), "legacy file should be removed");
+
+        let profiles = remote_store_path("clear-profiles");
+        save_remote_endpoint_to(&profiles, &endpoint("build"), true).expect("save");
+        clear_default_remote_at(&profiles).expect("clear profiles");
+        let store = load_remote_store_from(&profiles).expect("reload");
+        assert_eq!(store.active, None);
+        assert_eq!(store.endpoints.len(), 1, "profile must survive");
+
+        let _ = std::fs::remove_dir_all(legacy.parent().expect("parent"));
+        let _ = std::fs::remove_dir_all(profiles.parent().expect("parent"));
+    }
+
+    #[test]
+    fn invalid_endpoint_profiles_are_rejected() {
+        let path = remote_store_path("invalid");
+
+        let empty_name = RemoteEndpoint::new("  ", ssh_target("build.example.com").clone());
+        let err =
+            save_remote_endpoint_to(&path, &empty_name, true).expect_err("empty name rejected");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+
+        let mut relative = endpoint("relative");
+        relative.target.remote_socket = PathBuf::from(".symbiote/symd.sock");
+        let err =
+            save_remote_endpoint_to(&path, &relative, true).expect_err("relative socket rejected");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+
+        // A hand-edited duplicate name is rejected when the file is read.
+        let duplicate = r#"{"version":1,"active":"a","endpoints":[
+                {"name":"a","host":"a.example.com","remote_socket":"/tmp/symd.sock"},
+                {"name":"a","host":"b.example.com","remote_socket":"/tmp/symd.sock"}
+            ]}"#;
+        std::fs::write(&path, duplicate).expect("write duplicate file");
+        let err = load_remote_store_from(&path).expect_err("duplicate names rejected");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+        let _ = std::fs::remove_dir_all(path.parent().expect("parent"));
+    }
+
+    #[test]
+    fn selecting_an_unknown_endpoint_fails() {
+        let path = remote_store_path("unknown");
+        save_remote_endpoint_to(&path, &endpoint("build"), true).expect("save");
+        let err = select_remote_endpoint_at(&path, Some("nope")).expect_err("unknown rejected");
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        let _ = std::fs::remove_dir_all(path.parent().expect("parent"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn profile_store_is_private_on_disk() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let path = remote_store_path("permissions");
+        std::fs::remove_dir(path.parent().expect("parent")).expect("start without directory");
+        save_remote_endpoint_to(&path, &endpoint("build"), true).expect("save");
+        let file_mode = std::fs::metadata(&path)
+            .expect("file metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(file_mode, 0o600, "profile store must not be world readable");
+        let dir_mode = std::fs::metadata(path.parent().expect("parent"))
+            .expect("dir metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(dir_mode, 0o700, "config directory must be private");
+        let _ = std::fs::remove_dir_all(path.parent().expect("parent"));
+    }
+
+    #[test]
+    fn endpoint_names_reject_control_characters_and_long_values() {
+        let path = remote_store_path("names");
+        let long = "x".repeat(65);
+        for bad in ["bad\nname", " leading", "trailing ", long.as_str()] {
+            let mut profile = endpoint("ok");
+            profile.name = bad.to_string();
+            assert!(
+                save_remote_endpoint_to(&path, &profile, true).is_err(),
+                "name {bad:?} should be rejected"
+            );
+        }
+        let _ = std::fs::remove_dir_all(path.parent().expect("parent"));
     }
 }

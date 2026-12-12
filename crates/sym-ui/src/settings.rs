@@ -10,7 +10,7 @@ use gpui_kit::{
     AnyElement, Context, FontWeight, KeyDownEvent, MouseButton, SharedString, Window, div, font,
     px, rgb,
 };
-use sym_protocol::{Rgb, Theme};
+use sym_protocol::{RemoteEndpoint, Rgb, SshTarget, Theme};
 
 use crate::icons::{
     CLOSE, SEARCH, THEME, UiPalette, hex_u32, hsla_u32, icon, installed_fonts, mono_fallbacks,
@@ -63,6 +63,7 @@ pub enum SettingsTab {
     Appearance,
     Typography,
     Terminal,
+    Servers,
     Agents,
     Shortcuts,
 }
@@ -74,6 +75,7 @@ impl SettingsTab {
             SettingsTab::Appearance => "Appearance",
             SettingsTab::Typography => "Typography",
             SettingsTab::Terminal => "Terminal",
+            SettingsTab::Servers => "Servers",
             SettingsTab::Agents => "Agents",
             SettingsTab::Shortcuts => "Shortcuts",
         }
@@ -85,6 +87,7 @@ impl SettingsTab {
             SettingsTab::Appearance => "settings-tab-appearance",
             SettingsTab::Typography => "settings-tab-typography",
             SettingsTab::Terminal => "settings-tab-terminal",
+            SettingsTab::Servers => "settings-tab-servers",
             SettingsTab::Agents => "settings-tab-agents",
             SettingsTab::Shortcuts => "settings-tab-shortcuts",
         }
@@ -95,7 +98,8 @@ impl SettingsTab {
         match self {
             SettingsTab::Appearance => SettingsTab::Typography,
             SettingsTab::Typography => SettingsTab::Terminal,
-            SettingsTab::Terminal => SettingsTab::Agents,
+            SettingsTab::Terminal => SettingsTab::Servers,
+            SettingsTab::Servers => SettingsTab::Agents,
             SettingsTab::Agents => SettingsTab::Shortcuts,
             SettingsTab::Shortcuts => SettingsTab::Appearance,
         }
@@ -107,18 +111,184 @@ impl SettingsTab {
             SettingsTab::Appearance => SettingsTab::Shortcuts,
             SettingsTab::Typography => SettingsTab::Appearance,
             SettingsTab::Terminal => SettingsTab::Typography,
-            SettingsTab::Agents => SettingsTab::Terminal,
+            SettingsTab::Servers => SettingsTab::Terminal,
+            SettingsTab::Agents => SettingsTab::Servers,
             SettingsTab::Shortcuts => SettingsTab::Agents,
         }
     }
 
-    const ALL: [SettingsTab; 5] = [
+    const ALL: [SettingsTab; 6] = [
         SettingsTab::Appearance,
         SettingsTab::Typography,
         SettingsTab::Terminal,
+        SettingsTab::Servers,
         SettingsTab::Agents,
         SettingsTab::Shortcuts,
     ];
+}
+
+/// Editable fields in the server endpoint form.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EndpointField {
+    #[default]
+    Name,
+    Host,
+    Socket,
+    Port,
+    IdentityFile,
+    SshConfig,
+}
+
+impl EndpointField {
+    /// Stable element ID for the field input.
+    pub const fn id(self) -> &'static str {
+        match self {
+            EndpointField::Name => "endpoint-field-name",
+            EndpointField::Host => "endpoint-field-host",
+            EndpointField::Socket => "endpoint-field-socket",
+            EndpointField::Port => "endpoint-field-port",
+            EndpointField::IdentityFile => "endpoint-field-identity",
+            EndpointField::SshConfig => "endpoint-field-config",
+        }
+    }
+
+    /// Human-readable field label.
+    pub const fn label(self) -> &'static str {
+        match self {
+            EndpointField::Name => "Name",
+            EndpointField::Host => "SSH host",
+            EndpointField::Socket => "Remote socket",
+            EndpointField::Port => "Port",
+            EndpointField::IdentityFile => "Identity file",
+            EndpointField::SshConfig => "SSH config",
+        }
+    }
+
+    const fn next(self) -> Self {
+        match self {
+            EndpointField::Name => EndpointField::Host,
+            EndpointField::Host => EndpointField::Socket,
+            EndpointField::Socket => EndpointField::Port,
+            EndpointField::Port => EndpointField::IdentityFile,
+            EndpointField::IdentityFile => EndpointField::SshConfig,
+            EndpointField::SshConfig => EndpointField::Name,
+        }
+    }
+
+    const fn previous(self) -> Self {
+        match self {
+            EndpointField::Name => EndpointField::SshConfig,
+            EndpointField::Host => EndpointField::Name,
+            EndpointField::Socket => EndpointField::Host,
+            EndpointField::Port => EndpointField::Socket,
+            EndpointField::IdentityFile => EndpointField::Port,
+            EndpointField::SshConfig => EndpointField::IdentityFile,
+        }
+    }
+}
+
+/// In-progress "Add/Edit server" form inside Settings → Servers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EndpointDraft {
+    pub name: String,
+    pub host: String,
+    pub socket: String,
+    pub port: String,
+    pub identity_file: String,
+    pub ssh_config: String,
+    pub field: EndpointField,
+    pub error: Option<String>,
+    /// Original profile name when editing, so a rename can move the record.
+    pub editing: Option<String>,
+}
+
+impl EndpointDraft {
+    /// Start a blank form or copy an existing profile into one.
+    pub fn for_endpoint(endpoint: Option<&RemoteEndpoint>) -> Self {
+        match endpoint {
+            Some(endpoint) => Self {
+                name: endpoint.name.clone(),
+                host: endpoint.target.host.clone(),
+                socket: endpoint.target.remote_socket.display().to_string(),
+                port: endpoint
+                    .target
+                    .port
+                    .map(|port| port.to_string())
+                    .unwrap_or_default(),
+                identity_file: endpoint
+                    .target
+                    .identity_file
+                    .as_ref()
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_default(),
+                ssh_config: endpoint
+                    .target
+                    .ssh_config
+                    .as_ref()
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_default(),
+                field: EndpointField::Name,
+                error: None,
+                editing: Some(endpoint.name.clone()),
+            },
+            None => Self::default(),
+        }
+    }
+
+    /// Validate the form and turn it into a saved endpoint.
+    pub fn to_endpoint(&self) -> Result<RemoteEndpoint, String> {
+        let name = self.name.trim();
+        let host = self.host.trim();
+        let socket = self.socket.trim();
+        if name.is_empty() {
+            return Err("Name is required.".into());
+        }
+        if name.chars().count() > 64 {
+            return Err("Name must be 64 characters or fewer.".into());
+        }
+        if host.is_empty() {
+            return Err("SSH host is required.".into());
+        }
+        if socket.is_empty() {
+            return Err("Remote socket path is required.".into());
+        }
+        if !socket.starts_with('/') {
+            return Err("Remote socket must be an absolute path (start with /).".into());
+        }
+        let port = if self.port.trim().is_empty() {
+            None
+        } else {
+            Some(
+                self.port
+                    .trim()
+                    .parse::<u16>()
+                    .map_err(|_| "Port must be between 1 and 65535.".to_string())?,
+            )
+        };
+        let identity = self.identity_file.trim();
+        let config = self.ssh_config.trim();
+        Ok(RemoteEndpoint::new(
+            name,
+            SshTarget {
+                host: host.to_string(),
+                remote_socket: socket.into(),
+                port,
+                identity_file: (!identity.is_empty()).then(|| identity.into()),
+                ssh_config: (!config.is_empty()).then(|| config.into()),
+            },
+        ))
+    }
+
+    fn active_value_mut(&mut self) -> &mut String {
+        match self.field {
+            EndpointField::Name => &mut self.name,
+            EndpointField::Host => &mut self.host,
+            EndpointField::Socket => &mut self.socket,
+            EndpointField::Port => &mut self.port,
+            EndpointField::IdentityFile => &mut self.identity_file,
+            EndpointField::SshConfig => &mut self.ssh_config,
+        }
+    }
 }
 
 /// Actions emitted by the Settings UI for `Shell` to execute.
@@ -144,6 +314,17 @@ pub enum SettingsAction {
     ReloadConfig,
     /// Prompt for a Ghostty `.conf` file and import it via `theme.import`.
     ImportTheme,
+    /// Select a saved remote server, or `None` for the local daemon.
+    SelectEndpoint(Option<String>),
+    /// Persist the draft profile and make it the active target.
+    SaveEndpoint {
+        endpoint: Box<RemoteEndpoint>,
+        replaces: Option<String>,
+    },
+    /// Delete a saved remote server profile.
+    RemoveEndpoint(String),
+    /// Re-read the local profile list.
+    RefreshEndpoints,
     /// One-click install hook script, `SKILL.md`, and MCP config for detected agents.
     ConnectAgents,
     /// Dismiss the Settings drawer.
@@ -170,6 +351,16 @@ pub struct SettingsState {
     pub custom_profiles: Vec<sym_protocol::ProfileConfig>,
     pub active_profile: Option<String>,
     pub config_path: Option<String>,
+    /// Saved remote daemon profiles from `remote.json`.
+    pub endpoints: Vec<RemoteEndpoint>,
+    /// Name of the currently selected profile, if any.
+    pub active_endpoint: Option<String>,
+    /// In-progress add/edit form for a server profile.
+    pub endpoint_draft: Option<EndpointDraft>,
+    /// Error while reading the profile list.
+    pub endpoint_error: Option<String>,
+    /// Environment variable that currently overrides the saved selection.
+    pub endpoint_env_override: Option<String>,
 }
 
 impl SettingsState {
@@ -183,6 +374,134 @@ impl SettingsState {
     pub fn open_on(&mut self, tab: SettingsTab) {
         self.open = true;
         self.tab = tab;
+        if tab == SettingsTab::Servers {
+            self.reload_endpoints();
+        }
+    }
+
+    /// Read the remote profile list and the active selection from disk.
+    pub fn reload_endpoints(&mut self) {
+        self.endpoint_env_override = endpoint_env_override();
+        match sym_protocol::list_remote_endpoints() {
+            Ok(endpoints) => {
+                self.endpoints = endpoints;
+                self.endpoint_error = None;
+            }
+            Err(err) => {
+                self.endpoints.clear();
+                self.endpoint_error = Some(format!("Cannot read remote servers: {err}"));
+            }
+        }
+        match sym_protocol::active_remote_endpoint() {
+            Ok(active) => self.active_endpoint = active.map(|endpoint| endpoint.name),
+            Err(err) => {
+                self.active_endpoint = None;
+                self.endpoint_error = Some(format!("Cannot read the active server: {err}"));
+            }
+        }
+    }
+
+    /// Open the add/edit form, seeded from an existing profile when `name` is set.
+    pub fn open_endpoint_draft(&mut self, name: Option<&str>) {
+        let endpoint =
+            name.and_then(|name| self.endpoints.iter().find(|endpoint| endpoint.name == name));
+        self.endpoint_draft = Some(EndpointDraft::for_endpoint(endpoint));
+    }
+
+    /// Dismiss the add/edit form without saving.
+    pub fn close_endpoint_draft(&mut self) {
+        self.endpoint_draft = None;
+    }
+
+    /// Append pasted text to the focused field of the endpoint form.
+    pub fn paste_into_endpoint_draft(&mut self, text: &str) {
+        if let Some(draft) = self.endpoint_draft.as_mut() {
+            draft.active_value_mut().push_str(text);
+        }
+    }
+
+    /// Validate the form and emit the save action, or show the field error.
+    pub fn submit_endpoint_draft(&mut self) -> Option<SettingsAction> {
+        let draft = self.endpoint_draft.take()?;
+        match draft.to_endpoint() {
+            Ok(endpoint) => Some(SettingsAction::SaveEndpoint {
+                endpoint: Box::new(endpoint),
+                replaces: draft.editing.clone(),
+            }),
+            Err(err) => {
+                let mut draft = draft;
+                draft.error = Some(err);
+                self.endpoint_draft = Some(draft);
+                None
+            }
+        }
+    }
+
+    fn handle_endpoint_key(&mut self, event: &KeyDownEvent) -> SettingsKeyResult {
+        let key = event.keystroke.key.as_str();
+        match key {
+            "escape" => {
+                self.endpoint_draft = None;
+                SettingsKeyResult {
+                    consumed: true,
+                    action: None,
+                }
+            }
+            "enter" => {
+                let action = self.submit_endpoint_draft();
+                SettingsKeyResult {
+                    consumed: true,
+                    action,
+                }
+            }
+            "tab" => {
+                if let Some(draft) = self.endpoint_draft.as_mut() {
+                    draft.field = if event.keystroke.modifiers.shift {
+                        draft.field.previous()
+                    } else {
+                        draft.field.next()
+                    };
+                }
+                SettingsKeyResult {
+                    consumed: true,
+                    action: None,
+                }
+            }
+            "backspace" => {
+                if let Some(draft) = self.endpoint_draft.as_mut() {
+                    draft.active_value_mut().pop();
+                }
+                SettingsKeyResult {
+                    consumed: true,
+                    action: None,
+                }
+            }
+            _ => {
+                let control = event.keystroke.modifiers.control
+                    || event.keystroke.modifiers.alt
+                    || event.keystroke.modifiers.platform;
+                if control {
+                    return SettingsKeyResult {
+                        consumed: false,
+                        action: None,
+                    };
+                }
+                if let Some(text) = event.keystroke.key_char.as_deref()
+                    && !text.is_empty()
+                    && let Some(draft) = self.endpoint_draft.as_mut()
+                {
+                    draft.active_value_mut().push_str(text);
+                    return SettingsKeyResult {
+                        consumed: true,
+                        action: None,
+                    };
+                }
+                SettingsKeyResult {
+                    consumed: false,
+                    action: None,
+                }
+            }
+        }
     }
 
     /// Toggle visibility, keeping the previously selected tab.
@@ -205,7 +524,7 @@ impl SettingsState {
         match self.tab {
             SettingsTab::Appearance | SettingsTab::Agents => Some(&mut self.theme_query),
             SettingsTab::Typography => Some(&mut self.font_query),
-            SettingsTab::Terminal | SettingsTab::Shortcuts => None,
+            SettingsTab::Terminal | SettingsTab::Servers | SettingsTab::Shortcuts => None,
         }
     }
 
@@ -216,6 +535,9 @@ impl SettingsState {
                 consumed: false,
                 action: None,
             };
+        }
+        if self.tab == SettingsTab::Servers && self.endpoint_draft.is_some() {
+            return self.handle_endpoint_key(event);
         }
 
         match event.keystroke.key.as_str() {
@@ -844,7 +1166,11 @@ fn render_settings_inner<V: 'static>(
                 .cursor_pointer()
                 .hover(|s| s.bg(rgb(p.hover)).text_color(rgb(p.foreground)))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    on_state(this).tab = tab;
+                    let state = on_state(this);
+                    state.tab = tab;
+                    if tab == SettingsTab::Servers {
+                        state.reload_endpoints();
+                    }
                     cx.notify();
                 }))
                 .child(shared(tab.label()))
@@ -868,6 +1194,7 @@ fn render_settings_inner<V: 'static>(
             on_action,
         ),
         SettingsTab::Terminal => render_terminal_tab(state, theme, &p, cx, on_action),
+        SettingsTab::Servers => render_servers_tab(state, &p, cx, on_state, on_action),
         SettingsTab::Agents => render_agents_tab(state, &p, cx, on_action),
         SettingsTab::Shortcuts => render_shortcuts_tab(&p),
     };
@@ -2273,6 +2600,582 @@ fn render_settings_status(note: &str, is_error: bool, p: &UiPalette) -> AnyEleme
         .into_any_element()
 }
 
+fn endpoint_env_override() -> Option<String> {
+    if std::env::var_os("SYMBIOTE_SOCKET").is_some() {
+        Some(
+            "SYMBIOTE_SOCKET selects a local socket, so the saved server profile is ignored."
+                .to_string(),
+        )
+    } else if std::env::var_os("SYMBIOTE_SSH_HOST").is_some() {
+        Some("SYMBIOTE_SSH_HOST overrides the selected server profile.".to_string())
+    } else {
+        None
+    }
+}
+
+fn render_server_action_button<V: 'static>(
+    id: impl Into<SharedString>,
+    label: &'static str,
+    primary: bool,
+    p: &UiPalette,
+    cx: &mut Context<V>,
+    handler: impl Fn(&mut V, &mut Context<V>) + 'static,
+) -> AnyElement {
+    div()
+        .id(id.into())
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .px(px(9.0))
+        .h(px(26.0))
+        .rounded(px(6.0))
+        .when(primary, |el| {
+            el.bg(rgb(p.accent))
+                .text_color(rgb(crate::icons::contrast_text(p.accent)))
+        })
+        .when(!primary, |el| {
+            el.bg(rgb(p.chrome))
+                .border_1()
+                .border_color(rgb(p.border))
+                .text_color(rgb(p.muted))
+        })
+        .text_size(px(11.0))
+        .font_weight(FontWeight::MEDIUM)
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.88))
+        .on_mouse_down(MouseButton::Left, |_, window, _| {
+            window.prevent_default();
+        })
+        .on_click(cx.listener(move |this, _, _, cx| {
+            handler(this, cx);
+            cx.notify();
+        }))
+        .child(shared(label))
+        .into_any_element()
+}
+
+fn render_endpoint_field<V: 'static>(
+    field: EndpointField,
+    value: &str,
+    placeholder: &str,
+    focused: bool,
+    p: &UiPalette,
+    cx: &mut Context<V>,
+    on_state: impl Fn(&mut V) -> &mut SettingsState + Copy + 'static,
+) -> AnyElement {
+    let label = field.label();
+    div()
+        .id(field.id())
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .cursor_text()
+        .on_mouse_down(MouseButton::Left, |_, window, _| {
+            window.prevent_default();
+        })
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if let Some(draft) = on_state(this).endpoint_draft.as_mut() {
+                draft.field = field;
+            }
+            cx.notify();
+        }))
+        .child(
+            div()
+                .text_size(px(10.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(if focused { p.accent } else { p.dim }))
+                .child(shared(label)),
+        )
+        .child(
+            div()
+                .h(px(28.0))
+                .flex()
+                .items_center()
+                .px(px(8.0))
+                .rounded(px(6.0))
+                .bg(rgb(p.term_bg))
+                .border_1()
+                .border_color(hsla_u32(if focused { p.accent } else { p.border }, 1.0))
+                .text_size(px(12.0))
+                .text_color(rgb(if value.is_empty() {
+                    p.dim
+                } else {
+                    p.foreground
+                }))
+                .truncate()
+                .child(shared(if value.is_empty() {
+                    placeholder.to_string()
+                } else {
+                    value.to_string()
+                })),
+        )
+        .into_any_element()
+}
+
+fn render_servers_tab<V: 'static>(
+    state: &SettingsState,
+    p: &UiPalette,
+    cx: &mut Context<V>,
+    on_state: impl Fn(&mut V) -> &mut SettingsState + Copy + 'static,
+    on_action: impl Fn(&mut V, SettingsAction, &mut Context<V>) + Copy + 'static,
+) -> AnyElement {
+    let mut scroll = div()
+        .id(if state.endpoint_draft.is_some() {
+            "settings-server-editor-scroll"
+        } else {
+            "settings-servers-scroll"
+        })
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .p(px(14.0))
+        .gap(px(12.0));
+
+    scroll = scroll.child(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(
+                div()
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.foreground))
+                    .child(shared("Remote servers")),
+            )
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(rgb(p.dim))
+                    .child(shared(
+                        "Select which symd workspace the app and CLI use. Servers run symd on another host and forward its Unix socket over SSH.",
+                    )),
+            ),
+    );
+
+    if let Some(note) = state.endpoint_env_override.as_ref() {
+        scroll = scroll.child(render_settings_status(note, false, p));
+    }
+    if let Some(err) = state.endpoint_error.as_ref() {
+        scroll = scroll.child(render_settings_status(err, true, p));
+    }
+    if let Some(note) = state.status_note.as_ref() {
+        scroll = scroll.child(render_settings_status(note, state.status_is_error, p));
+    }
+
+    if state.endpoint_draft.is_none() {
+        // Local daemon card.
+        let local_active = state.active_endpoint.is_none();
+        scroll = scroll.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .px(px(12.0))
+                .py(px(10.0))
+                .rounded(px(9.0))
+                .bg(rgb(p.raised))
+                .border_1()
+                .border_color(hsla_u32(
+                    if local_active { p.accent } else { p.border },
+                    1.0,
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.0))
+                        .min_w_0()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(icon(crate::icons::TERMINAL, 12.5, p.foreground))
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(p.foreground))
+                                        .child(shared("This Mac")),
+                                )
+                                .when(local_active, |el| {
+                                    el.child(
+                                        div()
+                                            .px(px(6.0))
+                                            .py(px(1.0))
+                                            .rounded(px(4.0))
+                                            .bg(hsla_u32(p.accent, 0.16))
+                                            .text_size(px(9.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(p.accent))
+                                            .child(shared("ACTIVE")),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(rgb(p.dim))
+                                .child(shared("Local daemon · manager socket")),
+                        ),
+                )
+                .when(!local_active, |el| {
+                    el.child(render_server_action_button(
+                        "server-use-local",
+                        "Use local",
+                        false,
+                        p,
+                        cx,
+                        move |this, cx| {
+                            on_action(this, SettingsAction::SelectEndpoint(None), cx);
+                        },
+                    ))
+                }),
+        );
+
+        for endpoint in &state.endpoints {
+            let name = endpoint.name.clone();
+            let is_active = state.active_endpoint.as_deref() == Some(name.as_str());
+            let host = endpoint.target.host.clone();
+            let socket = endpoint.target.remote_socket.display().to_string();
+            let mut detail = String::new();
+            if let Some(port) = endpoint.target.port {
+                detail.push_str(&format!("Port {port}"));
+            }
+            if let Some(path) = endpoint.target.identity_file.as_ref() {
+                if !detail.is_empty() {
+                    detail.push_str(" · ");
+                }
+                detail.push_str(&format!("Key {}", path.display()));
+            }
+            if let Some(path) = endpoint.target.ssh_config.as_ref() {
+                if !detail.is_empty() {
+                    detail.push_str(" · ");
+                }
+                detail.push_str(&format!("Config {}", path.display()));
+            }
+            if detail.is_empty() {
+                detail.push_str("Default SSH settings");
+            }
+
+            let use_name = name.clone();
+            let edit_name = name.clone();
+            let remove_name = name.clone();
+            scroll = scroll.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .px(px(12.0))
+                    .py(px(10.0))
+                    .rounded(px(9.0))
+                    .bg(rgb(p.raised))
+                    .border_1()
+                    .border_color(hsla_u32(if is_active { p.accent } else { p.border }, 1.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(1.0))
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .child(icon(crate::icons::MONITOR, 12.5, p.foreground))
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.5))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(rgb(p.foreground))
+                                                    .truncate()
+                                                    .child(shared(name.clone())),
+                                            )
+                                            .when(is_active, |el| {
+                                                el.child(
+                                                    div()
+                                                        .px(px(6.0))
+                                                        .py(px(1.0))
+                                                        .rounded(px(4.0))
+                                                        .bg(hsla_u32(p.accent, 0.16))
+                                                        .text_size(px(9.5))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(rgb(p.accent))
+                                                        .child(shared("ACTIVE")),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .text_color(rgb(p.muted))
+                                            .truncate()
+                                            .child(shared(host)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .when(!is_active, |el| {
+                                        el.child(render_server_action_button(
+                                            SharedString::from(format!("server-use-{name}")),
+                                            "Use",
+                                            true,
+                                            p,
+                                            cx,
+                                            move |this, cx| {
+                                                on_action(
+                                                    this,
+                                                    SettingsAction::SelectEndpoint(Some(
+                                                        use_name.clone(),
+                                                    )),
+                                                    cx,
+                                                );
+                                            },
+                                        ))
+                                    })
+                                    .child(render_server_action_button(
+                                        SharedString::from(format!("server-edit-{edit_name}")),
+                                        "Edit",
+                                        false,
+                                        p,
+                                        cx,
+                                        move |this, _cx| {
+                                            on_state(this).open_endpoint_draft(Some(&edit_name));
+                                        },
+                                    ))
+                                    .child(render_server_action_button(
+                                        SharedString::from(format!("server-remove-{remove_name}")),
+                                        "Remove",
+                                        false,
+                                        p,
+                                        cx,
+                                        move |this, cx| {
+                                            on_action(
+                                                this,
+                                                SettingsAction::RemoveEndpoint(remove_name.clone()),
+                                                cx,
+                                            );
+                                        },
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.0))
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(rgb(p.dim))
+                                    .truncate()
+                                    .child(shared(format!("Socket {socket}"))),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(rgb(p.dim))
+                                    .truncate()
+                                    .child(shared(detail)),
+                            ),
+                    ),
+            );
+        }
+
+        if state.endpoints.is_empty() && state.endpoint_draft.is_none() {
+            scroll = scroll.child(
+            div()
+                .px(px(12.0))
+                .py(px(14.0))
+                .rounded(px(9.0))
+                .border_1()
+                .border_color(hsla_u32(p.border, 0.7))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(3.0))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(rgb(p.muted))
+                        .child(shared("No saved servers yet")),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(rgb(p.dim))
+                        .child(shared(
+                            "Add a profile here, or install one with `sym remote setup --host HOST`.",
+                        )),
+                ),
+        );
+        }
+    }
+
+    if let Some(draft) = state.endpoint_draft.as_ref() {
+        let editing = draft.editing.is_some();
+        let focused = draft.field;
+        let name_value = draft.name.clone();
+        let host_value = draft.host.clone();
+        let socket_value = draft.socket.clone();
+        let port_value = draft.port.clone();
+        let identity_value = draft.identity_file.clone();
+        let config_value = draft.ssh_config.clone();
+        let error = draft.error.clone();
+        scroll = scroll.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(9.0))
+                .px(px(12.0))
+                .py(px(12.0))
+                .rounded(px(9.0))
+                .bg(rgb(p.raised))
+                .border_1()
+                .border_color(hsla_u32(p.accent, 0.65))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.foreground))
+                        .child(shared(if editing { "Edit server" } else { "Add server" })),
+                )
+                .child(render_endpoint_field(
+                    EndpointField::Name,
+                    &name_value,
+                    "build-01",
+                    focused == EndpointField::Name,
+                    p,
+                    cx,
+                    on_state,
+                ))
+                .child(render_endpoint_field(
+                    EndpointField::Host,
+                    &host_value,
+                    "user@host or SSH config alias",
+                    focused == EndpointField::Host,
+                    p,
+                    cx,
+                    on_state,
+                ))
+                .child(render_endpoint_field(
+                    EndpointField::Socket,
+                    &socket_value,
+                    "/home/you/.symbiote/symd.sock",
+                    focused == EndpointField::Socket,
+                    p,
+                    cx,
+                    on_state,
+                ))
+                .child(render_endpoint_field(
+                    EndpointField::Port,
+                    &port_value,
+                    "22",
+                    focused == EndpointField::Port,
+                    p,
+                    cx,
+                    on_state,
+                ))
+                .child(render_endpoint_field(
+                    EndpointField::IdentityFile,
+                    &identity_value,
+                    "~/.ssh/id_ed25519",
+                    focused == EndpointField::IdentityFile,
+                    p,
+                    cx,
+                    on_state,
+                ))
+                .child(render_endpoint_field(
+                    EndpointField::SshConfig,
+                    &config_value,
+                    "~/.ssh/config-build",
+                    focused == EndpointField::SshConfig,
+                    p,
+                    cx,
+                    on_state,
+                ))
+                .when_some(error, |el, error| {
+                    el.child(render_settings_status(&error, true, p))
+                })
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .justify_end()
+                        .gap(px(6.0))
+                        .child(render_server_action_button(
+                            "endpoint-cancel",
+                            "Cancel",
+                            false,
+                            p,
+                            cx,
+                            move |this, _| {
+                                on_state(this).close_endpoint_draft();
+                            },
+                        ))
+                        .child(render_server_action_button(
+                            "endpoint-save",
+                            "Save & use",
+                            true,
+                            p,
+                            cx,
+                            move |this, cx| {
+                                if let Some(action) = on_state(this).submit_endpoint_draft() {
+                                    on_action(this, action, cx);
+                                }
+                            },
+                        )),
+                ),
+        );
+    } else {
+        scroll = scroll.child(
+            render_server_action_button(
+                "server-add-profile",
+                "Add server profile",
+                false,
+                p,
+                cx,
+                move |this, _| {
+                    on_state(this).open_endpoint_draft(None);
+                },
+            )
+            .into_any_element(),
+        );
+    }
+
+    scroll
+        .child(
+            div()
+                .pt(px(2.0))
+                .text_size(px(10.5))
+                .text_color(rgb(p.dim))
+                .child(shared(
+                    "Install or supervise a server from a terminal with `sym remote setup --host HOST`. Selecting a profile reconnects this app immediately.",
+                )),
+        )
+        .into_any_element()
+}
+
 fn render_agents_tab<V: 'static>(
     state: &SettingsState,
     p: &UiPalette,
@@ -2728,6 +3631,120 @@ mod tests {
         assert!(res.consumed);
         assert_eq!(res.action, Some(SettingsAction::Close));
         assert!(!state.open);
+    }
+
+    #[test]
+    fn settings_tabs_include_servers_in_cycle_order() {
+        assert_eq!(SettingsTab::Terminal.next(), SettingsTab::Servers);
+        assert_eq!(SettingsTab::Servers.next(), SettingsTab::Agents);
+        assert_eq!(SettingsTab::Servers.previous(), SettingsTab::Terminal);
+        assert_eq!(SettingsTab::Agents.previous(), SettingsTab::Servers);
+        assert_eq!(SettingsTab::Servers.label(), "Servers");
+        assert_eq!(SettingsTab::Servers.id(), "settings-tab-servers");
+    }
+
+    #[test]
+    fn endpoint_draft_validates_required_fields_and_optional_port() {
+        let mut draft = EndpointDraft::for_endpoint(None);
+        assert!(draft.to_endpoint().is_err(), "empty form must be rejected");
+
+        draft.name = "build".into();
+        draft.host = "build.example.com".into();
+        draft.socket = "relative/sock".into();
+        let err = draft.to_endpoint().expect_err("relative socket rejected");
+        assert!(err.contains("absolute"), "{err}");
+
+        draft.socket = "/home/me/.symbiote/symd.sock".into();
+        draft.port = "not-a-port".into();
+        let err = draft.to_endpoint().expect_err("bad port rejected");
+        assert!(err.contains("Port"), "{err}");
+
+        draft.port = "2222".into();
+        draft.identity_file = "~/.ssh/id_ed25519".into();
+        let endpoint = draft.to_endpoint().expect("valid draft");
+        assert_eq!(endpoint.name, "build");
+        assert_eq!(endpoint.target.host, "build.example.com");
+        assert_eq!(endpoint.target.port, Some(2222));
+        assert_eq!(
+            endpoint
+                .target
+                .identity_file
+                .as_deref()
+                .map(|p| p.to_string_lossy().to_string()),
+            Some("~/.ssh/id_ed25519".to_string())
+        );
+        assert_eq!(endpoint.target.ssh_config, None);
+    }
+
+    #[test]
+    fn endpoint_draft_round_trips_an_existing_profile() {
+        let endpoint = RemoteEndpoint::new(
+            "staging",
+            SshTarget {
+                host: "staging.example.com".into(),
+                remote_socket: "/home/me/.symbiote/symd.sock".into(),
+                port: None,
+                identity_file: None,
+                ssh_config: Some("/home/me/.ssh/config-staging".into()),
+            },
+        );
+        let draft = EndpointDraft::for_endpoint(Some(&endpoint));
+        assert_eq!(draft.editing.as_deref(), Some("staging"));
+        assert!(draft.port.is_empty());
+        assert_eq!(draft.to_endpoint().expect("round trip"), endpoint);
+    }
+
+    #[test]
+    fn endpoint_form_keys_edit_fields_and_submit_a_save_action() {
+        let mut state = SettingsState::default();
+        state.open_on(SettingsTab::Servers);
+        state.endpoint_draft = Some(EndpointDraft {
+            name: "build".into(),
+            host: "build.example.com".into(),
+            socket: "/home/me/.symbiote/symd.sock".into(),
+            editing: Some("build".into()),
+            ..Default::default()
+        });
+
+        let res = state.handle_key(&key_event("tab", None));
+        assert!(res.consumed);
+        assert_eq!(
+            state.endpoint_draft.as_ref().map(|d| d.field),
+            Some(EndpointField::Host)
+        );
+
+        state.handle_key(&key_event("x", Some("x")));
+        assert_eq!(
+            state.endpoint_draft.as_ref().map(|d| d.host.clone()),
+            Some("build.example.comx".to_string())
+        );
+        state.handle_key(&key_event("backspace", None));
+        assert_eq!(
+            state.endpoint_draft.as_ref().map(|d| d.host.clone()),
+            Some("build.example.com".to_string())
+        );
+
+        let submit = state.handle_key(&key_event("enter", None));
+        assert!(state.endpoint_draft.is_none(), "form closes after submit");
+        match submit.action {
+            Some(SettingsAction::SaveEndpoint { endpoint, replaces }) => {
+                assert_eq!(endpoint.name, "build");
+                assert_eq!(replaces.as_deref(), Some("build"));
+            }
+            other => panic!("expected SaveEndpoint, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn endpoint_form_escape_cancels_without_an_action() {
+        let mut state = SettingsState::default();
+        state.open_on(SettingsTab::Servers);
+        state.open_endpoint_draft(None);
+        let res = state.handle_key(&key_event("escape", None));
+        assert!(res.consumed);
+        assert!(res.action.is_none());
+        assert!(state.endpoint_draft.is_none());
+        assert!(state.open, "escape only closes the form, not Settings");
     }
 
     struct TestHost {

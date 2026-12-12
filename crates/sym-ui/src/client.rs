@@ -36,6 +36,8 @@ pub enum WorkerMsg {
         limit: usize,
     },
     RefreshNow,
+    /// Drop the current daemon/tunnel and resolve the target again.
+    Reconnect,
 }
 
 /// Shared state produced by the daemon worker and read by `Shell`.
@@ -116,6 +118,14 @@ impl DaemonHandle {
             agent: agent.to_string(),
             limit,
         });
+    }
+
+    /// Reconnect to the target selected by the current environment/config.
+    ///
+    /// Used after the user selects a different server in Settings; the worker
+    /// drops any live tunnel and resolves the target from scratch.
+    pub fn reconnect(&self) {
+        let _ = self.tx.send(WorkerMsg::Reconnect);
     }
 
     #[doc(hidden)]
@@ -516,6 +526,18 @@ fn run_worker(rx: Receiver<WorkerMsg>, state: Arc<Mutex<DaemonState>>) {
                                 force_poll = true;
                             }
                         }
+                        WorkerMsg::Reconnect => {
+                            sub = None;
+                            client = None;
+                            last_rev = 0;
+                            spawned_once = false;
+                            last_reconnect = Instant::now() - RECONNECT_INTERVAL;
+                            publish(&state, |s| {
+                                s.connected = false;
+                                s.status = "reconnecting…".into();
+                                s.status_is_error = false;
+                            });
+                        }
                         WorkerMsg::RefreshThemes => {
                             if let Some(c) = client.as_mut() {
                                 let themes = fetch_themes(c);
@@ -645,6 +667,14 @@ mod tests {
             identity_file: None,
             ssh_config: None,
         }
+    }
+
+    #[test]
+    fn reconnect_sends_a_worker_message() {
+        let snapshot = WorkspaceSnapshot::empty(Theme::default());
+        let (handle, rx) = DaemonHandle::mock(snapshot);
+        handle.reconnect();
+        assert!(matches!(rx.try_recv(), Ok(WorkerMsg::Reconnect)));
     }
 
     #[test]

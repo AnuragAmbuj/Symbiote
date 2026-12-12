@@ -8,6 +8,28 @@ permalink: /settings/
 
 Open **Settings** from the toolbar gear icon, the app menu, or with <kbd>⌘</kbd><kbd>,</kbd> (<kbd>Ctrl</kbd>+<kbd>,</kbd> on Linux). Changes update the live daemon immediately and persist with your workspace state.
 
+## Servers
+
+**Settings → Servers** manages the remote daemon profiles described in
+[Remote daemon]({{ '/remote-daemon/' | relative_url }}). The list shows the local
+daemon and every saved SSH endpoint, with the active target marked. You can:
+
+- **Use** a profile, or **Use local** to switch back. The app reconnects
+  immediately; the CLI and MCP server follow the same saved selection on their
+  next connection.
+- **Add server profile** or **Edit** a profile: name, SSH host, absolute remote
+  socket, port, identity file, and optional OpenSSH config file. **Save & use**
+  validates the fields, writes the `0600` profile store, and switches to it.
+- **Remove** a profile. Removing the active profile keeps the others and falls
+  back to the local daemon.
+
+The app manages profiles that are already installed. It does not upload a
+binary; install or upgrade a server from a terminal with `sym remote setup`
+(see [Remote daemon]({{ '/remote-daemon/' | relative_url }})). If
+`SYMBIOTE_SOCKET` or `SYMBIOTE_SSH_HOST` is set, the
+tab shows a warning because the environment overrides the saved selection until
+the app is restarted without it.
+
 ## Terminal Profiles
 
 **Settings → Terminal** includes five one-click presets out of the box, plus any custom `[profiles.<name>]` blocks you define in `config.toml`:

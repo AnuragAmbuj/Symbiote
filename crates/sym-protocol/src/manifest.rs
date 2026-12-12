@@ -221,6 +221,12 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "Optional path to SSH private key (-i)",
             ),
             ArgSpec::optional(
+                "ssh_config",
+                ArgKind::Text,
+                "",
+                "Optional OpenSSH config file (-F)",
+            ),
+            ArgSpec::optional(
                 "password",
                 ArgKind::Text,
                 "",

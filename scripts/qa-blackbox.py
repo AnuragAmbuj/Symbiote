@@ -37,6 +37,7 @@ class BlackBoxQA:
         self.socket = self.tmp / "symd.sock"
         self.state = self.tmp / "state.json"
         self.config = self.tmp / "config.toml"
+        self.remote_config = self.tmp / "shared-config" / "remote.json"
         self.crashes = self.tmp / "crashes"
         self.env = os.environ.copy()
         self.env.update(
@@ -45,6 +46,7 @@ class BlackBoxQA:
                 "SYMBIOTE_SOCKET": str(self.socket),
                 "SYMBIOTE_STATE": str(self.state),
                 "SYMBIOTE_CONFIG": str(self.config),
+                "SYMBIOTE_REMOTE_CONFIG": str(self.remote_config),
                 "SYMBIOTE_CRASH_DIR": str(self.crashes),
                 "PATH": f"{SYM_BIN.parent}:{self.env.get('PATH', '')}",
             }
@@ -256,7 +258,15 @@ class BlackBoxQA:
 
         # 6. Remote box add/list/remove
         self.run_sym(
-            "box.add", "--name", "qa-box", "--host", "user@example.invalid", "--port", "2222"
+            "box.add",
+            "--name",
+            "qa-box",
+            "--host",
+            "user@example.invalid",
+            "--port",
+            "2222",
+            "--ssh_config",
+            "/tmp/qa-ssh-config",
         )
         boxes_json = self.run_sym_json("box.list")
         self.check(
@@ -264,7 +274,82 @@ class BlackBoxQA:
             any(b["name"] == "qa-box" for b in boxes_json),
             str(boxes_json),
         )
+        self.check(
+            "box.add persists ssh_config",
+            any(b.get("ssh_config") == "/tmp/qa-ssh-config" for b in boxes_json),
+            str(boxes_json),
+        )
         box_id = next(b["id"] for b in boxes_json if b["name"] == "qa-box")
+
+        # 6b. Remote endpoint profiles (list/use/remove/local) without SSH.
+        self.remote_config.parent.mkdir()
+        self.remote_config.parent.chmod(0o750)
+        self.remote_config.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "active": "qa-build",
+                    "endpoints": [
+                        {
+                            "name": "qa-build",
+                            "host": "build.qa.invalid",
+                            "remote_socket": "/home/qa/.symbiote/symd.sock",
+                            "port": 2222,
+                        },
+                        {
+                            "name": "qa-staging",
+                            "host": "staging.qa.invalid",
+                            "remote_socket": "/home/qa/.symbiote/symd.sock",
+                        },
+                    ],
+                }
+            )
+        )
+        listing = self.run_sym("remote", "list").stdout
+        self.check(
+            "remote list marks the active profile",
+            "* qa-build" in listing and "qa-staging" in listing,
+            listing,
+        )
+        with self.remote_config.open() as previous:
+            self.run_sym("remote", "use", "qa-staging")
+            self.check(
+                "remote use preserves an existing reader's snapshot",
+                json.load(previous)["active"] == "qa-build",
+                "the open profile store changed during selection",
+            )
+        self.check(
+            "remote use keeps the store private without changing its parent",
+            self.remote_config.stat().st_mode & 0o777 == 0o600
+            and self.remote_config.parent.stat().st_mode & 0o777 == 0o750,
+            "unexpected profile file or directory permissions",
+        )
+        listing = self.run_sym("remote", "list").stdout
+        self.check("remote use selects a profile", "* qa-staging" in listing, listing)
+        missing = self.run_sym("remote", "use", "does-not-exist", expect_ok=False)
+        self.check(
+            "remote use rejects an unknown profile",
+            missing.returncode != 0 and "no saved remote endpoint" in missing.stderr,
+            missing.stderr,
+        )
+        conflict = self.run_sym(
+            "remote", "setup", "--host", "h.invalid", "--box", box_id, expect_ok=False
+        )
+        self.check(
+            "remote setup rejects --host with --box",
+            conflict.returncode != 0 and "not both" in conflict.stderr,
+            conflict.stderr,
+        )
+        self.run_sym("remote", "remove", "qa-build")
+        listing = self.run_sym("remote", "list").stdout
+        self.check("remote remove drops only that profile", "qa-build" not in listing and "qa-staging" in listing, listing)
+        self.run_sym("remote", "local")
+        listing = self.run_sym("remote", "list").stdout
+        self.check(
+            "remote local keeps profiles while clearing active",
+            "qa-staging" in listing and "* " not in listing,
+            listing,
+        )
         self.run_sym("box.remove", "--box_id", box_id)
 
         # 7. SIGTERM persistence & automatic restore (spaces, tabs, theme, agent_session)

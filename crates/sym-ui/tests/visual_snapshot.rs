@@ -17,7 +17,7 @@ fn main() {
     };
     use sym_protocol::{
         AgentState, Attrs, Cell, ColorSpec, CursorShape, Layout, MouseMode, PaneId, PaneSnapshot,
-        SpaceId, SpaceSnapshot, TabGroupId, TabGroupSnapshot, TabId, TabSnapshot, Theme,
+        SpaceId, SpaceSnapshot, SplitDir, TabGroupId, TabGroupSnapshot, TabId, TabSnapshot, Theme,
         WorkspaceSnapshot,
     };
     use sym_ui::client::DaemonHandle;
@@ -68,6 +68,52 @@ fn main() {
         }
     }
 
+    /// Locate the sibling `symd` binary, if this build produced one.
+    fn find_symd_binary() -> Option<std::path::PathBuf> {
+        let mut candidates = Vec::new();
+        if let Ok(exe) = std::env::current_exe() {
+            for dir in [exe.parent(), exe.parent().and_then(|p| p.parent())]
+                .into_iter()
+                .flatten()
+            {
+                candidates.push(dir.join("symd"));
+            }
+        }
+        // `cargo test` runs the binary from the package directory, so resolve
+        // the workspace target directory relative to this crate's manifest.
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        for profile in ["debug", "release"] {
+            candidates.push(manifest.join("../../target").join(profile).join("symd"));
+        }
+        candidates.into_iter().find(|candidate| candidate.is_file())
+    }
+
+    /// A standalone Settings window whose state the gallery can populate
+    /// directly, so the Servers form can be shown without simulating clicks.
+    struct SettingsPreview {
+        settings: sym_ui::settings::SettingsState,
+        theme: Theme,
+        themes: Vec<String>,
+    }
+
+    impl gpui_kit::Render for SettingsPreview {
+        fn render(
+            &mut self,
+            window: &mut gpui_kit::Window,
+            cx: &mut gpui_kit::Context<Self>,
+        ) -> impl gpui_kit::IntoElement {
+            sym_ui::settings::render_settings_window(
+                &self.settings,
+                &self.theme,
+                &self.themes,
+                window,
+                cx,
+                |this| &mut this.settings,
+                |_this, _action, _cx| {},
+            )
+        }
+    }
+
     let mut p1 = make_pane("p1", "zsh");
     write_line(
         &mut p1,
@@ -111,6 +157,7 @@ fn main() {
                 status: sym_protocol::RemoteBoxStatus::Connected,
                 detail: String::new(),
                 identity_file: None,
+                ssh_config: None,
                 has_password: false,
                 auto_reconnect: true,
             },
@@ -122,6 +169,7 @@ fn main() {
                 status: sym_protocol::RemoteBoxStatus::Disconnected,
                 detail: String::new(),
                 identity_file: None,
+                ssh_config: None,
                 has_password: false,
                 auto_reconnect: true,
             },
@@ -559,6 +607,355 @@ scrollback = 10000
         });
         shot!(cx, day_win, "19-settings-appearance-day");
 
+        // Extra workspace variants: split panes, zoom, a collapsed tab group,
+        // a remote-bound space, and a narrower window.
+        let mut split_snapshot = snapshot.clone();
+        {
+            let tab = &mut split_snapshot.spaces[0].tabs[0];
+            let mut p4 = make_pane("p4", "claude");
+            write_line(
+                &mut p4,
+                0,
+                "approve split migration? [y/N]",
+                Some(ColorSpec::Index { index: 3 }),
+            );
+            p4.cwd = Some("~/Developer/Symbiote/crates/symd".into());
+            p4.git_branch = Some("track-1".into());
+            p4.agent = AgentState::NeedsInput;
+            p4.agent_detail = "approve split migration?".into();
+            tab.layout = Layout::Split {
+                dir: SplitDir::Right,
+                ratio: 0.5,
+                first: Box::new(Layout::Leaf {
+                    pane: PaneId("p1".into()),
+                }),
+                second: Box::new(Layout::Leaf {
+                    pane: PaneId("p4".into()),
+                }),
+            };
+            tab.panes.push(p4);
+            tab.focused = PaneId("p1".into());
+        }
+
+        let mut zoom_snapshot = split_snapshot.clone();
+        zoom_snapshot.spaces[0].tabs[0].zoomed = Some(PaneId("p4".into()));
+        zoom_snapshot.focused_pane = Some(PaneId("p4".into()));
+
+        let mut group_snapshot = snapshot.clone();
+        group_snapshot.spaces[0].groups[0].collapsed = true;
+
+        let mut remote_snapshot = snapshot.clone();
+        remote_snapshot.spaces[0].remote_box = Some("b1".into());
+
+        for (gallery_snapshot, name) in [
+            (split_snapshot, "20-workspace-split"),
+            (zoom_snapshot, "21-workspace-zoomed"),
+            (group_snapshot, "22-tab-group-collapsed"),
+            (remote_snapshot, "23-remote-box-space"),
+        ] {
+            let (gallery_daemon, _gallery_rx) = DaemonHandle::mock(gallery_snapshot);
+            let (gallery_win, _gallery_entity) = cx
+                .update(|cx| {
+                    gpui_kit::open_window(
+                        WindowOptions {
+                            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                                gpui_kit::point(px(0.0), px(0.0)),
+                                size(px(1280.0), px(800.0)),
+                            ))),
+                            focus: false,
+                            show: false,
+                            ..herdr_window_options()
+                        },
+                        cx,
+                        |window, cx| {
+                            cx.new(|cx| {
+                                let mut shell = Shell::with_daemon(gallery_daemon, window, cx);
+                                shell.sync_from_daemon(cx);
+                                shell
+                            })
+                        },
+                    )
+                })
+                .expect("open gallery headless window");
+            if name == "23-remote-box-space" {
+                // The brand subtitle carries the remote-box host, but windowed
+                // macOS chrome hides it to leave room for the traffic lights.
+                // Fullscreen chrome shows it, so this shot turns it on.
+                cx.update_window(gallery_win, |_, window, _| window.toggle_fullscreen())
+                    .expect("toggle remote-box gallery window fullscreen");
+            }
+            shot!(cx, gallery_win, name);
+        }
+
+        // The Servers tab reads the user's real remote profile store. Point it
+        // at a realistic store for shots 24 and 27, then restore the caller's
+        // value so the later workspace and live-daemon shots are unaffected.
+        let profile_store = std::path::Path::new(&dir).join("remote-profiles.json");
+        std::fs::write(
+            &profile_store,
+            r#"{"version":1,"active":"build-01","endpoints":[
+ {"name":"build-01","host":"build-01.internal","remote_socket":"/home/deploy/.symbiote/symd.sock","port":2222,"identity_file":"~/.ssh/id_build","ssh_config":null},
+ {"name":"staging","host":"deploy@staging.example.com","remote_socket":"/home/deploy/.symbiote/symd.sock","port":null,"identity_file":null,"ssh_config":"~/.ssh/config-staging"}
+]}
+"#,
+        )
+        .expect("write gallery remote profile store");
+        let previous_remote_config = std::env::var_os("SYMBIOTE_REMOTE_CONFIG");
+        unsafe {
+            std::env::set_var("SYMBIOTE_REMOTE_CONFIG", &profile_store);
+        }
+
+        // 24: the Servers tab with two saved profiles and build-01 active.
+        cx.update(|cx| {
+            shell_entity.update(cx, |shell, cx| {
+                shell.close_overlay();
+                shell.open_settings(SettingsTab::Servers);
+                cx.notify();
+            });
+        });
+        shot!(cx, win_handle, "24-settings-servers");
+
+        // 27: the same Servers tab with the add-profile draft open and filled in.
+        let mut preview_settings = sym_ui::settings::SettingsState::default();
+        preview_settings.open_on(SettingsTab::Servers);
+        assert_eq!(preview_settings.endpoints.len(), 2);
+        assert_eq!(
+            preview_settings.active_endpoint.as_deref(),
+            Some("build-01")
+        );
+        let preview_theme = snapshot.theme.clone();
+        let (preview_win, preview_entity) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            gpui_kit::point(px(0.0), px(0.0)),
+                            size(px(1280.0), px(800.0)),
+                        ))),
+                        focus: false,
+                        show: false,
+                        ..herdr_window_options()
+                    },
+                    cx,
+                    |_window, cx| {
+                        cx.new(|_| SettingsPreview {
+                            settings: preview_settings,
+                            theme: preview_theme,
+                            themes: vec!["symbiote-night".into(), "symbiote-day".into()],
+                        })
+                    },
+                )
+            })
+            .expect("open settings preview window");
+        cx.update(|cx| {
+            preview_entity.update(cx, |preview, cx| {
+                preview.settings.open_endpoint_draft(None);
+                if let Some(draft) = preview.settings.endpoint_draft.as_mut() {
+                    draft.name = "prod-gpu".into();
+                    draft.host = "deploy@prod-gpu.internal".into();
+                    draft.socket = "/home/deploy/.symbiote/symd.sock".into();
+                    draft.port = "2222".into();
+                    draft.identity_file = "~/.ssh/id_prod".into();
+                    draft.field = sym_ui::settings::EndpointField::Port;
+                }
+                cx.notify();
+            });
+        });
+        shot!(cx, preview_win, "27-settings-servers-form");
+
+        unsafe {
+            match previous_remote_config {
+                Some(value) => std::env::set_var("SYMBIOTE_REMOTE_CONFIG", value),
+                None => std::env::remove_var("SYMBIOTE_REMOTE_CONFIG"),
+            }
+        }
+        let _ = std::fs::remove_file(&profile_store);
+
+        // A narrower window exercises responsive chrome at 900x700.
+        let (narrow_daemon, _narrow_rx) = DaemonHandle::mock(snapshot.clone());
+        let (narrow_win, _narrow_entity) = cx
+            .update(|cx| {
+                gpui_kit::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            gpui_kit::point(px(0.0), px(0.0)),
+                            size(px(900.0), px(700.0)),
+                        ))),
+                        focus: false,
+                        show: false,
+                        ..herdr_window_options()
+                    },
+                    cx,
+                    |window, cx| {
+                        cx.new(|cx| {
+                            let mut shell = Shell::with_daemon(narrow_daemon, window, cx);
+                            shell.sync_from_daemon(cx);
+                            shell
+                        })
+                    },
+                )
+            })
+            .expect("open narrow headless window");
+        shot!(cx, narrow_win, "25-narrow-workspace");
+
+        let mut extra_cards: Vec<(&str, &str)> = vec![
+            ("20-workspace-split", "Workspace · split panes"),
+            ("21-workspace-zoomed", "Workspace · zoomed pane"),
+            ("22-tab-group-collapsed", "Tab group · collapsed"),
+            ("23-remote-box-space", "Space · remote box"),
+            ("24-settings-servers", "Settings · Servers"),
+            ("25-narrow-workspace", "Workspace · 900×700 window"),
+        ];
+
+        // 26: a live workspace driven by a real local `symd`. This is best
+        // effort: if the daemon is missing or never answers we skip the shot
+        // rather than failing the whole gallery.
+        let live_dir = std::path::PathBuf::from("/tmp").join(format!(
+            "symbiote-gallery-live-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let live_socket = live_dir.join("symd.sock");
+        let mut live_child: Option<std::process::Child> = None;
+        let mut live_env_set = false;
+        let mut live_captured = false;
+        if std::fs::create_dir_all(&live_dir).is_ok() {
+            match find_symd_binary() {
+                Some(symd) => match std::process::Command::new(&symd)
+                    .arg("--socket")
+                    .arg(&live_socket)
+                    .env("SYMBIOTE_SOCKET", &live_socket)
+                    .env("SYMBIOTE_STATE", live_dir.join("state.json"))
+                    .env("XDG_CONFIG_HOME", live_dir.join("config"))
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                {
+                    Ok(child) => {
+                        live_child = Some(child);
+                        // Point this process at the private daemon before any
+                        // live UI worker thread starts reading the environment.
+                        unsafe {
+                            std::env::set_var("SYMBIOTE_SOCKET", &live_socket);
+                        }
+                        live_env_set = true;
+                        let mut ready = false;
+                        for _ in 0..100 {
+                            if let Ok(mut probe) = sym_protocol::Client::connect_default() {
+                                let _ = probe.hello("visual-gallery");
+                                if let Ok(sym_protocol::Response::Snapshot { snapshot }) =
+                                    probe.snapshot()
+                                    && !snapshot.spaces.is_empty()
+                                {
+                                    ready = true;
+                                    break;
+                                }
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(50));
+                        }
+                        if ready {
+                            let live_daemon = DaemonHandle::spawn();
+                            let (live_win, live_entity) = cx
+                                .update(|cx| {
+                                    gpui_kit::open_window(
+                                        WindowOptions {
+                                            window_bounds: Some(WindowBounds::Windowed(
+                                                Bounds::new(
+                                                    gpui_kit::point(px(0.0), px(0.0)),
+                                                    size(px(1280.0), px(800.0)),
+                                                ),
+                                            )),
+                                            focus: false,
+                                            show: false,
+                                            ..herdr_window_options()
+                                        },
+                                        cx,
+                                        |window, cx| {
+                                            cx.new(|cx| Shell::with_daemon(live_daemon, window, cx))
+                                        },
+                                    )
+                                })
+                                .expect("open live headless window");
+                            let mut synced = false;
+                            for _ in 0..100 {
+                                let changed = cx.update(|cx| {
+                                    live_entity.update(cx, |shell, cx| {
+                                        let changed = shell.sync_from_daemon(cx);
+                                        if changed {
+                                            cx.notify();
+                                        }
+                                        changed
+                                    })
+                                });
+                                if changed {
+                                    synced = true;
+                                    break;
+                                }
+                                std::thread::sleep(std::time::Duration::from_millis(50));
+                            }
+                            if synced {
+                                shot!(cx, live_win, "26-live-workspace");
+                                live_captured = true;
+                            } else {
+                                println!(
+                                    "gallery: skipped 26-live-workspace (daemon never delivered a snapshot)"
+                                );
+                            }
+                            // Drop the live shell before stopping its daemon so
+                            // the worker cannot reconnect and spawn a replacement.
+                            let _ = cx.update_window(live_win, |_, window, _| {
+                                window.remove_window();
+                            });
+                            drop(live_entity);
+                            std::thread::sleep(std::time::Duration::from_millis(250));
+                        } else {
+                            println!(
+                                "gallery: skipped 26-live-workspace (daemon did not become ready)"
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        println!(
+                            "gallery: skipped 26-live-workspace (could not launch symd: {err})"
+                        );
+                    }
+                },
+                None => {
+                    println!("gallery: skipped 26-live-workspace (symd binary not found)");
+                }
+            }
+        } else {
+            println!("gallery: skipped 26-live-workspace (temp directory unavailable)");
+        }
+
+        if live_child.is_some() {
+            // The environment still points at the private socket, so this
+            // shutdown can never reach a daemon outside the gallery.
+            if let Ok(mut probe) = sym_protocol::Client::connect_default() {
+                let _ = probe.shutdown();
+            }
+            if let Some(mut child) = live_child.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+        if live_env_set {
+            // A late reconnect must not recreate the scratch directory or
+            // spawn a replacement daemon while the process exits.
+            unsafe {
+                std::env::set_var("SYMBIOTE_SOCKET", "/dev/null/symbiote-gallery.sock");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&live_dir);
+        if live_captured {
+            extra_cards.push(("26-live-workspace", "Live workspace · real daemon"));
+        }
+        extra_cards.push(("27-settings-servers-form", "Settings · add server profile"));
+
         // A small contact sheet so the gallery can be reviewed in a browser.
         let mut cards = String::new();
         for (file, title) in [
@@ -588,6 +985,11 @@ scrollback = 10000
                 "Settings · Appearance · day theme",
             ),
         ] {
+            cards.push_str(&format!(
+                "<figure><a href=\"{file}.png\"><img src=\"{file}.png\" alt=\"{title}\"></a><figcaption>{title}</figcaption></figure>\n"
+            ));
+        }
+        for (file, title) in extra_cards {
             cards.push_str(&format!(
                 "<figure><a href=\"{file}.png\"><img src=\"{file}.png\" alt=\"{title}\"></a><figcaption>{title}</figcaption></figure>\n"
             ));

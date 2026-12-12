@@ -542,6 +542,7 @@ impl Workspace {
                 host: b.host.clone(),
                 port: b.port,
                 identity_file: b.identity_file.clone(),
+                ssh_config: b.ssh_config.clone(),
                 has_password: b.has_password,
                 auto_reconnect: b.auto_reconnect,
             })
@@ -581,6 +582,7 @@ impl Workspace {
                 status: sym_protocol::RemoteBoxStatus::Disconnected,
                 detail: String::new(),
                 identity_file: p_box.identity_file,
+                ssh_config: p_box.ssh_config,
                 has_password: p_box.has_password,
                 auto_reconnect: p_box.auto_reconnect,
             });
@@ -1244,6 +1246,10 @@ impl Workspace {
                     args.push("-i".to_string());
                     args.push(expand_tilde(key));
                 }
+                if let Some(config) = b.ssh_config.as_deref().filter(|s| !s.trim().is_empty()) {
+                    args.push("-F".to_string());
+                    args.push(expand_tilde(config));
+                }
                 if b.auto_reconnect {
                     let ctrl_dir = crate::keyring::ensure_control_dir();
                     args.extend([
@@ -1513,6 +1519,12 @@ impl Workspace {
                 } else {
                     Some(identity_raw.trim().to_string())
                 };
+                let ssh_config_raw = arg("ssh_config");
+                let ssh_config = if ssh_config_raw.trim().is_empty() {
+                    None
+                } else {
+                    Some(ssh_config_raw.trim().to_string())
+                };
                 let password = arg("password");
                 let auto_reconnect = arg("auto_reconnect") == "true";
                 let id = self.id("box");
@@ -1530,6 +1542,7 @@ impl Workspace {
                     status: RemoteBoxStatus::Disconnected,
                     detail: String::new(),
                     identity_file,
+                    ssh_config,
                     has_password,
                     auto_reconnect,
                 };
@@ -3137,6 +3150,7 @@ mod tests {
                     ("name".into(), "prod".into()),
                     ("host".into(), "ubuntu@10.0.0.5".into()),
                     ("port".into(), "2222".into()),
+                    ("ssh_config".into(), "/etc/symbiote/build_ssh_config".into()),
                 ],
             )
             .expect("box.add");
@@ -3146,8 +3160,13 @@ mod tests {
         };
         assert_eq!(ws.snapshot().boxes.len(), 1);
         assert_eq!(ws.snapshot().boxes[0].status, RemoteBoxStatus::Disconnected);
+        assert_eq!(
+            ws.snapshot().boxes[0].ssh_config.as_deref(),
+            Some("/etc/symbiote/build_ssh_config")
+        );
 
-        // 2. Connect spawns ssh -tt -o ConnectTimeout=10 -p 2222 ubuntu@10.0.0.5 and binds space
+        // 2. Connect spawns ssh -tt -o ConnectTimeout=10 -p 2222 -F <config> ubuntu@10.0.0.5
+        // and binds the space to the box.
         ws.dispatch_builtin("box.connect", &[("box_id".into(), box_id.clone())])
             .expect("box.connect");
         assert_eq!(ws.snapshot().boxes[0].status, RemoteBoxStatus::Connecting);
@@ -3170,6 +3189,8 @@ mod tests {
                     "ConnectTimeout=10",
                     "-p",
                     "2222",
+                    "-F",
+                    "/etc/symbiote/build_ssh_config",
                     "ubuntu@10.0.0.5"
                 ]
             );
@@ -3284,6 +3305,8 @@ mod tests {
                         "ConnectTimeout=10",
                         "-p",
                         "2222",
+                        "-F",
+                        "/etc/symbiote/build_ssh_config",
                         "ubuntu@10.0.0.5"
                     ]
                 );
@@ -3293,6 +3316,10 @@ mod tests {
         // 4. Persistence preserves boxes and space.remote_box
         let persisted = ws.to_persisted();
         assert_eq!(persisted.boxes.len(), 1);
+        assert_eq!(
+            persisted.boxes[0].ssh_config.as_deref(),
+            Some("/etc/symbiote/build_ssh_config")
+        );
         assert_eq!(
             persisted.spaces[0].remote_box.as_deref(),
             Some(box_id.as_str())

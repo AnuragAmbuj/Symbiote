@@ -95,10 +95,11 @@ sym pane.wait --pane pane-2 --pattern 'test result' --timeout_ms 60000</code></p
       </div>
       <div class="demo-panel" role="tabpanel" id="surface-remote" aria-labelledby="tab-remote" hidden>
         <h3>Run the daemon directly on your build or GPU server.</h3>
-        <p><code>sym remote setup</code> stages a matching <code>symd</code> binary, sets up a supervised systemd user unit or launchd agent, and forwards its Unix socket over OpenSSH with no open public ports.</p>
-        <pre><code>sym remote setup --host build.example.com
-sym remote logs --lines 50
-sym remote restart</code></pre>
+        <p><code>sym remote setup</code> stages matching <code>symd</code> and <code>sym</code> binaries, installs a supervised systemd user unit or launchd agent, writes optional server-side agent files, and forwards its Unix socket over OpenSSH with no open public ports. Saved profiles appear in <strong>Settings → Servers</strong>.</p>
+        <pre><code>sym remote setup --host build.example.com --name build --with-agent
+sym remote list
+sym remote use build
+sym remote logs --lines 50</code></pre>
       </div>
       <div class="demo-panel" role="tabpanel" id="surface-config" aria-labelledby="tab-config" hidden>
         <h3>Profiles in Settings, full power-user overrides in <code>config.toml</code>.</h3>

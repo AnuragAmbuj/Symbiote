@@ -62,6 +62,9 @@ The explorer above loads `commands.json`, generated directly from `sym commands 
 | Command | Purpose |
 | --- | --- |
 | `sym remote setup` | Stage and supervise `symd` on a remote host over OpenSSH. |
+| `sym remote list` | List saved remote profiles and mark the active one. |
+| `sym remote use NAME` | Switch to a saved profile, or `local` for the local daemon. |
+| `sym remote remove NAME` | Delete a saved remote profile. |
 | `sym remote status` | Inspect the active remote endpoint and daemon health. |
 | `sym remote start` / `stop` / `restart` | Control the supervised remote daemon. |
 | `sym remote logs` | Stream recent logs from the remote daemon. |

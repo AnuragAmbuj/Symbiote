@@ -11,25 +11,33 @@
 //! on Linux or a launchd LaunchAgent on macOS — so it survives a reboot and is
 //! restarted after a crash. No `nohup` background process is involved.
 
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use sym_protocol::{Client, Response, SshTarget, save_default_remote};
 
-pub const USAGE: &str = "Usage: sym remote setup --host HOST [--remote-socket PATH] [--binary PATH] [--install-dir PATH] [--service-dir PATH] [--port PORT] [--identity-file PATH] [--ssh-config PATH] [--no-select] [--no-start]";
+pub const USAGE: &str = "Usage: sym remote setup --host HOST [--name NAME] [--remote-socket PATH] [--binary PATH] [--sym-binary PATH] [--install-dir PATH] [--service-dir PATH] [--port PORT] [--identity-file PATH] [--ssh-config PATH] [--no-cli] [--with-agent] [--no-select] [--no-start]\n       sym remote setup --box ID [same options]\n       sym remote list | use NAME | use local | remove NAME | status | local | start | stop | restart | logs [--lines N]";
 
 const SYSTEMD_UNIT: &str = "symbiote-symd.service";
 const LAUNCHD_LABEL: &str = "dev.symbiote.symd";
 const READY_TIMEOUT: Duration = Duration::from_secs(12);
+/// Unix-socket (stream-local) forwarding appeared in OpenSSH 6.7.
+const MIN_STREAM_LOCAL_OPENSSH: (u32, u32) = (6, 7);
+
+/// The server-side agent hook, shipped verbatim with the CLI.
+const AGENT_HOOK: &str = include_str!("../../../hooks/sym-agent-hook.sh");
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Options {
     pub host: String,
+    pub name: Option<String>,
+    pub from_box: Option<String>,
     pub socket: Option<PathBuf>,
     pub binary: Option<PathBuf>,
+    pub sym_binary: Option<PathBuf>,
     pub port: Option<u16>,
     pub identity_file: Option<PathBuf>,
     pub ssh_config: Option<PathBuf>,
@@ -37,6 +45,8 @@ pub struct Options {
     pub service_dir: Option<PathBuf>,
     pub select: bool,
     pub no_start: bool,
+    pub no_cli: bool,
+    pub with_agent: bool,
 }
 
 /// The per-user supervisor a remote daemon runs under.
@@ -218,6 +228,7 @@ impl Service {
 
 pub fn run(options: Options, out: &mut dyn io::Write) -> Result<(), String> {
     validate_host(&options.host)?;
+
     let binary_given = options.binary.is_some();
     let local_binary = match &options.binary {
         Some(path) => path.clone(),
@@ -229,6 +240,31 @@ pub fn run(options: Options, out: &mut dyn io::Write) -> Result<(), String> {
             local_binary.display()
         ));
     }
+    let sym_binary_given = options.sym_binary.is_some();
+    let local_sym = if options.no_cli {
+        None
+    } else {
+        let path = match &options.sym_binary {
+            Some(path) => path.clone(),
+            None => find_sym_cli_binary(&local_binary)?,
+        };
+        if !path.is_file() {
+            return Err(format!(
+                "sym binary not found at {}; pass --sym-binary PATH to a compatible executable or --no-cli to skip it",
+                path.display()
+            ));
+        }
+        Some(path)
+    };
+    if options.with_agent && local_sym.is_none() {
+        return Err(
+            "--with-agent needs the sym CLI on the server; drop --no-cli or pass --sym-binary PATH"
+                .to_string(),
+        );
+    }
+
+    // Unix-socket forwarding needs OpenSSH >= 6.7; fail before uploading anything.
+    ensure_stream_local_supported(&local_ssh_version()?)?;
 
     let target = SshTarget {
         host: options.host.clone(),
@@ -251,9 +287,17 @@ pub fn run(options: Options, out: &mut dyn io::Write) -> Result<(), String> {
     validate_remote_path("remote install directory", &install_dir)?;
     validate_socket(&target.remote_socket)?;
 
-    if !binary_given && !remote_platform_matches(&target)? {
+    let auto_sym = local_sym.is_some() && !sym_binary_given;
+    if (!binary_given || auto_sym) && !remote_platform_matches(&target)? {
         return Err(format!(
-            "local symd is built for {}-{} but {} reports a different platform; build/provide a matching binary with --binary PATH",
+            "local {} built for {}-{} but {} reports a different platform; build/provide matching binaries with --binary PATH or --sym-binary PATH",
+            if binary_given {
+                "sym"
+            } else if auto_sym {
+                "symd/sym"
+            } else {
+                "symd"
+            },
             std::env::consts::OS,
             std::env::consts::ARCH,
             target.host
@@ -286,6 +330,23 @@ pub fn run(options: Options, out: &mut dyn io::Write) -> Result<(), String> {
         installed = shell_quote(&installed.to_string_lossy())
     );
     ssh_output(&target, &install)?;
+
+    let installed_sym = match &local_sym {
+        Some(local_sym) => {
+            let staged = staged_binary_path(&install_dir, "sym", std::process::id());
+            scp_upload(&target, local_sym, &staged)?;
+            let installed_sym = install_dir.join("sym");
+            let install = format!(
+                "chmod 755 {staged} && mv -f {staged} {installed}",
+                staged = shell_quote(&staged.to_string_lossy()),
+                installed = shell_quote(&installed_sym.to_string_lossy())
+            );
+            ssh_output(&target, &install)?;
+            let _ = writeln!(out, "Installed sym CLI at {}", installed_sym.display());
+            Some(installed_sym)
+        }
+        None => None,
+    };
 
     let service = Service::resolve(&target, &remote_home, options.service_dir.as_deref())?;
     ssh_output(&target, &service.install_command(&installed))?;
@@ -333,8 +394,23 @@ pub fn run(options: Options, out: &mut dyn io::Write) -> Result<(), String> {
         target.host,
         remote_socket.display()
     );
+
+    if options.with_agent {
+        let installed_sym = installed_sym
+            .as_deref()
+            .ok_or_else(|| "--with-agent needs the installed sym CLI".to_string())?;
+        configure_agent(&target, &remote_home, installed_sym, &remote_socket, out)?;
+    }
+
     if options.select {
-        save_default_remote(&target).map_err(|err| {
+        let saved = match options.name.as_deref() {
+            Some(name) => sym_protocol::save_remote_endpoint(
+                &sym_protocol::RemoteEndpoint::new(name, target.clone()),
+                true,
+            ),
+            None => save_default_remote(&target),
+        };
+        saved.map_err(|err| {
             format!("daemon is ready, but saving the default remote failed: {err}")
         })?;
         let _ = writeln!(
@@ -343,6 +419,116 @@ pub fn run(options: Options, out: &mut dyn io::Write) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+/// Write the server-side agent configuration: an env file, an MCP server entry,
+/// the status hook, and the `symbiote-terminal` skill.
+///
+/// Everything is written over the same SSH connection settings as the daemon
+/// install, and only files under the user's home directory are touched.
+fn configure_agent(
+    target: &SshTarget,
+    remote_home: &str,
+    installed_sym: &Path,
+    socket: &Path,
+    out: &mut dyn io::Write,
+) -> Result<(), String> {
+    let socket_text = socket.to_string_lossy();
+    let sym_text = installed_sym.to_string_lossy();
+    let env_path = PathBuf::from(format!("{remote_home}/.symbiote/agent-env.sh"));
+    let mcp_path = PathBuf::from(format!("{remote_home}/.symbiote/agent-mcp.json"));
+    let hook_path = PathBuf::from(format!("{remote_home}/.symbiote/hooks/sym-agent-hook.sh"));
+    let skill_path = PathBuf::from(format!(
+        "{remote_home}/.agents/skills/symbiote-terminal/SKILL.md"
+    ));
+
+    for (what, path) in [
+        ("agent env file", &env_path),
+        ("agent MCP config", &mcp_path),
+        ("agent hook", &hook_path),
+        ("agent skill", &skill_path),
+    ] {
+        validate_remote_path(what, path)?;
+    }
+
+    write_remote_file(
+        target,
+        &env_path,
+        "600",
+        agent_env_text(&socket_text).as_bytes(),
+    )?;
+    write_remote_file(
+        target,
+        &mcp_path,
+        "644",
+        agent_mcp_text(&sym_text, &socket_text).as_bytes(),
+    )?;
+    write_remote_file(target, &hook_path, "755", AGENT_HOOK.as_bytes())?;
+
+    let output = ssh_output(target, &format!("{} skill", shell_quote(&sym_text)))
+        .map_err(|err| format!("cannot render the agent skill on {}: {err}", target.host))?;
+    if output.stdout.is_empty() {
+        return Err(format!(
+            "`{} skill` on {} printed nothing; cannot write {}",
+            installed_sym.display(),
+            target.host,
+            skill_path.display()
+        ));
+    }
+    write_remote_file(target, &skill_path, "644", &output.stdout)?;
+
+    for line in [
+        format!("Agent configuration written on {}:", target.host),
+        format!("  env file:   {}", env_path.display()),
+        format!("  MCP config: {}", mcp_path.display()),
+        format!("  hook:       {}", hook_path.display()),
+        format!("  skill:      {}", skill_path.display()),
+    ] {
+        let _ = writeln!(out, "{line}");
+    }
+    let _ = writeln!(
+        out,
+        "Source {} in agent shells to target this daemon.",
+        env_path.display()
+    );
+    Ok(())
+}
+
+fn agent_env_text(socket: &str) -> String {
+    format!("export SYMBIOTE_SOCKET={}\n", shell_quote(socket))
+}
+
+fn agent_mcp_text(sym: &str, socket: &str) -> String {
+    let config = serde_json::json!({
+        "mcpServers": {
+            "symbiote": {
+                "command": sym,
+                "args": ["mcp"],
+                "env": { "SYMBIOTE_SOCKET": socket }
+            }
+        }
+    });
+    let mut text = serde_json::to_string_pretty(&config)
+        .expect("agent MCP configuration is made only of JSON-safe values");
+    text.push('\n');
+    text
+}
+
+fn write_remote_file(
+    target: &SshTarget,
+    path: &Path,
+    mode: &str,
+    content: &[u8],
+) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("remote path {} has no parent directory", path.display()))?;
+    let command = format!(
+        "mkdir -p {parent} && cat > {path} && chmod {mode} {path}",
+        parent = shell_quote(&parent.to_string_lossy()),
+        path = shell_quote(&path.to_string_lossy()),
+    );
+    ssh_with_stdin(target, &command, content).map(|_| ())
 }
 
 /// Start the remote daemon under its supervisor and wait until it answers.
@@ -437,7 +623,11 @@ pub fn logs(target: &SshTarget, lines: u32, out: &mut dyn io::Write) -> Result<(
 }
 
 fn staged_path(install_dir: &Path, pid: u32) -> PathBuf {
-    install_dir.join(format!(".symd-new-{pid}"))
+    staged_binary_path(install_dir, "symd", pid)
+}
+
+fn staged_binary_path(install_dir: &Path, name: &str, pid: u32) -> PathBuf {
+    install_dir.join(format!(".{name}-new-{pid}"))
 }
 
 fn remote_home(target: &SshTarget) -> Result<String, String> {
@@ -575,6 +765,80 @@ fn find_symd_binary() -> Result<PathBuf, String> {
     ))
 }
 
+/// The `sym` binary shipped alongside the resolved `symd` binary.
+fn find_sym_cli_binary(symd: &Path) -> Result<PathBuf, String> {
+    let sibling = symd.with_file_name(if cfg!(windows) { "sym.exe" } else { "sym" });
+    if sibling.is_file() {
+        return Ok(sibling);
+    }
+    Err(format!(
+        "no sym binary next to the symd binary at {}; pass --sym-binary PATH or --no-cli",
+        symd.display()
+    ))
+}
+
+/// Read the local OpenSSH version. `ssh -V` writes to stderr on every release.
+fn local_ssh_version() -> Result<String, String> {
+    let output = Command::new("ssh")
+        .arg("-V")
+        .output()
+        .map_err(|err| format!("cannot run `ssh -V`: {err}"))?;
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&output.stderr));
+    if text.trim().is_empty() {
+        return Err(
+            "`ssh -V` printed no version; cannot verify OpenSSH stream-local forwarding support"
+                .to_string(),
+        );
+    }
+    Ok(text)
+}
+
+fn parse_openssh_version(text: &str) -> Result<(u32, u32), String> {
+    let detail = text.trim();
+    let start = text.find("OpenSSH_").ok_or_else(|| {
+        format!(
+            "cannot determine the OpenSSH version from `ssh -V` output {detail:?}; stream-local (Unix-socket) forwarding needs OpenSSH >= {}.{}",
+            MIN_STREAM_LOCAL_OPENSSH.0, MIN_STREAM_LOCAL_OPENSSH.1
+        )
+    })?;
+    let token = text[start + "OpenSSH_".len()..]
+        .split(|character: char| character.is_whitespace() || character == ',')
+        .next()
+        .unwrap_or_default();
+    let numeric = token.split('p').next().unwrap_or_default();
+    let mut parts = numeric.split('.');
+    let parse = |part: Option<&str>, which: &str| -> Result<u32, String> {
+        part.filter(|part| !part.is_empty())
+            .ok_or_else(|| {
+                format!(
+                    "cannot read the {which} number in OpenSSH version {token:?} from `ssh -V` output"
+                )
+            })?
+            .parse::<u32>()
+            .map_err(|_| {
+                format!(
+                    "cannot read the {which} number in OpenSSH version {token:?} from `ssh -V` output"
+                )
+            })
+    };
+    let major = parse(parts.next(), "major")?;
+    let minor = parse(parts.next(), "minor")?;
+    Ok((major, minor))
+}
+
+/// Require OpenSSH >= 6.7, the first release with stream-local forwarding.
+fn ensure_stream_local_supported(version_text: &str) -> Result<(), String> {
+    let (major, minor) = parse_openssh_version(version_text)?;
+    if (major, minor) < MIN_STREAM_LOCAL_OPENSSH {
+        return Err(format!(
+            "OpenSSH {major}.{minor} does not support stream-local (Unix-socket) forwarding; `sym remote setup` tunnels need OpenSSH >= {}.{}. Upgrade OpenSSH and check `ssh -V`",
+            MIN_STREAM_LOCAL_OPENSSH.0, MIN_STREAM_LOCAL_OPENSSH.1
+        ));
+    }
+    Ok(())
+}
+
 fn ssh_base(target: &SshTarget) -> Command {
     let mut command = Command::new("ssh");
     command.arg("-o").arg("BatchMode=yes");
@@ -596,6 +860,32 @@ fn ssh_output(target: &SshTarget, remote_command: &str) -> Result<Output, String
         .arg(remote_command)
         .output()
         .map_err(|err| format!("cannot run ssh: {err}"))?;
+    check_output("ssh", &target.host, output)
+}
+
+/// Run a remote command with `input` piped to its stdin, used to write files
+/// without embedding their contents in a command line.
+fn ssh_with_stdin(
+    target: &SshTarget,
+    remote_command: &str,
+    input: &[u8],
+) -> Result<Output, String> {
+    let mut child = ssh_base(target)
+        .arg(remote_command)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| format!("cannot run ssh: {err}"))?;
+    child
+        .stdin
+        .take()
+        .ok_or_else(|| "cannot open ssh stdin".to_string())?
+        .write_all(input)
+        .map_err(|err| format!("cannot write to ssh stdin: {err}"))?;
+    let output = child
+        .wait_with_output()
+        .map_err(|err| format!("cannot wait for ssh: {err}"))?;
     check_output("ssh", &target.host, output)
 }
 
@@ -797,5 +1087,85 @@ mod tests {
         let text = service.unit_text(Path::new("/Users/me/bin/symd"));
         assert!(text.contains("/Users/me/a&amp;b/symd.sock"), "{text}");
         assert!(!text.contains("a&b"), "{text}");
+    }
+
+    #[test]
+    fn agent_mcp_config_names_the_installed_sym_and_socket() {
+        let text = agent_mcp_text("/home/me/.local/bin/sym", "/home/me/.symbiote/symd.sock");
+        let value: serde_json::Value = serde_json::from_str(&text).expect("valid JSON");
+        let server = &value["mcpServers"]["symbiote"];
+        assert_eq!(server["command"], "/home/me/.local/bin/sym");
+        assert_eq!(server["args"], serde_json::json!(["mcp"]));
+        assert_eq!(
+            server["env"]["SYMBIOTE_SOCKET"],
+            "/home/me/.symbiote/symd.sock"
+        );
+        assert!(text.ends_with('\n'));
+        assert!(
+            text.contains("\n  \"mcpServers\""),
+            "pretty-printed:\n{text}"
+        );
+    }
+
+    #[test]
+    fn agent_env_file_quotes_the_socket_for_the_shell() {
+        assert_eq!(
+            agent_env_text("/home/me/.symbiote/symd.sock"),
+            "export SYMBIOTE_SOCKET='/home/me/.symbiote/symd.sock'\n"
+        );
+        assert_eq!(
+            agent_env_text("/tmp/a'b.sock"),
+            "export SYMBIOTE_SOCKET='/tmp/a'\\''b.sock'\n"
+        );
+    }
+
+    #[test]
+    fn rejects_unsafe_socket_paths_before_writing_agent_files() {
+        assert!(validate_socket(Path::new("/home/me/.symbiote/symd.sock")).is_ok());
+        assert!(validate_socket(Path::new("/home/me/my symd.sock")).is_err());
+        assert!(validate_socket(Path::new("/home/me/a:b.sock")).is_err());
+        assert!(validate_socket(Path::new("relative/symd.sock")).is_err());
+    }
+
+    #[test]
+    fn parses_openssh_versions_from_ssh_v() {
+        assert_eq!(
+            parse_openssh_version("OpenSSH_9.8p1, LibreSSL 3.3.6").unwrap(),
+            (9, 8)
+        );
+        assert_eq!(
+            parse_openssh_version(
+                "OpenSSH_7.2p2 Ubuntu-7.2p2-4ubuntu2.10, OpenSSL 1.0.2g  1 Mar 2016"
+            )
+            .unwrap(),
+            (7, 2)
+        );
+        assert_eq!(parse_openssh_version("OpenSSH_6.6.1").unwrap(), (6, 6));
+        assert_eq!(parse_openssh_version("OpenSSH_10.0").unwrap(), (10, 0));
+    }
+
+    #[test]
+    fn rejects_malformed_or_missing_openssh_versions() {
+        for text in [
+            "",
+            "Sun_SSH_1.1",
+            "ssh: unknown option -- V",
+            "OpenSSH_",
+            "OpenSSH_x.y",
+            "OpenSSH_9",
+        ] {
+            let err = parse_openssh_version(text).expect_err(text);
+            assert!(err.contains("ssh -V"), "{err}");
+        }
+    }
+
+    #[test]
+    fn requires_openssh_6_7_for_stream_local_forwarding() {
+        assert!(ensure_stream_local_supported("OpenSSH_6.7p1, OpenSSL 1.0.1").is_ok());
+        assert!(ensure_stream_local_supported("OpenSSH_9.8p1, LibreSSL 3.3.6").is_ok());
+
+        let old = ensure_stream_local_supported("OpenSSH_6.6.1").expect_err("6.6 is too old");
+        assert!(old.contains("6.6"), "{old}");
+        assert!(old.contains("ssh -V"), "{old}");
     }
 }

@@ -4,8 +4,9 @@
 > surface through the real Metal/WGPU renderer into
 > `target/visual-gallery/index.html`: workspace (dark and day), collapsed
 > sidebar, pane context menu, command palette (empty and filtered), new-space
-> prompt, add-remote-box form (empty and filled), attention inbox, all five
-> Settings tabs, first run with no spaces, and the empty-state variants. The
+> prompt, add-remote-box form (empty and filled), attention inbox, all six
+> Settings tabs, server profile editor, first run, splits, zoom, collapsed tab
+> group, remote space, narrow window and an optional live daemon snapshot. The
 > run also exposed two small visual defects, now fixed: the new-space prompt
 > had no dimmed backdrop like the other modal forms, and a first-run workspace
 > with zero spaces told the user to press ⌘T for a tab instead of ⌘N for a
@@ -21,28 +22,37 @@
 > with `SYMBIOTE_SOCKET` set to the server daemon's socket. See README's “Remote
 > daemon and remote agents” and `docs/remote-boxes.md` for setup/security.
 >
-> **Saved endpoint and server install (implemented):** `sym remote setup --host
-> HOST` uploads a matching `symd` to `~/.local/bin`, installs a systemd user unit
-> (Linux) or launchd LaunchAgent (macOS) that supervises it at
-> `~/.symbiote/symd.sock`, verifies the daemon with a `Hello` handshake, and saves
-> the endpoint to `~/.config/symbiote/remote.json` (mode `0600`). `sym remote
-> start`, `sym remote stop`, `sym remote restart`, and `sym remote logs` manage
-> the supervised daemon; `sym remote status` and `sym remote local` inspect and
-> clear the saved endpoint, and the desktop app shows the remote host in its
-> connection status. `scripts/test-remote-setup.sh` exercises the flow against a
-> throwaway local `sshd` and launchd on macOS. The command stays local to
-> `sym` (it is not in the daemon manifest) because it uploads and starts a binary
-> on another machine. The tunnel runs with OpenSSH keepalives
+> **Saved profiles, in-app picker, and remote agents (implemented):**
+> `sym remote setup --host HOST` uploads matching `symd` and `sym` binaries to
+> `~/.local/bin`, installs a systemd user unit (Linux) or launchd LaunchAgent
+> (macOS) that supervises the daemon at `~/.symbiote/symd.sock`, verifies the
+> daemon with a `Hello` handshake, and saves a named profile to
+> `~/.config/symbiote/remote.json` (mode `0600`). Profiles are managed with
+> `sym remote list`, `sym remote use NAME`, `sym remote remove NAME`, and
+> `sym remote use local`; `--name` sets the profile name and `--box ID` reuses a
+> Remote Box's SSH details. The desktop app lists, adds, edits, selects, and
+> removes installed profiles in **Settings → Servers**, warns when an
+> environment variable overrides the saved selection, and reconnects as soon as
+> the active profile changes. `sym remote setup --with-agent` writes the
+> server-side env file, MCP config, lifecycle hook, and generated skill.
+> `sym remote start`, `sym remote stop`, `sym remote restart`, and
+> `sym remote logs` manage the supervised daemon; `sym remote status` handshakes
+> with the active profile. Setup refuses local OpenSSH older than 6.7 (the first
+> version with stream-local forwarding) before uploading anything. The command
+> stays local to `sym` (it is not in the daemon manifest) because it uploads and
+> starts a binary on another machine. The tunnel runs with OpenSSH keepalives
 > (`ServerAliveInterval=15`, `ServerAliveCountMax=3`), and clients report a
 > dropped tunnel separately from a daemon that stopped answering.
+> `scripts/test-ssh-tunnel.sh` covers the transport, and
+> `scripts/test-remote-setup.sh` covers installation, supervision, profiles, and
+> `--with-agent` against a throwaway local `sshd`.
 >
-> **Known next steps:** add an in-app server picker/profile editor instead of
-> CLI/environment selection; integrate Remote Box records with remote-daemon
-> endpoints where appropriate; test SSH forwarding across supported OpenSSH
-> versions and remote socket path conventions; build remote-agent setup that
-> installs or configures CLI/MCP/hooks on the server. The forwarding currently
-> requires an absolute remote socket path without whitespace or `:` and existing
-> non-interactive OpenSSH authentication/verified host key.
+> **Known next steps:** the forwarding still requires an absolute remote socket
+> path without whitespace or `:` and existing non-interactive OpenSSH
+> authentication plus a verified host key. The GUI installs and manages
+> profiles but does not upload binaries or provision agents; use the CLI for
+> first install and upgrades. Keepalive values are fixed and not yet
+> per-endpoint configurable.
 
 This document captures the current state of the **Symbiote** workspace, observed build/test status, known bugs, and architectural gaps so another agent (or developer) can take over immediately without re-auditing the repository.
 
@@ -72,7 +82,7 @@ Symbiote is an **agentic terminal and multiplexer** for macOS and Linux (Rust ed
 - `crates/sym-protocol/src/lib.rs` — `Request` (`Hello`, `Invoke`, `Snapshot`, `Shutdown`) and `Response` (`Welcome`, `Ok`, `Json`, `Snapshot`, `Error`).
 - `crates/sym-protocol/src/framing.rs` — 4-byte big-endian length-prefixed JSON frames (`MAX_FRAME = 8 * 1024 * 1024`).
 - `crates/sym-protocol/src/manifest.rs` — `COMMANDS` registry (`agent.status`, `box.{add,connect,disconnect,list,remove}`, `commands`, `list`, `pane.{close,dump,focus,rename,resize,scroll,send,send_keys,split}`, `session.snapshot`, `space.{close,focus,new,rename}`, `tab.{close,focus,new}`, `theme.{font,get,import,list,set}`).
-- **Remote Boxes (`box.{add,connect,disconnect,list,remove}`)**: `symd` persists `boxes` in `PersistedState` and `remote_box` on `PersistedSpace`/`SpaceSnapshot`. `box.connect` creates or focuses an SSH-backed space (`ssh -tt [-p port] <host>`), and `pane.split` / `tab.new` inside a remote-box space inherit the box's SSH spawn spec.
+- **Remote Boxes (`box.{add,connect,disconnect,list,remove}`)**: `symd` persists `boxes` in `PersistedState` and `remote_box` on `PersistedSpace`/`SpaceSnapshot`. `box.add` accepts `identity_file` and `ssh_config`; `box.connect` creates or focuses an SSH-backed space (`ssh -tt [-p port] [-i key] [-F config] <host>`), and `pane.split` / `tab.new` inside a remote-box space inherit the box's SSH spawn spec. `sym remote setup --box ID` reuses the same record for a remote-daemon profile.
 - `crates/sym-protocol/src/invocation.rs` — Strict validation against `ArgKind` (`Text`, `Number`, `Id`, `Enum`) and default injection.
 - `crates/sym-protocol/src/snapshot.rs` — `Layout::{Leaf, Split { dir, ratio, first, second }}`, `Cell`, `Attrs`, `CursorShape`, `AgentState`, `WorkspaceSnapshot`.
 - `crates/sym-protocol/src/theme.rs` — Ghostty theme parser, `Palette` (256 entries), `symbiote-night` default, WCAG contrast warnings.
