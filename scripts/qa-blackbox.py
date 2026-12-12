@@ -37,7 +37,7 @@ class BlackBoxQA:
         self.socket = self.tmp / "symd.sock"
         self.state = self.tmp / "state.json"
         self.config = self.tmp / "config.toml"
-        self.remote_config = self.tmp / "remote.json"
+        self.remote_config = self.tmp / "shared-config" / "remote.json"
         self.crashes = self.tmp / "crashes"
         self.env = os.environ.copy()
         self.env.update(
@@ -282,6 +282,8 @@ class BlackBoxQA:
         box_id = next(b["id"] for b in boxes_json if b["name"] == "qa-box")
 
         # 6b. Remote endpoint profiles (list/use/remove/local) without SSH.
+        self.remote_config.parent.mkdir()
+        self.remote_config.parent.chmod(0o750)
         self.remote_config.write_text(
             json.dumps(
                 {
@@ -309,7 +311,19 @@ class BlackBoxQA:
             "* qa-build" in listing and "qa-staging" in listing,
             listing,
         )
-        self.run_sym("remote", "use", "qa-staging")
+        with self.remote_config.open() as previous:
+            self.run_sym("remote", "use", "qa-staging")
+            self.check(
+                "remote use preserves an existing reader's snapshot",
+                json.load(previous)["active"] == "qa-build",
+                "the open profile store changed during selection",
+            )
+        self.check(
+            "remote use keeps the store private without changing its parent",
+            self.remote_config.stat().st_mode & 0o777 == 0o600
+            and self.remote_config.parent.stat().st_mode & 0o777 == 0o750,
+            "unexpected profile file or directory permissions",
+        )
         listing = self.run_sym("remote", "list").stdout
         self.check("remote use selects a profile", "* qa-staging" in listing, listing)
         missing = self.run_sym("remote", "use", "does-not-exist", expect_ok=False)

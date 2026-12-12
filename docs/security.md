@@ -44,7 +44,8 @@ can invoke the daemon's manifest commands, including sending arbitrary shell
 input. Use a dedicated unprivileged account and keep its socket private.
 
 Remote and local daemon targets are selected explicitly. Saved profiles live in
-`~/.config/symbiote/remote.json` with mode `0600`, and only the `active` name is
+`~/.config/symbiote/remote.json` with mode `0600`. Saves replace the file atomically
+and preserve existing directory permissions. Only the `active` name is
 changed when you switch; the app does not upload binaries from the profile
 editor. `--socket PATH` or `SYMBIOTE_SOCKET` selects a local socket, while
 `SYMBIOTE_SSH_HOST` together with `SYMBIOTE_REMOTE_SOCKET` opts into the

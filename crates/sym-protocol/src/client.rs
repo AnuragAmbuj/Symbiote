@@ -332,28 +332,22 @@ fn write_remote_store(path: &Path, store: &RemoteStore) -> io::Result<()> {
             "remote config path has no parent",
         )
     })?;
-    std::fs::create_dir_all(parent)?;
+    let mut dirs = std::fs::DirBuilder::new();
+    dirs.recursive(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
+        use std::os::unix::fs::DirBuilderExt;
+        dirs.mode(0o700);
     }
+    dirs.create(parent)?;
     let bytes = serde_json::to_vec_pretty(store)
         .map_err(|err| invalid_remote_config(path, err.to_string()))?;
-    let mut options = std::fs::OpenOptions::new();
-    options.create(true).truncate(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
+    // Publish a complete private file, even while other clients are reading.
     use std::io::Write;
-    options.open(path)?.write_all(&bytes)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-    }
+    let mut pending = tempfile::NamedTempFile::new_in(parent)?;
+    pending.write_all(&bytes)?;
+    pending.as_file().sync_all()?;
+    pending.persist(path).map_err(|err| err.error)?;
     Ok(())
 }
 
@@ -1265,6 +1259,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let path = remote_store_path("permissions");
+        std::fs::remove_dir(path.parent().expect("parent")).expect("start without directory");
         save_remote_endpoint_to(&path, &endpoint("build"), true).expect("save");
         let file_mode = std::fs::metadata(&path)
             .expect("file metadata")
