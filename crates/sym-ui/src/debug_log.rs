@@ -70,9 +70,10 @@ fn write_line(level: &str, message: &str) {
     let _ = file.flush();
 }
 
-/// Initialize `~/.symbiote/logs/sym-ui.log` and install a panic hook that
-/// records panic location and backtrace before forwarding to the default hook.
+/// Initialize mandatory crash reporting (`~/.symbiote/crashes/`) and
+/// debug file logging (`~/.symbiote/logs/sym-ui.log` in debug builds).
 pub fn init() {
+    sym_protocol::crash_report::install("sym-ui");
     if !enabled() {
         return;
     }
@@ -80,30 +81,13 @@ pub fn init() {
     write_line(
         "INFO",
         &format!(
-            "sym-ui started (version={}, pid={}, log={})",
+            "sym-ui started (version={}, pid={}, log={}, crashes={})",
             env!("CARGO_PKG_VERSION"),
             std::process::id(),
-            log_path().display()
+            log_path().display(),
+            sym_protocol::crash_report::crashes_dir().display()
         ),
     );
-
-    let prev = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        let location = info
-            .location()
-            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
-            .unwrap_or_else(|| "<unknown>".to_string());
-        let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
-            (*s).to_string()
-        } else if let Some(s) = info.payload().downcast_ref::<String>() {
-            s.clone()
-        } else {
-            "<non-string panic payload>".to_string()
-        };
-        let bt = std::backtrace::Backtrace::force_capture();
-        write_line("PANIC", &format!("panic at {location}: {payload}\n{bt}"));
-        prev(info);
-    }));
 }
 
 /// Append a debug log line when debug logging is enabled.

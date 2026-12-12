@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use symd::server;
 
 fn main() {
+    sym_protocol::crash_report::install("symd");
     let mut socket = sym_protocol::default_socket_path();
     let mut assume_yes = false;
     let mut args = std::env::args().skip(1);

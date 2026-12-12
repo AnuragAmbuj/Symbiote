@@ -11,6 +11,7 @@
 
 pub mod client;
 pub mod config;
+pub mod crash_report;
 pub mod framing;
 pub mod invocation;
 pub mod manifest;
