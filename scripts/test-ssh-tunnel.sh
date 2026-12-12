@@ -24,6 +24,9 @@ fail() {
 }
 
 skip() {
+  if [ "${REQUIRE_SSH_TUNNEL:-0}" = 1 ]; then
+    fail "$*"
+  fi
   echo "SKIP: $*"
   exit 0
 }

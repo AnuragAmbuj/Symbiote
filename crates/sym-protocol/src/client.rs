@@ -769,6 +769,11 @@ impl Client {
         self.stream.set_read_timeout(timeout)
     }
 
+    /// Disconnect this client and wake any cloned readers without stopping the daemon.
+    pub fn disconnect(&self) -> io::Result<()> {
+        self.stream.shutdown(std::net::Shutdown::Both)
+    }
+
     /// Ask the daemon to exit.
     pub fn shutdown(&mut self) -> io::Result<Response> {
         self.call(&Request::Shutdown)
