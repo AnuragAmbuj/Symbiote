@@ -82,6 +82,20 @@ workflow, paid theme, or external service). Preview it locally with
 
 The binaries land in `target/debug`: `symd`, `sym` and `sym-ui`.
 
+Run the CI checks locally without GitHub Actions:
+
+    ./scripts/ci-local.sh            # native macOS or Linux
+    ./scripts/ci-local.sh --docker   # Ubuntu 24.04 in a disposable Docker container
+
+Both run formatting, strict Clippy, workspace tests, a real SSH tunnel,
+hook checks, platform packaging, black-box QA and CLI flows. The native run
+requires Rust with rustfmt and Clippy, Node, Python 3, OpenSSH including
+`sshd`, and the platform build dependencies. Docker installs its dependencies
+inside the container, copies the working sources and runs tests as `ubuntu`.
+It uses Xvfb and software graphics. Run the native macOS checks for Metal and
+the `.app` bundle; launchd supervision is tested separately with
+`./scripts/test-remote-setup.sh`.
+
 To review every shell surface without launching the app, render the visual
 gallery through the real Metal/WGPU renderer:
 
