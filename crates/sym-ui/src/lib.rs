@@ -4002,7 +4002,17 @@ impl Shell {
                 let dot_color = agent_color(pane, theme);
                 let pid = pane.id.clone();
                 let icon_bytes = agent_icon_bytes(pane).unwrap_or(TERMINAL);
-                let location_label = format!("{tab_title} · {}", pane.title);
+                let session_title = pane
+                    .agent_session
+                    .as_ref()
+                    .and_then(|s| s.title.as_deref())
+                    .filter(|s| !s.trim().is_empty());
+                let location_label = match session_title {
+                    Some(st) if tab_title.starts_with("tab ") || tab_title == "shell" => {
+                        st.to_string()
+                    }
+                    _ => format!("{tab_title} · {}", pane.title),
+                };
                 let progress_label = if !pane.agent_detail.is_empty() {
                     pane.agent_detail.clone()
                 } else if !pane.running {

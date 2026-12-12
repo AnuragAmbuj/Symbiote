@@ -193,6 +193,12 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "",
                 "Short text shown next to the state",
             ),
+            ArgSpec::optional(
+                "title",
+                ArgKind::Text,
+                "",
+                "Optional ongoing work or session title shown on the agent card and tab",
+            ),
         ],
         mutates: true,
     },

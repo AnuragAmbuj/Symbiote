@@ -45,17 +45,19 @@ function insideSymbiote(options) {
   )
 }
 
-function send(options, state, detail) {
+function send(options, state, detail, title) {
   const hook = resolveHookScript(options)
   if (!hook || !insideSymbiote(options)) return
 
   const text = detail == null ? "" : String(detail)
-  const key = `${state}\u0000${text}`
+  const titleText = title == null ? "" : String(title).trim()
+  const key = `${state}\u0000${text}\u0000${titleText}`
   if (key === lastReport) return
   lastReport = key
 
   const args = ["--state", state]
   if (text) args.push("--detail", text)
+  if (titleText) args.push("--title", titleText)
   if (options.pane) args.push("--pane", String(options.pane))
   if (options.socket) args.push("--socket", String(options.socket))
 
@@ -110,7 +112,27 @@ function mapEvent(event) {
   const props = event.properties ?? event.data ?? {}
   switch (event.type) {
     case "session.created":
-      return { state: "idle", detail: "ready" }
+      return {
+        state: "idle",
+        detail: "ready",
+        title: props.info?.title ?? props.title,
+      }
+    case "session.resuming":
+      return {
+        state: "working",
+        detail: "resuming",
+        title: props.info?.title ?? props.title,
+      }
+    case "session.resumed":
+      return {
+        state: "idle",
+        detail: "resumed",
+        title: props.info?.title ?? props.title,
+      }
+    case "session.updated":
+      return props.info?.title
+        ? { state: "working", detail: "active", title: props.info.title }
+        : null
     case "session.idle":
       return { state: "done", detail: "finished" }
     case "session.error":
@@ -188,7 +210,7 @@ function v1Hooks(options) {
     event: async ({ event } = {}) => {
       if (String(event?.type ?? "").startsWith("tool.execute.")) return
       const mapped = mapEvent(event)
-      if (mapped) send(options, mapped.state, mapped.detail)
+      if (mapped) send(options, mapped.state, mapped.detail, mapped.title)
     },
   }
 }
@@ -220,7 +242,7 @@ export default {
     void (async () => {
       for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
         const mapped = mapEvent(event)
-        if (mapped) send(options, mapped.state, mapped.detail)
+        if (mapped) send(options, mapped.state, mapped.detail, mapped.title)
       }
     })().catch(() => {})
 

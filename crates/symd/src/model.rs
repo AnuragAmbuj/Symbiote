@@ -2474,11 +2474,24 @@ impl Workspace {
                     other => return Err(format!("`{other}` is not an agent state")),
                 };
                 let detail = arg("detail");
+                let title = arg("title").trim().to_string();
                 let pane = self
                     .pane_mut(&target)
                     .ok_or_else(|| format!("no pane `{target}`"))?;
                 pane.agent = state;
                 pane.agent_detail = detail.clone();
+                if !title.is_empty()
+                    && let Some(session) = pane.agent_session.as_mut()
+                {
+                    session.title = Some(title.clone());
+                }
+                if !title.is_empty()
+                    && let Some((s, t)) = self.locate(&target)
+                {
+                    let tab = &mut self.spaces[s].tabs[t];
+                    tab.title = title;
+                    tab.auto_title = false;
+                }
                 self.touch();
                 Ok(Outcome::Text(if detail.is_empty() {
                     format!("{target} is {state:?}")

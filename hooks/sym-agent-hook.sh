@@ -13,6 +13,7 @@ set -u
 
 STATE_ARG=""
 DETAIL_ARG=""
+TITLE_ARG=""
 PANE_ARG="${SYMBIOTE_PANE_ID:-}"
 SOCKET_ARG=""
 EVENT_ARG=""
@@ -51,6 +52,14 @@ while [ "$#" -gt 0 ]; do
       ;;
     --detail=*)
       DETAIL_ARG="${1#--detail=}"
+      shift
+      ;;
+    --title)
+      TITLE_ARG="${2:-}"
+      shift 2
+      ;;
+    --title=*)
+      TITLE_ARG="${1#--title=}"
       shift
       ;;
     --event)
@@ -187,10 +196,12 @@ PARSED_EVENT="$EVENT_ARG"
 PARSED_TOOL=""
 PARSED_DETAIL=""
 PARSED_ERROR=""
+PARSED_SOURCE=""
+PARSED_TITLE=""
 
 parse_json_with_jq() {
   local payload="$1"
-  local ev tool cmd file path pattern query msg reason err
+  local ev tool cmd file path pattern query msg reason err src title
   ev="$(printf '%s' "$payload" | jq -r '.hook_event_name // .event // empty' 2>/dev/null || true)"
   tool="$(printf '%s' "$payload" | jq -r '.tool_name // .tool // empty' 2>/dev/null || true)"
   cmd="$(printf '%s' "$payload" | jq -r '.tool_input.command // .input.command // empty' 2>/dev/null || true)"
@@ -198,6 +209,8 @@ parse_json_with_jq() {
   pattern="$(printf '%s' "$payload" | jq -r '.tool_input.pattern // .tool_input.query // empty' 2>/dev/null || true)"
   msg="$(printf '%s' "$payload" | jq -r '.message // .title // .notification_type // empty' 2>/dev/null || true)"
   reason="$(printf '%s' "$payload" | jq -r '.reason // empty' 2>/dev/null || true)"
+  src="$(printf '%s' "$payload" | jq -r '.source // empty' 2>/dev/null || true)"
+  title="$(printf '%s' "$payload" | jq -r '.session_title // .task_title // .title // .prompt // empty' 2>/dev/null || true)"
   err="$(printf '%s' "$payload" | jq -r 'if (.error // null) != null then (.error | tostring) elif (.tool_response.is_error // false) == true then "tool error" else empty end' 2>/dev/null || true)"
 
   if [ -n "$ev" ] && [ -z "$PARSED_EVENT" ]; then
@@ -205,6 +218,8 @@ parse_json_with_jq() {
   fi
   PARSED_TOOL="$tool"
   PARSED_ERROR="$err"
+  PARSED_SOURCE="$src"
+  PARSED_TITLE="$title"
 
   if [ -n "$cmd" ]; then
     PARSED_DETAIL="${tool:+${tool}: }${cmd}"
@@ -240,6 +255,8 @@ fp = str(ti.get("file_path") or ti.get("path") or "")
 pat = str(ti.get("pattern") or ti.get("query") or "")
 msg = str(data.get("message") or data.get("title") or data.get("notification_type") or "")
 reason = str(data.get("reason") or "")
+src = str(data.get("source") or "")
+title = str(data.get("session_title") or data.get("task_title") or data.get("title") or data.get("prompt") or "")
 tr = data.get("tool_response") or {}
 err = ""
 if data.get("error"):
@@ -260,22 +277,26 @@ elif msg:
 elif reason:
     detail = reason
 
-for line in (ev, tool, detail, err):
+for line in (ev, tool, detail, err, src, title):
     print(line.replace("\n", " ").replace("\r", " "))
 ' 2>/dev/null || true)"
 
   if [ -n "$result" ]; then
-    local line1 line2 line3 line4
+    local line1 line2 line3 line4 line5 line6
     line1="$(printf '%s\n' "$result" | sed -n '1p')"
     line2="$(printf '%s\n' "$result" | sed -n '2p')"
     line3="$(printf '%s\n' "$result" | sed -n '3p')"
     line4="$(printf '%s\n' "$result" | sed -n '4p')"
+    line5="$(printf '%s\n' "$result" | sed -n '5p')"
+    line6="$(printf '%s\n' "$result" | sed -n '6p')"
     if [ -n "$line1" ] && [ -z "$PARSED_EVENT" ]; then
       PARSED_EVENT="$line1"
     fi
     PARSED_TOOL="$line2"
     PARSED_DETAIL="$line3"
     PARSED_ERROR="$line4"
+    PARSED_SOURCE="$line5"
+    PARSED_TITLE="$line6"
   fi
 }
 
@@ -293,17 +314,37 @@ FINAL_DETAIL="$DETAIL_ARG"
 
 if [ -z "$FINAL_STATE" ]; then
   case "$PARSED_EVENT" in
-    PreToolUse|BeforeTool|BeforeModel|BeforeAgent|UserPromptSubmit)
+    PreToolUse|BeforeTool|BeforeModel|BeforeAgent|UserPromptSubmit|SubagentStart|Resuming)
       FINAL_STATE="working"
       if [ -z "$FINAL_DETAIL" ]; then
         if [ -n "$PARSED_DETAIL" ]; then
           FINAL_DETAIL="$PARSED_DETAIL"
         elif [ -n "$PARSED_TOOL" ]; then
           FINAL_DETAIL="$PARSED_TOOL"
+        elif [ "$PARSED_EVENT" = "Resuming" ]; then
+          FINAL_DETAIL="resuming"
+        elif [ "$PARSED_EVENT" = "SubagentStart" ]; then
+          FINAL_DETAIL="running subagent"
         elif [ "$PARSED_EVENT" = "UserPromptSubmit" ]; then
           FINAL_DETAIL="thinking"
         fi
       fi
+      ;;
+    PreCompact)
+      FINAL_STATE="working"
+      FINAL_DETAIL="${FINAL_DETAIL:-compacting context}"
+      ;;
+    PostCompact)
+      FINAL_STATE="idle"
+      FINAL_DETAIL="${FINAL_DETAIL:-compacted}"
+      ;;
+    Resumed|SessionResume)
+      FINAL_STATE="idle"
+      FINAL_DETAIL="${FINAL_DETAIL:-resumed}"
+      ;;
+    TaskCompleted)
+      FINAL_STATE="done"
+      FINAL_DETAIL="${FINAL_DETAIL:-${PARSED_DETAIL:-task completed}}"
       ;;
     PostToolUse|AfterTool|AfterModel)
       if [ -n "$PARSED_ERROR" ]; then
@@ -341,7 +382,13 @@ if [ -z "$FINAL_STATE" ]; then
       ;;
     SessionStart)
       FINAL_STATE="idle"
-      FINAL_DETAIL="${FINAL_DETAIL:-ready}"
+      if [ -z "$FINAL_DETAIL" ]; then
+        if [ "$PARSED_SOURCE" = "resume" ]; then
+          FINAL_DETAIL="resumed"
+        else
+          FINAL_DETAIL="ready"
+        fi
+      fi
       ;;
     SessionEnd)
       FINAL_STATE="idle"
@@ -355,14 +402,25 @@ if [ -z "$FINAL_STATE" ]; then
 fi
 
 FINAL_DETAIL="$(truncate_detail "$FINAL_DETAIL")"
+FINAL_TITLE="$(truncate_detail "${TITLE_ARG:-$PARSED_TITLE}")"
 
 # Report to symd; never propagate connection/protocol failures back to the agent.
-"$SYM_CMD" \
-  --socket "$SOCKET_PATH" \
-  agent.status \
-  --pane "$PANE_ARG" \
-  --state "$FINAL_STATE" \
-  --detail "$FINAL_DETAIL" >/dev/null 2>&1 || true
+if [ -n "$FINAL_TITLE" ]; then
+  "$SYM_CMD" \
+    --socket "$SOCKET_PATH" \
+    agent.status \
+    --pane "$PANE_ARG" \
+    --state "$FINAL_STATE" \
+    --detail "$FINAL_DETAIL" \
+    --title "$FINAL_TITLE" >/dev/null 2>&1 || true
+else
+  "$SYM_CMD" \
+    --socket "$SOCKET_PATH" \
+    agent.status \
+    --pane "$PANE_ARG" \
+    --state "$FINAL_STATE" \
+    --detail "$FINAL_DETAIL" >/dev/null 2>&1 || true
+fi
 
 # On SessionStart inside Symbiote, print the installed symbiote-terminal skill
 # so agents like Claude Code automatically load it into the session context.

@@ -391,7 +391,10 @@ fn merge_claude_settings(path: &Path, hook_path: &Path, sym_bin: &str) -> Result
             ("PermissionRequest", None),
             ("Notification", None),
             ("Stop", None),
+            ("SubagentStart", None),
             ("SubagentStop", None),
+            ("PreCompact", None),
+            ("TaskCompleted", None),
             ("SessionStart", None),
             ("SessionEnd", None),
         ] {
