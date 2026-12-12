@@ -983,14 +983,34 @@ impl Workspace {
         let Some((s, t)) = self.locate(pane_id) else {
             return;
         };
+        let space_id = self.spaces[s].id.clone();
+        let remote_box = self.spaces[s].remote_box.clone();
         let tab = &mut self.spaces[s].tabs[t];
-        if let Some(mut pane) = tab.panes.remove(pane_id) {
-            pane.running = false;
-            pane.writer = None;
-            pane.killer = None;
-        }
+        let tail = tab
+            .panes
+            .remove(pane_id)
+            .map(|mut pane| {
+                let tail = pane.grid.tail_text(6);
+                pane.running = false;
+                pane.writer = None;
+                pane.killer = None;
+                tail
+            })
+            .unwrap_or_default();
         if tab.panes.is_empty() {
             self.close_tab(s, t);
+            if let Some(box_id) = remote_box
+                && !self.spaces.iter().any(|sp| sp.id == space_id)
+                && let Some(b) = self.boxes.iter_mut().find(|b| b.id == box_id)
+            {
+                if let Some(err_line) = extract_ssh_error_line(&tail) {
+                    b.status = RemoteBoxStatus::Error;
+                    b.detail = err_line;
+                } else {
+                    b.status = RemoteBoxStatus::Disconnected;
+                    b.detail.clear();
+                }
+            }
             self.touch();
             return;
         }
@@ -1502,11 +1522,15 @@ impl Workspace {
                         .ok_or_else(|| format!("unknown box `{box_id}`"))?;
                     (b.name.clone(), b.host.clone())
                 };
-                if let Some(space) = self
+                if let Some(idx) = self
                     .spaces
                     .iter()
-                    .find(|s| s.remote_box.as_deref() == Some(box_id.as_str()))
+                    .position(|s| s.remote_box.as_deref() == Some(box_id.as_str()))
                 {
+                    if self.spaces[idx].tabs.is_empty() {
+                        self.new_tab(idx, None, None)?;
+                    }
+                    let space = &self.spaces[idx];
                     let space_id = space.id.clone();
                     let focused = space
                         .active_tab
@@ -1558,13 +1582,48 @@ impl Workspace {
             }
             "box.disconnect" => {
                 let box_id = arg("box_id");
-                let b = self
-                    .boxes
-                    .iter_mut()
-                    .find(|b| b.id == box_id)
-                    .ok_or_else(|| format!("unknown box `{box_id}`"))?;
-                b.status = RemoteBoxStatus::Disconnected;
-                b.detail.clear();
+                let (box_host, box_port, box_key, auto_reconnect) = {
+                    let b = self
+                        .boxes
+                        .iter_mut()
+                        .find(|b| b.id == box_id)
+                        .ok_or_else(|| format!("unknown box `{box_id}`"))?;
+                    b.status = RemoteBoxStatus::Disconnected;
+                    b.detail.clear();
+                    (
+                        b.host.clone(),
+                        b.port,
+                        b.identity_file.clone(),
+                        b.auto_reconnect,
+                    )
+                };
+                let mut closed_active = false;
+                let mut i = 0;
+                while i < self.spaces.len() {
+                    if self.spaces[i].remote_box.as_deref() == Some(box_id.as_str()) {
+                        let mut removed = self.spaces.remove(i);
+                        if self.active_space.as_ref() == Some(&removed.id) {
+                            closed_active = true;
+                        }
+                        for tab in &mut removed.tabs {
+                            tab.kill_all();
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
+                if closed_active {
+                    self.active_space = self.spaces.first().map(|s| s.id.clone());
+                    self.focused_pane = self
+                        .active_space
+                        .as_ref()
+                        .and_then(|sid| self.spaces.iter().find(|s| &s.id == sid))
+                        .and_then(|s| s.active_tab.as_ref().and_then(|tid| s.find_tab(tid)))
+                        .map(|t| t.focused.clone());
+                }
+                if auto_reconnect {
+                    close_ssh_control_master(&box_host, box_port, box_key.as_deref());
+                }
                 self.touch();
                 Ok(Outcome::Text(format!("disconnected {box_id}")))
             }
@@ -2768,6 +2827,59 @@ fn expand_tilde(raw: &str) -> String {
     raw.to_string()
 }
 
+fn extract_ssh_error_line(tail: &str) -> Option<String> {
+    const MARKERS: &[&str] = &[
+        "permission denied",
+        "could not resolve",
+        "connection refused",
+        "connection timed out",
+        "operation timed out",
+        "host key verification failed",
+        "kex_exchange_identification",
+        "no route to host",
+        "network is unreachable",
+        "bad port",
+        "connection closed by",
+        "ssh:",
+        "error:",
+    ];
+    tail.lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| {
+            let lower = line.to_ascii_lowercase();
+            !lower.is_empty() && MARKERS.iter().any(|m| lower.contains(m))
+        })
+        .map(|s| {
+            if s.len() > 80 {
+                format!("{}…", &s[..77])
+            } else {
+                s.to_string()
+            }
+        })
+}
+
+fn close_ssh_control_master(host: &str, port: Option<u16>, identity_file: Option<&str>) {
+    let ctrl_dir = crate::keyring::ensure_control_dir();
+    let mut cmd = std::process::Command::new("ssh");
+    cmd.args(["-O", "exit"]);
+    if let Some(p) = port {
+        cmd.args(["-p", &p.to_string()]);
+    }
+    if let Some(key) = identity_file.filter(|s| !s.trim().is_empty()) {
+        cmd.args(["-i", &expand_tilde(key)]);
+    }
+    cmd.args([
+        "-o",
+        &format!("ControlPath={}/%C", ctrl_dir.display()),
+        host,
+    ])
+    .stdin(std::process::Stdio::null())
+    .stdout(std::process::Stdio::null())
+    .stderr(std::process::Stdio::null());
+    let _ = cmd.status();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2998,14 +3110,40 @@ mod tests {
             Some(box_id.as_str())
         );
 
-        // 5. Disconnect and remove
+        // 5. Disconnect tears down the remote space and panes, and remove cleans up box
         ws.dispatch_builtin("box.disconnect", &[("box_id".into(), box_id.clone())])
             .expect("box.disconnect");
         assert_eq!(ws.snapshot().boxes[0].status, RemoteBoxStatus::Disconnected);
+        assert!(ws.snapshot().spaces.is_empty());
         ws.dispatch_builtin("box.remove", &[("box_id".into(), box_id.clone())])
             .expect("box.remove");
         assert!(ws.snapshot().boxes.is_empty());
-        assert_eq!(ws.snapshot().spaces[0].remote_box, None);
+
+        // 6. Re-add, connect, and simulate SSH failure on exit -> RemoteBoxStatus::Error
+        let out2 = ws
+            .dispatch_builtin(
+                "box.add",
+                &[
+                    ("name".into(), "bad".into()),
+                    ("host".into(), "bad.invalid".into()),
+                ],
+            )
+            .expect("box.add bad");
+        let bad_id = match out2 {
+            Outcome::Text(id) => id,
+            _ => panic!("expected text id"),
+        };
+        ws.dispatch_builtin("box.connect", &[("box_id".into(), bad_id.clone())])
+            .expect("box.connect bad");
+        let ssh_pane = ws.spaces[0].tabs[0].focused.clone();
+        ws.feed(
+            &ssh_pane,
+            b"ssh: Could not resolve hostname bad.invalid: nodename nor servname provided\r\n",
+        );
+        ws.mark_exited(&ssh_pane);
+        assert!(ws.snapshot().spaces.is_empty());
+        assert_eq!(ws.snapshot().boxes[0].status, RemoteBoxStatus::Error);
+        assert!(ws.snapshot().boxes[0].detail.contains("Could not resolve"));
     }
 
     #[test]

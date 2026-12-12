@@ -479,6 +479,7 @@ pub struct Shell {
     ui_space: Option<SpaceId>,
     ui_tab: Option<TabId>,
     ui_pane: Option<PaneId>,
+    follow_new_space: bool,
     follow_new_tab: bool,
     last_empty_refresh_rev: u64,
 
@@ -543,6 +544,7 @@ impl Shell {
             ui_space: None,
             ui_tab: None,
             ui_pane: None,
+            follow_new_space: false,
             follow_new_tab: false,
             last_empty_refresh_rev: 0,
             metrics: Arc::new(Mutex::new(HashMap::new())),
@@ -576,6 +578,8 @@ impl Shell {
     fn run_cmd(&mut self, command: &str, args: &[(&str, String)]) {
         if command == "tab.new" {
             self.follow_new_tab = true;
+        } else if matches!(command, "box.connect" | "space.new") {
+            self.follow_new_space = true;
         }
         let owned = args
             .iter()
@@ -676,14 +680,25 @@ impl Shell {
             return;
         }
 
-        let valid_space = self
-            .ui_space
-            .as_ref()
-            .filter(|id| self.snapshot.spaces.iter().any(|s| &s.id == *id))
-            .cloned()
-            .or_else(|| self.snapshot.active_space.clone())
-            .or_else(|| self.snapshot.spaces.first().map(|s| s.id.clone()));
+        let prev_space = self.ui_space.clone();
+        let valid_space = if self.follow_new_space
+            && let Some(server_space) = self.snapshot.active_space.as_ref()
+            && Some(server_space) != self.ui_space.as_ref()
+        {
+            Some(server_space.clone())
+        } else {
+            self.ui_space
+                .as_ref()
+                .filter(|id| self.snapshot.spaces.iter().any(|s| &s.id == *id))
+                .cloned()
+                .or_else(|| self.snapshot.active_space.clone())
+                .or_else(|| self.snapshot.spaces.first().map(|s| s.id.clone()))
+        };
         self.ui_space = valid_space.clone();
+        if self.ui_space != prev_space {
+            self.follow_new_space = false;
+            self.ui_tab = None;
+        }
 
         let prev_tab = self.ui_tab.clone();
         let space_ref = valid_space.as_ref().and_then(|id| self.snapshot.space(id));
@@ -3885,10 +3900,30 @@ impl Shell {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_size(px(11.0))
-                                .text_color(rgb(p.dim))
-                                .truncate()
-                                .child(shared(bx.host.clone())),
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .text_size(px(11.0))
+                                        .text_color(rgb(p.dim))
+                                        .truncate()
+                                        .child(shared(bx.host.clone())),
+                                )
+                                .when(
+                                    bx.status == sym_protocol::RemoteBoxStatus::Error
+                                        && !bx.detail.is_empty(),
+                                    |col| {
+                                        col.child(
+                                            div()
+                                                .w_full()
+                                                .text_size(px(10.5))
+                                                .text_color(rgb(p.blocked))
+                                                .truncate()
+                                                .child(shared(bx.detail.clone())),
+                                        )
+                                    },
+                                ),
                         )
                         .child(
                             div()
