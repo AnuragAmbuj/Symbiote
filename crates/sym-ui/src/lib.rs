@@ -3867,14 +3867,23 @@ impl Shell {
                         .id(SharedString::from(format!("box-row-{}", bx.id)))
                         .flex()
                         .flex_row()
-                        .items_center()
-                        .h(px(28.0))
+                        .items_start()
+                        .min_h(px(28.0))
                         .flex_shrink_0()
                         .px(px(8.0))
+                        .py(px(4.0))
                         .gap(px(7.0))
                         .rounded(px(6.0))
                         .cursor_pointer()
                         .hover(|s| s.bg(rgb(p.hover)))
+                        .tooltip({
+                            let tip = if bx.detail.is_empty() {
+                                format!("{} ({})", bx.name, bx.host)
+                            } else {
+                                format!("{} ({}) — {}", bx.name, bx.host, bx.detail)
+                            };
+                            move |window, cx| Tooltip::new(tip.clone()).build(window, cx)
+                        })
                         .on_mouse_down(
                             MouseButton::Right,
                             cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -3938,7 +3947,7 @@ impl Shell {
                                                 .w_full()
                                                 .text_size(px(10.5))
                                                 .text_color(rgb(detail_color))
-                                                .truncate()
+                                                .whitespace_normal()
                                                 .child(shared(bx.detail.clone())),
                                         )
                                     },
