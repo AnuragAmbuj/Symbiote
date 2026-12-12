@@ -41,11 +41,19 @@ host keys or read authentication prompts from an MCP stdio stream.
 The remote daemon executes pane shells with the remote account's operating-system
 permissions. Anyone who can access its socket or authenticate as that SSH account
 can invoke the daemon's manifest commands, including sending arbitrary shell
-input. Use a dedicated unprivileged account and keep its socket private. Remote
-and local daemon targets are selected explicitly; `--socket PATH` or
-`SYMBIOTE_SOCKET` selects a local socket, while `SYMBIOTE_SSH_HOST` together
-with `SYMBIOTE_REMOTE_SOCKET` opts into the SSH-forwarded daemon for clients
-using the default target when `SYMBIOTE_SOCKET` is unset.
+input. Use a dedicated unprivileged account and keep its socket private.
+
+Remote and local daemon targets are selected explicitly. Saved profiles live in
+`~/.config/symbiote/remote.json` with mode `0600`, and only the `active` name is
+changed when you switch; the app does not upload binaries from the profile
+editor. `--socket PATH` or `SYMBIOTE_SOCKET` selects a local socket, while
+`SYMBIOTE_SSH_HOST` together with `SYMBIOTE_REMOTE_SOCKET` opts into the
+SSH-forwarded daemon for clients using the default target when `SYMBIOTE_SOCKET`
+is unset. Environment variables therefore override the saved selection.
+
+`sym remote setup --with-agent` writes an env file (`0600`), an MCP config, an
+executable hook, and a generated skill under the server account's home directory.
+Review those files on the server as you would any other agent configuration.
 
 ## State and configuration files
 

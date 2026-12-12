@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Render every shell surface to PNG through the real Metal/WGPU renderer and
-# write a contact sheet. No live daemon or window is needed.
+# write a contact sheet. Most shots use mock state; the live-workspace shot
+# starts a private symd when the binary is available and skips otherwise.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

@@ -564,3 +564,154 @@ fn mcp_and_cli_support_remote_box_commands() {
         );
     }
 }
+
+#[test]
+fn remote_setup_help_lists_the_agent_toolchain_flags() {
+    let out = sym(&["remote", "setup", "--help"]);
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    for flag in ["--sym-binary", "--no-cli", "--with-agent"] {
+        assert!(stdout.contains(flag), "missing {flag} in:\n{stdout}");
+    }
+    assert!(stdout.contains("--host HOST"), "{stdout}");
+}
+
+#[test]
+fn remote_setup_rejects_with_agent_without_a_host() {
+    let out = sym(&["remote", "setup", "--with-agent"]);
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("needs --host"), "{stderr}");
+}
+
+#[test]
+fn remote_setup_accepts_no_cli_and_sym_binary_flags() {
+    // `--no-cli` and `--with-agent` are both parsed, and the combination is
+    // rejected because agents need the server-side `sym` CLI.
+    let no_cli = sym(&[
+        "remote",
+        "setup",
+        "--host",
+        "127.0.0.1",
+        "--binary",
+        env!("CARGO_BIN_EXE_sym"),
+        "--no-cli",
+        "--with-agent",
+    ]);
+    assert!(!no_cli.status.success());
+    let stderr = String::from_utf8_lossy(&no_cli.stderr);
+    assert!(
+        stderr.contains("--with-agent needs the sym CLI"),
+        "unexpected error: {stderr}"
+    );
+
+    // Port 1 on loopback refuses immediately, so this reaches setup's SSH phase
+    // and proves `--sym-binary` was accepted instead of being an unknown flag.
+    let out = sym(&[
+        "remote",
+        "setup",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "1",
+        "--binary",
+        env!("CARGO_BIN_EXE_sym"),
+        "--sym-binary",
+        env!("CARGO_BIN_EXE_sym"),
+        "--no-start",
+        "--no-select",
+    ]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success(),
+        "setup unexpectedly succeeded: {stderr}"
+    );
+    assert!(
+        !stderr.contains("unknown remote setup option") && !stderr.contains("needs a value"),
+        "parser rejected a supported flag: {stderr}"
+    );
+    assert!(
+        stderr.contains("ssh"),
+        "expected the setup to reach SSH and fail there: {stderr}"
+    );
+}
+
+#[test]
+fn remote_profiles_list_use_remove_and_local() {
+    let dir = std::env::temp_dir().join(format!(
+        "sym-cli-remote-profiles-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let config = dir.join("remote.json");
+    std::fs::write(
+        &config,
+        r#"{"version":1,"active":"build","endpoints":[
+            {"name":"build","host":"build.example.com","remote_socket":"/home/me/.symbiote/symd.sock","port":2222},
+            {"name":"staging","host":"staging.example.com","remote_socket":"/home/me/.symbiote/symd.sock"}
+        ]}"#,
+    )
+    .expect("write remote store");
+
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_sym"))
+            .args(args)
+            .env("SYMBIOTE_REMOTE_CONFIG", &config)
+            .output()
+            .expect("run sym binary")
+    };
+
+    let list = run(&["remote", "list"]);
+    assert!(
+        list.status.success(),
+        "{}",
+        String::from_utf8_lossy(&list.stderr)
+    );
+    let listing = String::from_utf8_lossy(&list.stdout);
+    assert!(listing.contains("* build"), "{listing}");
+    assert!(listing.contains("staging"), "{listing}");
+
+    let use_staging = run(&["remote", "use", "staging"]);
+    assert!(
+        use_staging.status.success(),
+        "{}",
+        String::from_utf8_lossy(&use_staging.stderr)
+    );
+    let after_use = run(&["remote", "list"]);
+    let listing = String::from_utf8_lossy(&after_use.stdout);
+    assert!(listing.contains("* staging"), "{listing}");
+
+    let unknown = run(&["remote", "use", "missing"]);
+    assert!(!unknown.status.success());
+    assert!(
+        String::from_utf8_lossy(&unknown.stderr).contains("no saved remote endpoint"),
+        "{}",
+        String::from_utf8_lossy(&unknown.stderr)
+    );
+
+    let remove = run(&["remote", "remove", "build"]);
+    assert!(
+        remove.status.success(),
+        "{}",
+        String::from_utf8_lossy(&remove.stderr)
+    );
+    let after_remove = run(&["remote", "list"]);
+    let listing = String::from_utf8_lossy(&after_remove.stdout);
+    assert!(!listing.contains("build"), "{listing}");
+    assert!(listing.contains("staging"), "{listing}");
+
+    let local = run(&["remote", "local"]);
+    assert!(local.status.success());
+    let after_local = run(&["remote", "list"]);
+    let listing = String::from_utf8_lossy(&after_local.stdout);
+    assert!(
+        listing.contains("staging"),
+        "profiles must survive local: {listing}"
+    );
+    assert!(config.exists(), "profile store should remain on disk");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

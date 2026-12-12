@@ -727,6 +727,9 @@ pub struct RemoteBoxSnapshot {
     /// Optional SSH identity file (`-i`).
     #[serde(default)]
     pub identity_file: Option<String>,
+    /// Optional OpenSSH config file (`-F`).
+    #[serde(default)]
+    pub ssh_config: Option<String>,
     /// Whether a password is stored in the OS native keyring.
     #[serde(default)]
     pub has_password: bool,
@@ -1148,6 +1151,7 @@ mod tests {
             status: RemoteBoxStatus::Connected,
             detail: "connected".into(),
             identity_file: Some("~/.ssh/id_ed25519".into()),
+            ssh_config: Some("~/.ssh/config-build".into()),
             has_password: false,
             auto_reconnect: true,
         };

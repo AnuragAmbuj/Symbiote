@@ -77,9 +77,28 @@ Run `sym skill` to print a Markdown skill generated from the same manifest as th
 
 For a remote workspace, run the agent and its `sym`/MCP integration on the
 server with `SYMBIOTE_SOCKET` set to that server's `symd` socket. The local GUI
-can connect to that same daemon using `SYMBIOTE_SSH_HOST` and
-`SYMBIOTE_REMOTE_SOCKET`; do not set those forwarding variables on the server,
-where the socket is already directly reachable. Both clients then share the
-same workspace, but shell commands run with the remote account's permissions.
+can connect to that same daemon through a saved remote profile (see
+[Remote daemon]({{ '/remote-daemon/' | relative_url }})); do not set the
+forwarding variables on the server, where the socket is already directly
+reachable. Both clients then share the same workspace, but shell commands run
+with the remote account's permissions.
+
+`sym remote setup --with-agent` provisions the server side for you when it
+installs the daemon:
+
+```sh
+sym remote setup --host build.example.com --with-agent
+```
+
+It uploads the `sym` CLI and writes:
+
+- `~/.symbiote/agent-env.sh` — `export SYMBIOTE_SOCKET='<server socket>'`.
+- `~/.symbiote/agent-mcp.json` — an MCP entry that runs the installed `sym mcp`
+  with that socket in its environment. Merge it into your agent's config.
+- `~/.symbiote/hooks/sym-agent-hook.sh` — the shared lifecycle hook, executable.
+- `~/.agents/skills/symbiote-terminal/SKILL.md` — the generated skill.
+
+The command prints the four paths when it finishes. It never overwrites an
+unknown agent configuration file on the server; merge the MCP entry manually.
 
 See the [security model]({{ '/security/' | relative_url }}) before connecting an untrusted agent: command validation does not sandbox shell input.

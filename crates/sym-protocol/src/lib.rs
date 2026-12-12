@@ -19,9 +19,10 @@ pub mod snapshot;
 pub mod theme;
 
 pub use client::{
-    Client, RemoteFailure, SshTarget, clear_default_remote, configured_default_remote,
-    default_remote_target, default_socket_path, into_output, remote_config_path, remote_failure,
-    save_default_remote,
+    Client, RemoteEndpoint, RemoteFailure, SshTarget, active_remote_endpoint, clear_default_remote,
+    configured_default_remote, default_remote_target, default_socket_path, into_output,
+    list_remote_endpoints, remote_config_path, remote_failure, remove_remote_endpoint,
+    save_default_remote, save_remote_endpoint, select_remote_endpoint,
 };
 pub use config::{ProfileConfig, UserConfig};
 pub use framing::{MAX_FRAME, read_frame, write_frame};

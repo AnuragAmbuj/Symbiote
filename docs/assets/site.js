@@ -249,10 +249,12 @@
     },
     remote: {
       lines: [
-        { text: "$ sym remote setup --host build.example.com" },
+        { text: "$ sym remote setup --host build.example.com --name build" },
         { text: "Preparing remote symd on build.example.com at /home/me/.symbiote/symd.sock", tone: "out" },
         { text: "Remote symd is ready (systemd user unit symbiote-symd.service).", tone: "ok" },
         { text: "Remote endpoint: SYMBIOTE_SSH_HOST=build.example.com SYMBIOTE_REMOTE_SOCKET=/home/me/.symbiote/symd.sock", tone: "out" },
+        { text: "$ sym remote list", tone: "out" },
+        { text: "* build  build.example.com:22 (daemon /home/me/.symbiote/symd.sock)", tone: "ok" },
         { text: "$ sym remote logs --lines 2" },
         { text: "symd 0.2.1 listening on /home/me/.symbiote/symd.sock", tone: "ok" },
         { text: "$ ", cursor: true }
@@ -416,9 +418,11 @@
   /* Remote setup builder -------------------------------------------- */
   $$("[data-remote-builder]").forEach(function (builder) {
     var host = $("[data-remote-host]", builder);
+    var name = $("[data-remote-name]", builder);
     var socket = $("[data-remote-socket]", builder);
     var binary = $("[data-remote-binary]", builder);
     var port = $("[data-remote-port]", builder);
+    var withAgent = $("[data-remote-with-agent]", builder);
     var noStart = $("[data-remote-no-start]", builder);
     var noSelect = $("[data-remote-no-select]", builder);
     var output = $("[data-remote-output]", builder);
@@ -430,19 +434,21 @@
 
     function update() {
       var command = "sym remote setup --host " + (host.value || "build.example.com");
+      command += argument(name.value, "--name");
       command += argument(port.value, "--port");
       command += argument(socket.value, "--remote-socket");
       command += argument(binary.value, "--binary");
+      if (withAgent.checked) command += " --with-agent";
       if (noStart.checked) command += " --no-start";
       if (noSelect.checked) command += " --no-select";
-      output.textContent = command + "\n\n# inspect the saved target\nsym remote status\n\n# follow the supervised daemon\nsym remote logs --lines 50";
+      output.textContent = command + "\n\n# inspect the saved servers\nsym remote list\n\n# follow the supervised daemon\nsym remote logs --lines 50";
     }
 
-    [host, socket, binary, port].forEach(function (input) {
+    [host, name, socket, binary, port].forEach(function (input) {
       input.addEventListener("input", update);
       input.addEventListener("change", update);
     });
-    [noStart, noSelect].forEach(function (input) {
+    [withAgent, noStart, noSelect].forEach(function (input) {
       input.addEventListener("change", update);
     });
     update();

@@ -48,6 +48,8 @@ pub struct PersistedBox {
     #[serde(default)]
     pub identity_file: Option<String>,
     #[serde(default)]
+    pub ssh_config: Option<String>,
+    #[serde(default)]
     pub has_password: bool,
     #[serde(default)]
     pub auto_reconnect: bool,

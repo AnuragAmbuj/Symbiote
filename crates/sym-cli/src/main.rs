@@ -36,6 +36,9 @@ enum ParsedCli {
     Skill,
     RemoteUsage,
     RemoteSetup(remote::Options),
+    RemoteList,
+    RemoteUse(String),
+    RemoteRemove(String),
     RemoteLocal,
     RemoteStatus,
     RemoteStart,
@@ -76,7 +79,13 @@ where
             ParsedCli::RemoteUsage => {
                 writeln!(out, "{}", remote::USAGE).map_err(|err| err.to_string())
             }
-            ParsedCli::RemoteSetup(options) => remote::run(options, out),
+            ParsedCli::RemoteSetup(options) => {
+                let options = resolve_remote_setup_box(options)?;
+                remote::run(options, out)
+            }
+            ParsedCli::RemoteList => remote_list(out),
+            ParsedCli::RemoteUse(name) => remote_use(&name, out),
+            ParsedCli::RemoteRemove(name) => remote_remove(&name, out),
             ParsedCli::RemoteLocal => {
                 sym_protocol::clear_default_remote()
                     .map_err(|err| format!("cannot clear remote endpoint: {err}"))?;
@@ -219,9 +228,29 @@ fn parse_cli(argv: &[String], json: &mut bool) -> Result<ParsedCli, String> {
     if head == "remote" && rest.get(1).map(String::as_str) == Some("logs") {
         return parse_remote_logs(&rest[2..]).map(|lines| ParsedCli::RemoteLogs { lines });
     }
+    if head == "remote" && rest.get(1).map(String::as_str) == Some("use") {
+        let name = rest
+            .get(2)
+            .ok_or_else(|| "remote use needs a profile name (or `local`)".to_string())?;
+        if rest.len() > 3 {
+            return Err("remote use takes one profile name".to_string());
+        }
+        return Ok(ParsedCli::RemoteUse(name.clone()));
+    }
+    if head == "remote" && rest.get(1).map(String::as_str) == Some("remove") {
+        let name = rest
+            .get(2)
+            .ok_or_else(|| "remote remove needs a profile name".to_string())?;
+        if rest.len() > 3 {
+            return Err("remote remove takes one profile name".to_string());
+        }
+        return Ok(ParsedCli::RemoteRemove(name.clone()));
+    }
     if head == "remote" {
         match rest.get(1).map(String::as_str) {
             Some("local") => return Ok(ParsedCli::RemoteLocal),
+            Some("list") => return Ok(ParsedCli::RemoteList),
+            Some("help") => return Ok(ParsedCli::RemoteUsage),
             Some("status") | None => return Ok(ParsedCli::RemoteStatus),
             Some("start") => return Ok(ParsedCli::RemoteStart),
             Some("stop") => return Ok(ParsedCli::RemoteStop),
@@ -248,8 +277,11 @@ fn parse_cli(argv: &[String], json: &mut bool) -> Result<ParsedCli, String> {
 
 fn parse_remote_setup(words: &[String]) -> Result<remote::Options, String> {
     let mut host = None;
+    let mut profile_name = None;
+    let mut from_box = None;
     let mut socket = None;
     let mut binary = None;
+    let mut sym_binary = None;
     let mut port = None;
     let mut identity_file = None;
     let mut ssh_config = None;
@@ -257,6 +289,8 @@ fn parse_remote_setup(words: &[String]) -> Result<remote::Options, String> {
     let mut service_dir = None;
     let mut select = true;
     let mut no_start = false;
+    let mut no_cli = false;
+    let mut with_agent = false;
     let mut index = 0;
     while index < words.len() {
         let flag = &words[index];
@@ -284,14 +318,25 @@ fn parse_remote_setup(words: &[String]) -> Result<remote::Options, String> {
             no_start = true;
             continue;
         }
+        if name == "no-cli" {
+            no_cli = true;
+            continue;
+        }
+        if name == "with-agent" {
+            with_agent = true;
+            continue;
+        }
         let value = match inline {
             Some(value) => value,
             None => next(words, &mut index, &format!("--{name}"))?,
         };
         match name {
             "host" => host = Some(value),
+            "name" => profile_name = Some(value),
+            "box" => from_box = Some(value),
             "remote-socket" => socket = Some(PathBuf::from(value)),
             "binary" => binary = Some(PathBuf::from(value)),
+            "sym-binary" => sym_binary = Some(PathBuf::from(value)),
             "port" => {
                 port = Some(
                     value
@@ -306,11 +351,24 @@ fn parse_remote_setup(words: &[String]) -> Result<remote::Options, String> {
             other => return Err(format!("unknown remote setup option `--{other}`")),
         }
     }
-    let host = host.ok_or_else(|| "remote setup needs --host HOST".to_string())?;
+    let host = match (host, from_box.is_some()) {
+        (Some(host), _) => host,
+        (None, true) => String::new(),
+        (None, false) => return Err("remote setup needs --host HOST or --box ID".to_string()),
+    };
+    if host.is_empty() && from_box.is_none() {
+        return Err("remote setup needs --host HOST or --box ID".to_string());
+    }
+    if !host.is_empty() && from_box.is_some() {
+        return Err("pass either --host HOST or --box ID, not both".to_string());
+    }
     Ok(remote::Options {
         host,
+        name: profile_name,
+        from_box,
         socket,
         binary,
+        sym_binary,
         port,
         identity_file,
         ssh_config,
@@ -318,6 +376,8 @@ fn parse_remote_setup(words: &[String]) -> Result<remote::Options, String> {
         service_dir,
         select,
         no_start,
+        no_cli,
+        with_agent,
     })
 }
 
@@ -344,6 +404,113 @@ fn parse_remote_logs(words: &[String]) -> Result<u32, String> {
         }
     }
     Ok(lines)
+}
+
+/// Fill in SSH details from a saved Remote Box when `--box ID` was used.
+///
+/// Boxes live in the local daemon's workspace, so this reads the local socket
+/// regardless of which target is currently selected.
+fn resolve_remote_setup_box(mut options: remote::Options) -> Result<remote::Options, String> {
+    let Some(box_id) = options.from_box.clone() else {
+        return Ok(options);
+    };
+    let boxes = local_box_list()?;
+    let found = boxes
+        .into_iter()
+        .find(|b| b.id == box_id || b.name == box_id)
+        .ok_or_else(|| {
+            format!("no Remote Box matching `{box_id}`; add one with `sym box.add` first")
+        })?;
+    options.host = found.host;
+    options.port = found.port;
+    options.identity_file = found.identity_file.map(PathBuf::from);
+    options.ssh_config = found.ssh_config.map(PathBuf::from);
+    if options.name.is_none() {
+        options.name = Some(found.name);
+    }
+    Ok(options)
+}
+
+/// Read the Remote Box list from the local daemon without going through SSH.
+fn local_box_list() -> Result<Vec<sym_protocol::RemoteBoxSnapshot>, String> {
+    let path = default_socket_path();
+    let mut client = connect_with(
+        &path,
+        |path| Client::connect(path).map_err(|err| err.to_string()),
+        launch_symd,
+        || thread::sleep(Duration::from_millis(40)),
+    )?;
+    let invocation = Invocation::new("box.list", Vec::new()).map_err(|err| err.to_string())?;
+    let response = client
+        .call(&Request::Invoke { invocation })
+        .map_err(|err| err.to_string())?;
+    let json = match response {
+        Response::Json { value } => value,
+        other => return Err(format!("box.list returned unexpected response: {other:?}")),
+    };
+    serde_json::from_value(json).map_err(|err| format!("cannot read box.list: {err}"))
+}
+
+fn remote_list(out: &mut dyn Write) -> Result<(), String> {
+    let endpoints = sym_protocol::list_remote_endpoints()
+        .map_err(|err| format!("cannot read remote servers: {err}"))?;
+    if endpoints.is_empty() {
+        let _ = writeln!(
+            out,
+            "No saved remote servers. Install one with `sym remote setup --host HOST`."
+        );
+        return Ok(());
+    }
+    let active = sym_protocol::active_remote_endpoint()
+        .map_err(|err| format!("cannot read the active server: {err}"))?
+        .map(|endpoint| endpoint.name);
+    for endpoint in endpoints {
+        let marker = if active.as_deref() == Some(endpoint.name.as_str()) {
+            "*"
+        } else {
+            " "
+        };
+        let _ = writeln!(
+            out,
+            "{marker} {}  {}:{} (daemon {})",
+            endpoint.name,
+            endpoint.target.host,
+            endpoint.target.port.unwrap_or(22),
+            endpoint.target.remote_socket.display(),
+        );
+    }
+    if active.is_none() {
+        let _ = writeln!(
+            out,
+            "  (local daemon is active; `sym remote use NAME` selects a server)"
+        );
+    }
+    Ok(())
+}
+
+fn remote_use(name: &str, out: &mut dyn Write) -> Result<(), String> {
+    if name == "local" {
+        sym_protocol::select_remote_endpoint(None)
+            .map_err(|err| format!("cannot select the local daemon: {err}"))?;
+        let _ = writeln!(out, "Using the local Symbiote daemon by default.");
+        return Ok(());
+    }
+    sym_protocol::select_remote_endpoint(Some(name))
+        .map_err(|err| format!("cannot select `{name}`: {err}"))?;
+    let _ = writeln!(out, "Now using remote server `{name}`.");
+    Ok(())
+}
+
+fn remote_remove(name: &str, out: &mut dyn Write) -> Result<(), String> {
+    match sym_protocol::remove_remote_endpoint(name)
+        .map_err(|err| format!("cannot remove `{name}`: {err}"))?
+    {
+        true => {
+            let _ = writeln!(out, "Removed remote server `{name}`.");
+            Ok(())
+        }
+        false => Err(format!("no saved remote server named `{name}`")),
+    }
 }
 
 fn selected_remote_target() -> Result<SshTarget, String> {
@@ -555,7 +722,7 @@ fn write_help(out: &mut dyn Write) {
     );
     let _ = writeln!(
         out,
-        "Install remote daemon: `sym remote setup --host HOST [--remote-socket PATH] [--binary PATH] [--install-dir PATH] [--service-dir PATH]`."
+        "Install remote daemon: `sym remote setup --host HOST [--name NAME] [--remote-socket PATH] [--binary PATH] [--sym-binary PATH] [--install-dir PATH] [--service-dir PATH] [--no-cli] [--with-agent]` or `sym remote setup --box ID`."
     );
     let _ = writeln!(
         out,
@@ -563,7 +730,7 @@ fn write_help(out: &mut dyn Write) {
     );
     let _ = writeln!(
         out,
-        "Manage default target: `sym remote status` or `sym remote local`."
+        "Manage targets: `sym remote list`, `sym remote use NAME`, `sym remote remove NAME`, `sym remote local`, `sym remote status`."
     );
 }
 
@@ -923,5 +1090,95 @@ mod tests {
                 .unwrap_or("")
                 .contains("is not a command")
         );
+    }
+
+    #[test]
+    fn parses_remote_setup_agent_flags() {
+        let options = parse_remote_setup(&args(&[
+            "--host",
+            "build-alias",
+            "--sym-binary",
+            "/tmp/sym",
+            "--with-agent",
+            "--no-cli",
+            "--no-start",
+            "--no-select",
+            "--remote-socket=/home/me/.symbiote/symd.sock",
+        ]))
+        .expect("parse");
+        assert_eq!(options.host, "build-alias");
+        assert_eq!(options.sym_binary, Some(PathBuf::from("/tmp/sym")));
+        assert!(options.with_agent);
+        assert!(options.no_cli);
+        assert!(options.no_start);
+        assert!(!options.select);
+        assert_eq!(
+            options.socket,
+            Some(PathBuf::from("/home/me/.symbiote/symd.sock"))
+        );
+
+        let defaults = parse_remote_setup(&args(&["--host", "build-alias"])).expect("parse");
+        assert_eq!(defaults.sym_binary, None);
+        assert!(!defaults.with_agent);
+        assert!(!defaults.no_cli);
+        assert!(defaults.select);
+        assert!(!defaults.no_start);
+    }
+
+    #[test]
+    fn remote_setup_accepts_a_profile_name_and_a_box() {
+        let named = parse_remote_setup(&args(&["--host", "build-alias", "--name", "build"]))
+            .expect("named parse");
+        assert_eq!(named.name.as_deref(), Some("build"));
+        assert_eq!(named.from_box, None);
+
+        let from_box = parse_remote_setup(&args(&["--box", "prod"])).expect("box parse");
+        assert_eq!(from_box.from_box.as_deref(), Some("prod"));
+        assert!(from_box.host.is_empty());
+
+        let both = parse_remote_setup(&args(&["--host", "h", "--box", "b"]))
+            .expect_err("host and box conflict");
+        assert!(both.contains("not both"), "{both}");
+
+        let neither = parse_remote_setup(&args(&["--name", "x"])).expect_err("host or box");
+        assert!(neither.contains("--host HOST or --box ID"), "{neither}");
+    }
+
+    #[test]
+    fn remote_use_and_remove_parse_one_profile_name() {
+        assert!(matches!(
+            parse_cli(&args(&["remote", "use", "build"]), &mut false).expect("use"),
+            ParsedCli::RemoteUse(name) if name == "build"
+        ));
+        assert!(matches!(
+            parse_cli(&args(&["remote", "remove", "build"]), &mut false).expect("remove"),
+            ParsedCli::RemoteRemove(name) if name == "build"
+        ));
+        assert!(matches!(
+            parse_cli(&args(&["remote", "list"]), &mut false).expect("list"),
+            ParsedCli::RemoteList
+        ));
+        assert!(parse_cli(&args(&["remote", "use"]), &mut false).is_err());
+        assert!(parse_cli(&args(&["remote", "use", "a", "b"]), &mut false).is_err());
+    }
+
+    #[test]
+    fn remote_setup_with_agent_still_requires_a_host() {
+        let err = parse_remote_setup(&args(&["--with-agent"])).expect_err("host required");
+        assert!(err.contains("needs --host"), "{err}");
+    }
+
+    #[test]
+    fn remote_setup_rejects_unknown_and_valueless_flags() {
+        let unknown =
+            parse_remote_setup(&args(&["--host", "h", "--bogus", "x"])).expect_err("unknown");
+        assert!(
+            unknown.contains("unknown remote setup option `--bogus`"),
+            "{unknown}"
+        );
+
+        let missing =
+            parse_remote_setup(&args(&["--host", "h", "--sym-binary"])).expect_err("value");
+        assert!(missing.contains("--sym-binary needs a value"), "{missing}");
     }
 }

@@ -20,7 +20,7 @@ Symbiote uses the local OpenSSH client and its existing host configuration. Firs
 
 ## Add and connect a box
 
-You can use the **Remote Boxes** controls in the UI or the CLI. The command accepts a display name, host or SSH config alias, optional port, optional identity file, and optional password:
+You can use the **Remote Boxes** controls in the UI or the CLI. The command accepts a display name, host or SSH config alias, optional port, optional identity file, optional OpenSSH config file, and optional password:
 
 ```sh
 sym box.add --name staging --host deploy@staging.example.com --port 22
@@ -34,6 +34,16 @@ IDs above are examples; use the ID returned by `sym box.list`. If your key is no
 sym box.add --name build --host build.example.com \
   --identity_file "$HOME/.ssh/build_ed25519"
 ```
+
+To use a non-default OpenSSH config file for this box, add it at creation time:
+
+```sh
+sym box.add --name build --host build-alias \
+  --ssh_config "$HOME/.ssh/config-build"
+```
+
+Symbiote passes that file with `ssh -F`, so aliases, `ProxyJump`, and
+`HostName` mappings in it apply to every pane in the box's space.
 
 > **Credential note:** Avoid putting passwords in command lines, shell history, or agent prompts. Prefer SSH keys. If you choose password authentication, enter it through the UI and verify that the OS keyring is available and unlocked.
 
@@ -59,8 +69,25 @@ The optional `auto_reconnect` setting enables SSH ControlMaster-based relogin be
 - Remote Boxes are still SSH-backed shells managed by the local daemon. They are
   separate from remote daemon mode, where an SSH tunnel connects clients to a
   `symd` process running on the server.
-- Remote daemon mode is currently opt-in for CLI, MCP, and the desktop process
-  through environment variables:
+- Remote daemon mode is opt-in. Install the server daemon from the local machine
+  with `sym remote setup --host HOST`. The command uploads matching `symd` and
+  `sym` binaries, starts the daemon under a per-user supervisor, verifies it over
+  SSH, and saves a named profile. Replace `--host HOST` with `--box ID` to reuse a Remote Box's host,
+  port, identity file, and SSH config instead of repeating them. See
+  [Remote daemon]({{ '/remote-daemon/' | relative_url }}) for the full flow and
+  options.
+
+  Saved profiles are active until you switch away:
+
+  ```sh
+  sym remote list
+  sym remote use build      # or `sym remote use local`
+  sym remote remove build
+  ```
+
+  The desktop app shows the same list in **Settings → Servers** and reconnects
+  when the active profile changes. Environment variables still override the
+  saved selection:
 
   ```sh
   export SYMBIOTE_SSH_HOST=build.example.com
@@ -68,25 +95,23 @@ The optional `auto_reconnect` setting enables SSH ControlMaster-based relogin be
   # Optional overrides; OpenSSH config handles aliases, ProxyJump, and defaults.
   export SYMBIOTE_SSH_PORT=22
   export SYMBIOTE_SSH_IDENTITY_FILE="$HOME/.ssh/build_ed25519"
+  export SYMBIOTE_SSH_CONFIG="$HOME/.ssh/config-build"
   unset SYMBIOTE_SOCKET # explicit local socket selection takes precedence
   sym list
   ```
 
-  Install and start the server daemon from the local machine with
-  `sym remote setup --host HOST`, which uploads a matching `symd`, starts it,
-  verifies it over SSH, and can save it as the local default. See
-  [Remote daemon]({{ '/remote-daemon/' | relative_url }}) for the full flow and
-  options. The local client starts an OpenSSH local Unix-socket forward and
-  keeps it alive for the connection. OpenSSH host-key checking is
-  retained; configure non-interactive key/agent authentication and verify the
-  host key before starting an agent or GUI client. `--socket PATH` explicitly
-  selects a local socket and takes precedence over the SSH environment target;
-  `SYMBIOTE_SOCKET` also takes precedence and selects a local socket for clients
-  using the default target.
+  The local client starts an OpenSSH local Unix-socket forward and keeps it
+  alive for the connection. OpenSSH host-key checking is retained; configure
+  non-interactive key/agent authentication and verify the host key before
+  starting an agent or GUI client. `--socket PATH` explicitly selects a local
+  socket and takes precedence over the SSH target; `SYMBIOTE_SOCKET` also takes
+  precedence and selects a local socket for clients using the default target.
 - An agent running on the server can use the same remote daemon directly by
   running `sym`/`sym mcp` there with `SYMBIOTE_SOCKET` set to the server socket.
-  Local and server-side clients then share one workspace, while the local UI
-  observes the same remote agent panes.
+  `sym remote setup --with-agent` writes that env file, an MCP config, the
+  lifecycle hook, and the generated skill on the server. Local and server-side
+  clients then share one workspace, while the local UI observes the same remote
+  agent panes.
 - This gives shell commands the permissions of the remote daemon's OS account;
   command-manifest validation does not sandbox them. The remote daemon should
   run as the intended user, not as root.

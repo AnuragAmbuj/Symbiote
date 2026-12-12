@@ -87,8 +87,10 @@ gallery through the real Metal/WGPU renderer:
 
     ./scripts/visual-gallery.sh
 
-It writes `target/visual-gallery/index.html` plus PNGs for the workspace, every
-overlay, all five Settings tabs, first run, and the dark and day themes.
+It writes `target/visual-gallery/index.html` plus PNGs for the workspace
+(splits, zoomed pane, collapsed tab group, remote-box space), every overlay,
+all six Settings tabs, first run, a narrow window, a live daemon snapshot, and
+the dark and day themes.
 
 ## Run it
 
@@ -181,8 +183,8 @@ can press is the same `pane.send_keys` command an agent would send.
 Symbiote supports SSH-backed remote workspaces ("Remote Boxes") with full CLI,
 MCP, and UI parity:
 
-- `box.add` (`--name`, `--host`, optional `--port`, default `"22"`): register a remote SSH host.
-- `box.connect` (`--box_id`): open or focus an SSH-backed space for that box (`ssh -tt [-p port] <host>`). Any `pane.split` or `tab.new` inside a remote-box space automatically inherits the box's SSH spawn spec.
+- `box.add` (`--name`, `--host`, optional `--port`, optional `--identity_file`, optional `--ssh_config`): register a remote SSH host.
+- `box.connect` (`--box_id`): open or focus an SSH-backed space for that box (`ssh -tt [-p port] [-F config] <host>`). Any `pane.split` or `tab.new` inside a remote-box space automatically inherits the box's SSH spawn spec.
 - `box.disconnect` (`--box_id`): mark the box disconnected.
 - `box.list`: list registered remote boxes and their connection status (`Disconnected`, `Connecting`, `Connected`, `Error`).
 - `box.remove` (`--box_id`): remove a registered remote box.
@@ -202,17 +204,23 @@ workspace and starts its pane shells on that server. This is separate from
 
 Install and start `symd` on the server from the local machine with one command:
 
-    sym remote setup --host build.example.com
+    sym remote setup --host build.example.com --name build
 
-This uploads a matching `symd` to `~/.local/bin`, installs a systemd user unit
-(Linux) or launchd LaunchAgent (macOS) that starts and supervises it at
-`~/.symbiote/symd.sock`, verifies the daemon through OpenSSH, and saves the
-endpoint as the local default for `sym`, `sym mcp`, and the desktop app. Use
-`--binary PATH` to install a cross-built daemon, `--no-start` to upload only,
-and `--no-select` to leave the local daemon as the default. Manage the
-supervised daemon with `sym remote start`, `sym remote stop`, `sym remote
-restart`, and `sym remote logs`; check or change the saved target with
-`sym remote status` and `sym remote local`.
+This uploads matching `symd` and `sym` binaries to `~/.local/bin`, installs a
+systemd user unit (Linux) or launchd LaunchAgent (macOS) that starts and
+supervises the daemon at `~/.symbiote/symd.sock`, verifies it through OpenSSH,
+and saves it as a named profile that becomes the active target for `sym`,
+`sym mcp`, and the desktop app. Use `--binary PATH`/`--sym-binary PATH` to
+install cross-built binaries, `--box ID` to reuse a saved Remote Box's SSH
+details, `--with-agent` to write server-side agent files, `--no-start` to
+upload only, and `--no-select` to leave the active target unchanged.
+
+Manage profiles with `sym remote list`, `sym remote use NAME`,
+`sym remote remove NAME`, and `sym remote use local`. The desktop app mirrors
+the list in **Settings → Servers** and reconnects as soon as the active profile
+changes. `sym remote start`, `sym remote stop`, `sym remote restart`, and
+`sym remote logs` manage the supervised daemon; `sym remote status` handshakes
+with the active profile.
 
 The endpoint can also come from the environment for one process:
 
@@ -238,14 +246,14 @@ Thus a local GUI and server-side agent share the remote daemon's panes and
 workspace. Remote shells run with the remote daemon account's permissions; use
 an unprivileged account and review [the security model](docs/security.md).
 
-A saved endpoint is visible in the desktop app's connection status. There is no
-in-app server picker yet; the daemon is supervised by the server's systemd user
-manager or launchd, and the uploaded binary must match the server's OS and
-architecture. See the
-[remote daemon guide](docs/remote-daemon.md) for setup, the saved-endpoint
-format, and scope. `scripts/test-remote-setup.sh` exercises the whole flow
-against a throwaway local `sshd`, so end-to-end behavior can be tested without
-a public server.
+Profiles live in `~/.config/symbiote/remote.json` (mode `0600`), and Settings →
+Servers can add, edit, select, and remove installed profiles. The daemon is
+supervised by the server's systemd user manager or launchd, and the uploaded
+binary must match the server's OS and architecture. See the
+[remote daemon guide](docs/remote-daemon.md) for setup, the profile format, and
+scope. `scripts/test-ssh-tunnel.sh` covers the SSH transport and
+`scripts/test-remote-setup.sh` exercises installation, supervision, profiles,
+and `--with-agent` against a throwaway local `sshd`.
 
 ## TODO
 
@@ -253,9 +261,9 @@ a public server.
 - [x] Add macOS (`scripts/bundle-macos.sh`) and Linux `.desktop` / tarball (`scripts/bundle-linux.sh`) packaging scripts
 - [ ] Live interactive desktop verification (`Tab` autocomplete, drag-reorder tabs/spaces/groups, split divider dragging, `⌘←/→/↑/↓` & Linux `Ctrl+Shift+Arrows`, live SSH Remote Boxes)
 - [ ] Verify `.github/workflows/ci.yml` on Ubuntu and macOS
-- [ ] Saved remote-daemon profiles and a UI endpoint picker
+- [x] Saved remote-daemon profiles and a UI endpoint picker
 - [x] Supervised remote `symd` lifecycle (systemd user unit / launchd) with stop, restart, and logs
-- [ ] Live SSH integration coverage and broader OpenSSH/socket-path testing
-- [ ] Guided server-side agent setup for CLI, MCP, and hooks
+- [x] Live SSH integration coverage and broader OpenSSH/socket-path testing
+- [x] Guided server-side agent setup for CLI, MCP, and hooks
 - [ ] Signed/notarized macOS packages and Homebrew distribution
 - [ ] Windows support (ConPTY transport and official Windows builds)

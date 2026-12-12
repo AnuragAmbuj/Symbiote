@@ -237,6 +237,7 @@ enum RemoteBoxField {
     Host,
     Port,
     IdentityFile,
+    SshConfig,
     Password,
 }
 
@@ -320,6 +321,7 @@ struct RemoteBoxDialogState {
     port: String,
     auth: RemoteBoxAuthMode,
     identity_file: String,
+    ssh_config: String,
     password: String,
     auto_reconnect: bool,
     focused: RemoteBoxField,
@@ -334,6 +336,7 @@ impl Default for RemoteBoxDialogState {
             port: "22".to_string(),
             auth: RemoteBoxAuthMode::Key,
             identity_file: String::new(),
+            ssh_config: String::new(),
             password: String::new(),
             auto_reconnect: true,
             focused: RemoteBoxField::Name,
@@ -350,6 +353,7 @@ impl RemoteBoxDialogState {
                 RemoteBoxField::Host,
                 RemoteBoxField::Port,
                 RemoteBoxField::IdentityFile,
+                RemoteBoxField::SshConfig,
             ],
             RemoteBoxAuthMode::Password => &[
                 RemoteBoxField::Name,
@@ -373,6 +377,7 @@ impl RemoteBoxDialogState {
             RemoteBoxField::Host => &mut self.host,
             RemoteBoxField::Port => &mut self.port,
             RemoteBoxField::IdentityFile => &mut self.identity_file,
+            RemoteBoxField::SshConfig => &mut self.ssh_config,
             RemoteBoxField::Password => &mut self.password,
         }
     }
@@ -1486,6 +1491,74 @@ impl Shell {
                 })
                 .detach();
             }
+            settings::SettingsAction::SelectEndpoint(name) => {
+                match sym_protocol::select_remote_endpoint(name.as_deref()) {
+                    Ok(()) => {
+                        self.settings.reload_endpoints();
+                        let label = name.as_deref().unwrap_or("the local daemon");
+                        self.settings
+                            .set_status(format!("Switching to {label}…"), false);
+                        self.status = format!("Switching to {label}…");
+                        self.status_is_error = false;
+                        self.daemon.reconnect();
+                    }
+                    Err(err) => {
+                        self.settings
+                            .set_status(format!("Cannot select server: {err}"), true);
+                    }
+                }
+            }
+            settings::SettingsAction::SaveEndpoint { endpoint, replaces } => {
+                match sym_protocol::save_remote_endpoint(&endpoint, true) {
+                    Ok(()) => {
+                        // A rename saves the new name first, then drops the old
+                        // record, so a failed write cannot lose the profile.
+                        if let Some(previous) = replaces.as_deref()
+                            && previous != endpoint.name
+                        {
+                            let _ = sym_protocol::remove_remote_endpoint(previous);
+                        }
+                        self.settings.reload_endpoints();
+                        self.settings.close_endpoint_draft();
+                        self.settings.set_status(
+                            format!("Saved {} and switching to it…", endpoint.name),
+                            false,
+                        );
+                        self.status = format!("Switching to {}…", endpoint.name);
+                        self.status_is_error = false;
+                        self.daemon.reconnect();
+                    }
+                    Err(err) => {
+                        self.settings
+                            .set_status(format!("Cannot save server: {err}"), true);
+                    }
+                }
+            }
+            settings::SettingsAction::RemoveEndpoint(name) => {
+                let was_active = self.settings.active_endpoint.as_deref() == Some(name.as_str());
+                match sym_protocol::remove_remote_endpoint(&name) {
+                    Ok(true) => {
+                        self.settings.reload_endpoints();
+                        if was_active {
+                            self.daemon.reconnect();
+                        }
+                        self.settings
+                            .set_status(format!("Removed server {name}."), false);
+                    }
+                    Ok(false) => {
+                        self.settings.reload_endpoints();
+                        self.settings
+                            .set_status(format!("No saved server named {name}."), true);
+                    }
+                    Err(err) => {
+                        self.settings
+                            .set_status(format!("Cannot remove server: {err}"), true);
+                    }
+                }
+            }
+            settings::SettingsAction::RefreshEndpoints => {
+                self.settings.reload_endpoints();
+            }
             settings::SettingsAction::ConnectAgents => {
                 if self.settings.agents_connecting {
                     return;
@@ -2241,6 +2314,10 @@ impl Shell {
                 let key = dialog.identity_file.trim().to_string();
                 if !key.is_empty() {
                     args.push(("identity_file", key));
+                }
+                let config = dialog.ssh_config.trim().to_string();
+                if !config.is_empty() {
+                    args.push(("ssh_config", config));
                 }
             }
             RemoteBoxAuthMode::Password => {
@@ -6366,6 +6443,15 @@ impl Shell {
                 false,
                 cx,
             );
+            let config_field = render_field(
+                "rbox-field-config",
+                "OpenSSH Config (optional)",
+                dialog.ssh_config.clone(),
+                "~/.ssh/config-build (leave blank for the default)",
+                RemoteBoxField::SshConfig,
+                false,
+                cx,
+            );
             let pw_field = render_field(
                 "rbox-field-password",
                 "SSH Password (stored in OS Keychain / Keyring)",
@@ -6557,6 +6643,7 @@ impl Shell {
                                 .child(shared("Browse…")),
                         ),
                 );
+                modal = modal.child(config_field);
             } else {
                 modal = modal.child(pw_field);
             }
@@ -7940,10 +8027,16 @@ impl Render for SettingsWindow {
             }))
             .on_action(cx.listener(|this, _: &NextTab, _, cx| {
                 this.settings.tab = this.settings.tab.next();
+                if this.settings.tab == settings::SettingsTab::Servers {
+                    this.settings.reload_endpoints();
+                }
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &PrevTab, _, cx| {
                 this.settings.tab = this.settings.tab.previous();
+                if this.settings.tab == settings::SettingsTab::Servers {
+                    this.settings.reload_endpoints();
+                }
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &PasteClipboard, _, cx| {
@@ -7957,6 +8050,9 @@ impl Render for SettingsWindow {
                         }
                         settings::SettingsTab::Typography => {
                             this.settings.font_query.push_str(&clean);
+                        }
+                        settings::SettingsTab::Servers => {
+                            this.settings.paste_into_endpoint_draft(&clean);
                         }
                         _ => {}
                     }
@@ -7992,6 +8088,11 @@ impl Render for SettingsWindow {
                             this.settings.custom_profiles = view.settings.custom_profiles.clone();
                             this.settings.active_profile = view.settings.active_profile.clone();
                             this.settings.config_path = view.settings.config_path.clone();
+                            this.settings.endpoints = view.settings.endpoints.clone();
+                            this.settings.active_endpoint = view.settings.active_endpoint.clone();
+                            this.settings.endpoint_error = view.settings.endpoint_error.clone();
+                            this.settings.endpoint_env_override =
+                                view.settings.endpoint_env_override.clone();
                         });
                     }
                 },
