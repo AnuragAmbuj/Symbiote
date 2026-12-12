@@ -19,7 +19,7 @@
  */
 
 import { spawn } from "node:child_process"
-import { existsSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
@@ -140,8 +140,30 @@ function mapEvent(event) {
   }
 }
 
+function loadSymbioteSkill() {
+  const candidates = [
+    path.join(os.homedir(), ".config", "opencode", "skills", "symbiote-terminal", "SKILL.md"),
+    path.join(os.homedir(), ".agents", "skills", "symbiote-terminal", "SKILL.md"),
+  ]
+  for (const file of candidates) {
+    try {
+      if (existsSync(file)) return readFileSync(file, "utf8")
+    } catch {
+      // Ignore unreadable skill files.
+    }
+  }
+  return null
+}
+
 function v1Hooks(options) {
   return {
+    "experimental.chat.system.transform": async (_input, output) => {
+      if (!insideSymbiote(options) || !Array.isArray(output?.system)) return
+      const skill = loadSymbioteSkill()
+      if (skill && !output.system.some((entry) => String(entry).includes("name: symbiote-terminal"))) {
+        output.system.push(skill)
+      }
+    },
     "chat.message": async () => send(options, "working", "thinking"),
     "tool.execute.before": async (input) =>
       send(options, "working", toolDetail(input?.tool, input?.args ?? input?.input)),

@@ -66,6 +66,20 @@ impl AgentKind {
             AgentKind::Cursor => "MCP + Skill",
         }
     }
+
+    /// Agent-native `SKILL.md` destination so each tool discovers `symbiote-terminal`.
+    pub fn skill_path(self, home: &Path) -> PathBuf {
+        match self {
+            AgentKind::ClaudeCode => home.join(".claude/skills/symbiote-terminal/SKILL.md"),
+            AgentKind::GeminiCli => home.join(".gemini/skills/symbiote-terminal/SKILL.md"),
+            AgentKind::OpenCode => home.join(".config/opencode/skills/symbiote-terminal/SKILL.md"),
+            AgentKind::Antigravity => {
+                home.join(".gemini/antigravity/skills/symbiote-terminal/SKILL.md")
+            }
+            AgentKind::Codex => home.join(".codex/skills/symbiote-terminal/SKILL.md"),
+            AgentKind::Cursor => home.join(".cursor/skills/symbiote-terminal/SKILL.md"),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -147,7 +161,7 @@ pub fn detect_agents(home: &Path) -> Vec<DetectedAgent> {
                 ),
             };
             let installed = dir.exists() || on_path(bin);
-            let connected = is_agent_connected(kind, &config_path);
+            let connected = is_agent_connected(kind, &config_path, home);
             DetectedAgent {
                 kind,
                 installed,
@@ -158,7 +172,10 @@ pub fn detect_agents(home: &Path) -> Vec<DetectedAgent> {
         .collect()
 }
 
-fn is_agent_connected(kind: AgentKind, config_path: &Path) -> bool {
+fn is_agent_connected(kind: AgentKind, config_path: &Path, home: &Path) -> bool {
+    if !kind.skill_path(home).is_file() {
+        return false;
+    }
     if kind == AgentKind::OpenCode {
         let Some(plugin_path) = config_path
             .parent()
@@ -225,23 +242,40 @@ pub fn install_hook_files(home: &Path) -> Result<(PathBuf, String), String> {
     Ok((hook_path, sym_bin))
 }
 
-/// Keep installed hook scripts in sync on app startup after setup has completed.
+fn write_skill_file(path: &Path, content: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("create skill dir: {e}"))?;
+    }
+    std::fs::write(path, content).map_err(|e| format!("write skill: {e}"))
+}
+
+/// Write `symbiote-terminal/SKILL.md` to the shared `.agents/skills` root and every installed agent's skill directory.
+pub fn install_skill_files(home: &Path) -> Result<(), String> {
+    let content = generate_skill_markdown();
+    write_skill_file(
+        &home.join(".agents/skills/symbiote-terminal/SKILL.md"),
+        &content,
+    )?;
+    for agent in detect_agents(home) {
+        if agent.installed {
+            write_skill_file(&agent.kind.skill_path(home), &content)?;
+        }
+    }
+    Ok(())
+}
+
+/// Keep installed hook scripts and agent skills in sync on app startup after setup has completed.
 pub fn sync_installed_hooks(home: &Path) {
     if setup_marker_path(home).exists() || home.join(".symbiote/hooks/sym-agent-hook.sh").exists() {
         let _ = install_hook_files(home);
+        let _ = install_skill_files(home);
     }
 }
 
 /// Install the hook script, `SKILL.md`, and configure all detected agents in one click.
 pub fn connect_all_detected(home: &Path) -> Result<Vec<String>, String> {
     let (hook_path, sym_bin) = install_hook_files(home)?;
-
-    let skill_path = home.join(".agents/skills/symbiote-terminal/SKILL.md");
-    if let Some(parent) = skill_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("create skill dir: {e}"))?;
-    }
-    std::fs::write(&skill_path, generate_skill_markdown())
-        .map_err(|e| format!("write skill: {e}"))?;
+    install_skill_files(home)?;
 
     let mut connected = Vec::new();
     for agent in detect_agents(home) {
@@ -445,6 +479,18 @@ mod tests {
         assert_eq!(claude["hooks"]["SessionStart"].as_array().unwrap().len(), 2);
         assert!(
             base.join(".agents/skills/symbiote-terminal/SKILL.md")
+                .is_file()
+        );
+        assert!(
+            base.join(".claude/skills/symbiote-terminal/SKILL.md")
+                .is_file()
+        );
+        assert!(
+            base.join(".gemini/skills/symbiote-terminal/SKILL.md")
+                .is_file()
+        );
+        assert!(
+            base.join(".config/opencode/skills/symbiote-terminal/SKILL.md")
                 .is_file()
         );
         assert!(base.join(".symbiote/hooks/sym-agent-hook.sh").is_file());

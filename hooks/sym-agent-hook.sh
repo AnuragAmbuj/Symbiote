@@ -364,4 +364,18 @@ FINAL_DETAIL="$(truncate_detail "$FINAL_DETAIL")"
   --state "$FINAL_STATE" \
   --detail "$FINAL_DETAIL" >/dev/null 2>&1 || true
 
+# On SessionStart inside Symbiote, print the installed symbiote-terminal skill
+# so agents like Claude Code automatically load it into the session context.
+if [ "$PARSED_EVENT" = "SessionStart" ]; then
+  for skill_candidate in \
+    "${HOME:-.}/.claude/skills/symbiote-terminal/SKILL.md" \
+    "${HOME:-.}/.gemini/skills/symbiote-terminal/SKILL.md" \
+    "${HOME:-.}/.agents/skills/symbiote-terminal/SKILL.md"; do
+    if [ -r "$skill_candidate" ]; then
+      cat "$skill_candidate"
+      break
+    fi
+  done
+fi
+
 exit 0
