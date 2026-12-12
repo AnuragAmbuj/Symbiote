@@ -90,12 +90,27 @@ pub fn init() {
     );
 }
 
-/// Append a debug log line when debug logging is enabled.
+/// Append a debug log line when debug logging is enabled, and always record
+/// the action breadcrumb for mandatory crash reports.
 pub fn info(message: impl AsRef<str>) {
-    write_line("INFO", message.as_ref());
+    let text = message.as_ref();
+    sym_protocol::crash_report::record_breadcrumb(text);
+    write_line("INFO", text);
 }
 
 /// Append an error log line when debug logging is enabled.
 pub fn error(message: impl AsRef<str>) {
-    write_line("ERROR", message.as_ref());
+    let text = message.as_ref();
+    sym_protocol::crash_report::record_breadcrumb(text);
+    write_line("ERROR", text);
+}
+
+/// Read the last `max_lines` from `~/.symbiote/logs/sym-ui.log` if present.
+pub fn read_recent_log_tail(max_lines: usize) -> String {
+    let Ok(content) = std::fs::read_to_string(log_path()) else {
+        return String::new();
+    };
+    let lines: Vec<&str> = content.lines().collect();
+    let start = lines.len().saturating_sub(max_lines);
+    lines[start..].join("\n")
 }

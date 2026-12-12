@@ -28,6 +28,7 @@ use gpui_kit::{
     ScrollEvent, SharedString, Stateful, TitlebarOptions, Window, WindowBounds, WindowOptions,
     actions, div, point, px, rgb, size,
 };
+use sym_protocol::crash_report::{self, GhAuthStatus, PendingCrashReport};
 use sym_protocol::{
     AgentKind, AgentSessionSummary, AgentState, Layout, PaneId, PaneSnapshot, Rgb, SpaceId,
     SpaceSnapshot, SplitDir, TabGroupId, TabId, TabSnapshot, Theme, WorkspaceSnapshot,
@@ -235,6 +236,79 @@ enum RemoteBoxField {
     Port,
     IdentityFile,
     Password,
+}
+
+#[derive(Clone, Debug, Default)]
+struct CrashDialogBgState {
+    auth_status: Option<GhAuthStatus>,
+    submitting: bool,
+    submit_result: Option<Result<String, String>>,
+    dirty: bool,
+}
+
+#[derive(Clone, Debug)]
+struct CrashDialogState {
+    report: PendingCrashReport,
+    procedure: String,
+    bg: Arc<Mutex<CrashDialogBgState>>,
+}
+
+impl CrashDialogState {
+    fn new(report: PendingCrashReport) -> Self {
+        let procedure = if report.procedure.trim().is_empty() {
+            "1. ".to_string()
+        } else {
+            report.procedure.clone()
+        };
+        let state = Self {
+            report,
+            procedure,
+            bg: Arc::new(Mutex::new(CrashDialogBgState::default())),
+        };
+        state.refresh_auth();
+        state
+    }
+
+    fn refresh_auth(&self) {
+        let bg = Arc::clone(&self.bg);
+        std::thread::Builder::new()
+            .name("sym-gh-auth".to_string())
+            .spawn(move || {
+                let status = crash_report::gh_auth_status();
+                if let Ok(mut guard) = bg.lock() {
+                    guard.auth_status = Some(status);
+                    guard.dirty = true;
+                }
+            })
+            .ok();
+    }
+
+    fn submit_issue(&self) {
+        let log_tail = debug_log::read_recent_log_tail(60);
+        let (title, body) =
+            crash_report::format_github_issue(&self.report, &self.procedure, &log_tail);
+        let report_path = self.report.path.clone();
+        let bg = Arc::clone(&self.bg);
+        if let Ok(mut guard) = bg.lock() {
+            guard.submitting = true;
+            guard.submit_result = None;
+            guard.dirty = true;
+        }
+        std::thread::Builder::new()
+            .name("sym-gh-issue".to_string())
+            .spawn(move || {
+                let res = crash_report::gh_create_bug_issue(&title, &body);
+                if res.is_ok() {
+                    let _ = crash_report::archive_report(&report_path);
+                }
+                if let Ok(mut guard) = bg.lock() {
+                    guard.submitting = false;
+                    guard.submit_result = Some(res);
+                    guard.dirty = true;
+                }
+            })
+            .ok();
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -505,6 +579,7 @@ pub struct Shell {
     settings: settings::SettingsState,
     settings_window: Option<(gpui_kit::AnyWindowHandle, gpui_kit::Entity<SettingsWindow>)>,
     remote_box_dialog: Option<RemoteBoxDialogState>,
+    crash_dialog: Option<CrashDialogState>,
     prompt: Option<PromptState>,
     palette: Option<PaletteState>,
     context_menu: Option<menus::ContextMenuState>,
@@ -520,12 +595,16 @@ impl Shell {
         window.focus(&focus_handle, cx);
         let toolbar_focus = ToolbarFocusHandles::new(cx);
         let mut settings = settings::SettingsState::default();
+        let mut initial_crash = None;
         if cfg!(not(test)) {
             let cfg_path = sym_protocol::config::config_path();
             if let Ok(cfg) = sym_protocol::config::load_or_init_config(&cfg_path) {
                 settings.sync_user_config(&cfg, &cfg_path);
             }
             agent_setup::sync_installed_hooks(&agent_setup::home_dir());
+            if let Some(report) = crash_report::list_pending_reports().into_iter().next() {
+                initial_crash = Some(CrashDialogState::new(report));
+            }
         }
         Self {
             focus_handle,
@@ -570,6 +649,7 @@ impl Shell {
             settings,
             settings_window: None,
             remote_box_dialog: None,
+            crash_dialog: initial_crash,
             prompt: None,
             palette: None,
             context_menu: None,
@@ -593,6 +673,13 @@ impl Shell {
     }
 
     pub fn sync_from_daemon(&mut self, cx: &mut Context<Self>) -> bool {
+        if let Some(dialog) = &self.crash_dialog
+            && let Ok(mut bg) = dialog.bg.lock()
+            && bg.dirty
+        {
+            bg.dirty = false;
+            return true;
+        }
         let Some(DaemonState {
             seq,
             connected,
@@ -5304,6 +5391,268 @@ impl Shell {
             .into_any_element()
     }
 
+    fn handle_crash_dialog_key(&mut self, event: &KeyDownEvent) -> bool {
+        let Some(dialog) = self.crash_dialog.as_mut() else {
+            return false;
+        };
+        let key = event.keystroke.key.as_str();
+        let mods = event.keystroke.modifiers;
+        if key == "escape" {
+            let _ = crash_report::archive_report(&dialog.report.path);
+            self.crash_dialog = None;
+            return true;
+        }
+        if key == "backspace" {
+            dialog.procedure.pop();
+            return true;
+        }
+        if key == "enter" {
+            dialog.procedure.push('\n');
+            return true;
+        }
+        if !mods.control
+            && !mods.platform
+            && !mods.alt
+            && let Some(ch) = event.keystroke.key_char.as_deref()
+        {
+            dialog.procedure.push_str(ch);
+            return true;
+        }
+        true
+    }
+
+    fn render_crash_dialog(
+        &self,
+        dialog: &CrashDialogState,
+        p: &UiPalette,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let bg = dialog.bg.lock().map(|g| g.clone()).unwrap_or_default();
+        let auth_line = match &bg.auth_status {
+            Some(GhAuthStatus::LoggedIn(acct)) => format!("GitHub: {acct}"),
+            Some(GhAuthStatus::NotLoggedIn) => {
+                "GitHub: not signed in — sign in with GitHub to file a bug issue".to_string()
+            }
+            Some(GhAuthStatus::GhMissing) => {
+                "GitHub CLI (`gh`) not found — use Open in Browser".to_string()
+            }
+            None => "Checking GitHub login status…".to_string(),
+        };
+        let is_logged_in = matches!(bg.auth_status, Some(GhAuthStatus::LoggedIn(_)));
+        let needs_login = matches!(bg.auth_status, Some(GhAuthStatus::NotLoggedIn));
+        let proc_display = if dialog.procedure.trim().is_empty() {
+            "Type steps to reproduce before approving…".to_string()
+        } else {
+            dialog.procedure.clone()
+        };
+
+        div()
+            .id("crash-dialog-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(hsla_u32(0x000000, 0.55))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .w(px(520.0))
+                    .max_w(px(620.0))
+                    .p(px(16.0))
+                    .rounded(px(12.0))
+                    .bg(rgb(p.popover))
+                    .border_1()
+                    .border_color(rgb(p.border))
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .text_size(px(14.0))
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.blocked))
+                            .child(shared("Symbiote Crash Report (Approval Required)")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(rgb(p.muted))
+                            .child(shared(format!(
+                                "Crash file: {}\n{}",
+                                dialog.report.filename, dialog.report.summary
+                            ))),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                            .text_color(rgb(p.foreground))
+                            .child(shared("Procedure / Steps to Reproduce (type to edit):")),
+                    )
+                    .child(
+                        div()
+                            .p(px(8.0))
+                            .rounded(px(6.0))
+                            .bg(rgb(p.term_bg))
+                            .border_1()
+                            .border_color(rgb(p.border))
+                            .max_h(px(110.0))
+                            .overflow_hidden()
+                            .text_size(px(11.5))
+                            .text_color(rgb(p.foreground))
+                            .child(shared(proc_display)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(rgb(if is_logged_in { p.done } else { p.blocked }))
+                            .child(shared(auth_line)),
+                    )
+                    .when_some(bg.submit_result.clone(), |col, res| {
+                        let (msg, color) = match res {
+                            Ok(url) => (format!("Issue filed: {url}"), p.done),
+                            Err(err) => (format!("Failed: {err}"), p.blocked),
+                        };
+                        col.child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(rgb(color))
+                                .child(shared(msg)),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .justify_end()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .id("crash-dismiss-btn")
+                                    .px(px(10.0))
+                                    .py(px(5.0))
+                                    .rounded(px(6.0))
+                                    .bg(rgb(p.hover))
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(p.foreground))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(d) = this.crash_dialog.take() {
+                                            let _ = crash_report::archive_report(&d.report.path);
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(shared("Dismiss")),
+                            )
+                            .when(needs_login, |row| {
+                                row.child(
+                                    div()
+                                        .id("crash-gh-login-btn")
+                                        .px(px(10.0))
+                                        .py(px(5.0))
+                                        .rounded(px(6.0))
+                                        .bg(hsla_u32(p.accent, 0.25))
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(p.foreground))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.run_cmd("tab.new", &[]);
+                                            this.run_cmd(
+                                                "pane.send",
+                                                &[(
+                                                    "text",
+                                                    "gh auth login --web -h github.com\n".into(),
+                                                )],
+                                            );
+                                            cx.notify();
+                                        }))
+                                        .child(shared("Login with GitHub")),
+                                )
+                                .child(
+                                    div()
+                                        .id("crash-gh-recheck-btn")
+                                        .px(px(10.0))
+                                        .py(px(5.0))
+                                        .rounded(px(6.0))
+                                        .bg(rgb(p.hover))
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(p.foreground))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if let Some(d) = &this.crash_dialog {
+                                                d.refresh_auth();
+                                            }
+                                            cx.notify();
+                                        }))
+                                        .child(shared("Recheck Login")),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id("crash-browser-btn")
+                                    .px(px(10.0))
+                                    .py(px(5.0))
+                                    .rounded(px(6.0))
+                                    .bg(rgb(p.hover))
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(p.foreground))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(d) = this.crash_dialog.take() {
+                                            let tail = debug_log::read_recent_log_tail(60);
+                                            let (title, body) = crash_report::format_github_issue(
+                                                &d.report,
+                                                &d.procedure,
+                                                &tail,
+                                            );
+                                            let url =
+                                                crash_report::github_new_issue_url(&title, &body);
+                                            let opener = if cfg!(target_os = "macos") {
+                                                "open"
+                                            } else {
+                                                "xdg-open"
+                                            };
+                                            let _ =
+                                                std::process::Command::new(opener).arg(url).spawn();
+                                            let _ = crash_report::archive_report(&d.report.path);
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(shared("Open in Browser")),
+                            )
+                            .when(is_logged_in, |row| {
+                                row.child(
+                                    div()
+                                        .id("crash-submit-btn")
+                                        .px(px(12.0))
+                                        .py(px(5.0))
+                                        .rounded(px(6.0))
+                                        .bg(rgb(p.accent))
+                                        .text_size(px(11.5))
+                                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                        .text_color(rgb(0x0b0e14))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if let Some(d) = &this.crash_dialog {
+                                                d.submit_issue();
+                                            }
+                                            cx.notify();
+                                        }))
+                                        .child(shared(if bg.submitting {
+                                            "Filing Issue…"
+                                        } else {
+                                            "Approve & File Bug Issue"
+                                        })),
+                                )
+                            }),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn render_overlays(
         &self,
         window: &Window,
@@ -5614,6 +5963,10 @@ impl Shell {
                     .child(list)
                     .into_any_element(),
             );
+        }
+
+        if let Some(dialog) = &self.crash_dialog {
+            return Some(self.render_crash_dialog(dialog, &p, cx));
         }
 
         if let Some(dialog) = &self.remote_box_dialog {
@@ -6778,6 +7131,10 @@ impl Render for Shell {
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if window.default_prevented() {
+                    return;
+                }
+                if this.handle_crash_dialog_key(event) {
+                    cx.notify();
                     return;
                 }
                 if this.handle_remote_box_key(event) {
@@ -8493,6 +8850,64 @@ mod tests {
             cx.notify();
         });
         cx.run_until_parked();
+        let _ = win_handle;
+    }
+
+    #[gpui_kit::test]
+    fn crash_dialog_renders_and_archives_on_dismiss(cx: &mut gpui_kit::TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("sym-ui-crash-dlg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let report_path = crash_report::write_panic_report(
+            &dir,
+            "sym-ui",
+            "main",
+            "crates/sym-ui/src/lib.rs:99:1",
+            "clicked bell",
+            "0: frame_one",
+        )
+        .expect("write panic report");
+        let pending = crash_report::list_pending_reports_in(&dir);
+        assert_eq!(pending.len(), 1);
+
+        let (daemon, _rx) = DaemonHandle::mock(test_snapshot());
+        let mut shell_entity = None;
+        let win_handle = cx.update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        gpui_kit::point(px(0.0), px(0.0)),
+                        size(px(1000.0), px(700.0)),
+                    ))),
+                    ..herdr_window_options()
+                },
+                cx,
+                |window, cx| {
+                    let entity = cx.new(|cx| {
+                        let mut s = Shell::with_daemon(daemon, window, cx);
+                        s.crash_dialog = Some(CrashDialogState::new(pending[0].clone()));
+                        s
+                    });
+                    shell_entity = Some(entity.clone());
+                    entity
+                },
+            )
+            .expect("open window")
+        });
+        cx.run_until_parked();
+        let shell_entity = shell_entity.expect("shell entity");
+        shell_entity.update(cx, |shell, _| {
+            assert!(shell.crash_dialog.is_some());
+            if let Some(d) = shell.crash_dialog.take() {
+                crash_report::archive_report(&d.report.path).expect("archive");
+            }
+        });
+        assert!(!report_path.exists());
+        assert!(
+            dir.join("archive")
+                .join(report_path.file_name().unwrap())
+                .is_file()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
         let _ = win_handle;
     }
 }
