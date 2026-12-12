@@ -38,10 +38,10 @@ use client::{DaemonHandle, DaemonState};
 use grid::{Selection, SharedMetrics, extract_selected_text, hash_pane_id, terminal_canvas};
 use icons::{
     AGENT_ANTIGRAVITY, AGENT_CLAUDE, AGENT_CODEX, AGENT_DONE, AGENT_FAILED, AGENT_GEMINI,
-    AGENT_NEEDS_INPUT, AGENT_OPENCODE, AGENT_WORKING, BELL, CHEVRON_RIGHT, CLOSE, HISTORY, MONITOR,
-    PLUS, SEARCH, SIDEBAR, SPLIT_DOWN, SPLIT_RIGHT, SWAP, TAB_GROUP, TERMINAL, UNZOOM, UiPalette,
-    ZOOM, app_mark, group_color_u32, hex_u32, hsla_u32, icon, resolve_ui_font, rgb_u32, shared,
-    space_avatar_char, space_avatar_color,
+    AGENT_NEEDS_INPUT, AGENT_OPENCODE, AGENT_WORKING, BELL, CHEVRON_RIGHT, CLOSE, HISTORY, MENU,
+    MONITOR, PLUS, SEARCH, SIDEBAR, SPLIT_DOWN, SPLIT_RIGHT, SWAP, TAB_GROUP, TERMINAL, UNZOOM,
+    UiPalette, ZOOM, app_mark, group_color_u32, hex_u32, hsla_u32, icon, resolve_ui_font, rgb_u32,
+    shared, space_avatar_char, space_avatar_color,
 };
 
 actions!(
@@ -550,6 +550,7 @@ pub struct Shell {
     agents_by_priority: bool,
     agent_setup_prompt: bool,
     attention_open: bool,
+    app_menu_open: bool,
     had_spaces: bool,
     confirm_close_pane: Option<PaneId>,
     progress_phase: u8,
@@ -626,6 +627,7 @@ impl Shell {
             agents_by_priority: true,
             agent_setup_prompt: agent_setup::should_prompt_setup(&agent_setup::home_dir()),
             attention_open: false,
+            app_menu_open: false,
             had_spaces: false,
             confirm_close_pane: None,
             progress_phase: 0,
@@ -1160,6 +1162,7 @@ impl Shell {
         self.context_menu = None;
         self.attention_open = false;
         self.history_open = false;
+        self.app_menu_open = false;
         self.remote_box_dialog = Some(RemoteBoxDialogState::default());
     }
 
@@ -1172,6 +1175,7 @@ impl Shell {
             || self.context_menu.is_some()
             || self.attention_open
             || self.history_open
+            || self.app_menu_open
     }
 
     fn dismiss_modal_on_close(&mut self) -> bool {
@@ -1196,6 +1200,10 @@ impl Shell {
         }
         if self.history_open {
             self.history_open = false;
+            return true;
+        }
+        if self.app_menu_open {
+            self.app_menu_open = false;
             return true;
         }
         if self.settings.open {
@@ -3452,6 +3460,7 @@ impl Shell {
 
         // 1. Brand header (46px high, window-drag enabled, macOS traffic lights space).
         let mac_inset = cfg!(target_os = "macos") && !window.is_fullscreen();
+        let (brand_title, brand_subtitle) = self.dynamic_brand_header();
         let brand_el = div()
             .id("sidebar-brand")
             .flex()
@@ -3481,12 +3490,61 @@ impl Shell {
                         .child(app_mark(20.0))
                         .child(
                             div()
-                                .text_size(px(13.5))
-                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                .text_color(rgb(p.foreground))
-                                .child(shared("Symbiote")),
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_size(px(13.0))
+                                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                        .text_color(rgb(p.foreground))
+                                        .truncate()
+                                        .child(shared(brand_title)),
+                                )
+                                .when(!mac_inset, |col| {
+                                    col.when_some(brand_subtitle, |col, sub| {
+                                        col.child(
+                                            div()
+                                                .text_size(px(10.5))
+                                                .text_color(rgb(p.dim))
+                                                .truncate()
+                                                .child(shared(sub)),
+                                        )
+                                    })
+                                }),
                         ),
                 )
+                .when(!mac_inset, |el| {
+                    el.child(
+                        div()
+                            .id("linux-menu-btn")
+                            .w(px(26.0))
+                            .h(px(26.0))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(6.0))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(p.hover)))
+                            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                window.prevent_default();
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.app_menu_open = !this.app_menu_open;
+                                if this.app_menu_open {
+                                    this.attention_open = false;
+                                    this.history_open = false;
+                                    this.settings.close();
+                                    this.palette = None;
+                                    this.context_menu = None;
+                                }
+                                cx.notify();
+                            }))
+                            .child(icon(MENU, 14.0, p.muted)),
+                    )
+                })
                 .child(
                     accessible_toolbar_button(
                         div()
@@ -5728,6 +5786,125 @@ impl Shell {
             .into_any_element()
     }
 
+    fn dynamic_brand_header(&self) -> (String, Option<String>) {
+        let Some(space) = self.active_space() else {
+            return ("Symbiote".to_string(), None);
+        };
+        let title = if space.name.trim().is_empty() {
+            "Symbiote".to_string()
+        } else {
+            space.name.clone()
+        };
+        let subtitle = if let Some(box_id) = space.remote_box.as_deref() {
+            self.snapshot
+                .boxes
+                .iter()
+                .find(|b| b.id == box_id)
+                .map(|b| format!("{} ({})", b.name, b.host))
+        } else {
+            self.active_tab()
+                .and_then(|tab| {
+                    self.ui_pane
+                        .as_ref()
+                        .and_then(|pid| tab.pane(pid))
+                        .or_else(|| tab.pane(&tab.focused))
+                })
+                .and_then(|pane| {
+                    pane.git_branch.clone().or_else(|| {
+                        pane.cwd.as_deref().and_then(|c| {
+                            std::path::Path::new(c)
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .map(str::to_string)
+                        })
+                    })
+                })
+        };
+        (title, subtitle)
+    }
+
+    fn render_app_menu_popover(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let p = UiPalette::from_theme(&self.snapshot.theme);
+        let items: [(&'static str, &'static str); 9] = [
+            ("New Tab", "tab.new"),
+            ("New Space", "space.new"),
+            ("Split Right", "pane.split.right"),
+            ("Split Down", "pane.split.down"),
+            ("Toggle Zoom", "pane.zoom"),
+            ("Toggle Sidebar", "ui.sidebar"),
+            ("Copy Selection", "ui.copy"),
+            ("Settings…", "ui.settings"),
+            ("Quit Symbiote", "ui.quit"),
+        ];
+        let mut menu_col = div()
+            .id("app-menu-popover")
+            .absolute()
+            .top(px(46.0))
+            .left(px(14.0))
+            .w(px(210.0))
+            .p(px(6.0))
+            .rounded(px(10.0))
+            .bg(rgb(p.popover))
+            .border_1()
+            .border_color(rgb(p.border))
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            });
+
+        for (idx, (label, action_id)) in items.into_iter().enumerate() {
+            menu_col = menu_col.child(
+                div()
+                    .id(("app-menu-item", idx))
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(6.0))
+                    .text_size(px(12.0))
+                    .text_color(rgb(p.foreground))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(p.hover)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.app_menu_open = false;
+                        match action_id {
+                            "tab.new" => this.run_cmd("tab.new", &[]),
+                            "space.new" => {
+                                this.open_prompt(PromptKind::NewSpace, "New space name", "")
+                            }
+                            "pane.split.right" => this.split_pane(None, "right"),
+                            "pane.split.down" => this.split_pane(None, "down"),
+                            "pane.zoom" => this.run_cmd("pane.zoom", &[]),
+                            "ui.sidebar" => this.sidebar_open = !this.sidebar_open,
+                            "ui.copy" => this.copy_selection(cx),
+                            "ui.settings" => {
+                                this.open_settings_window(settings::SettingsTab::Appearance, cx)
+                            }
+                            "ui.quit" => cx.quit(),
+                            _ => {}
+                        }
+                        cx.notify();
+                    }))
+                    .child(shared(label)),
+            );
+        }
+
+        div()
+            .id("app-menu-backdrop")
+            .absolute()
+            .inset_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.app_menu_open = false;
+                    cx.notify();
+                }),
+            )
+            .child(menu_col)
+            .into_any_element()
+    }
+
     fn render_overlays(
         &self,
         window: &Window,
@@ -5766,6 +5943,10 @@ impl Shell {
 
         if self.history_open {
             return Some(self.render_history_popover(window, cx));
+        }
+
+        if self.app_menu_open {
+            return Some(self.render_app_menu_popover(cx));
         }
 
         if let Some(pane_id) = self.confirm_close_pane.clone() {
@@ -7258,6 +7439,11 @@ impl Render for Shell {
                 }
                 if this.history_open && event.keystroke.key.as_str() == "escape" {
                     this.history_open = false;
+                    cx.notify();
+                    return;
+                }
+                if this.app_menu_open && event.keystroke.key.as_str() == "escape" {
+                    this.app_menu_open = false;
                     cx.notify();
                     return;
                 }
@@ -8992,6 +9178,52 @@ mod tests {
                 .is_file()
         );
         let _ = std::fs::remove_dir_all(&dir);
+        let _ = win_handle;
+    }
+
+    #[gpui_kit::test]
+    fn dynamic_brand_header_tracks_active_space_and_menu_popover(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let mut snap = test_snapshot();
+        snap.spaces[0].name = "symbiote-core".into();
+        snap.spaces[0].tabs[0].panes[0].git_branch = Some("mainline".into());
+        let (daemon, _rx) = DaemonHandle::mock(snap);
+
+        let mut shell_entity = None;
+        let win_handle = cx.update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        gpui_kit::point(px(0.0), px(0.0)),
+                        size(px(1000.0), px(700.0)),
+                    ))),
+                    ..herdr_window_options()
+                },
+                cx,
+                |window, cx| {
+                    let entity = cx.new(|cx| {
+                        let mut s = Shell::with_daemon(daemon, window, cx);
+                        s.sync_from_daemon(cx);
+                        s.app_menu_open = true;
+                        s
+                    });
+                    shell_entity = Some(entity.clone());
+                    entity
+                },
+            )
+            .expect("open window")
+        });
+        cx.run_until_parked();
+        let shell_entity = shell_entity.expect("shell entity");
+        shell_entity.update(cx, |shell, _| {
+            let (title, sub) = shell.dynamic_brand_header();
+            assert_eq!(title, "symbiote-core");
+            assert_eq!(sub.as_deref(), Some("mainline"));
+            assert!(shell.has_modal_open());
+            assert!(shell.dismiss_modal_on_close());
+            assert!(!shell.app_menu_open);
+        });
         let _ = win_handle;
     }
 }

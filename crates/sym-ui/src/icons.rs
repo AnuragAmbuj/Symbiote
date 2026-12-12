@@ -22,6 +22,7 @@ pub const CHEVRON_RIGHT: &[u8] = include_bytes!("../../../assets/icons/chevron-r
 pub const CHEVRON_DOWN: &[u8] = include_bytes!("../../../assets/icons/chevron-down.svg");
 pub const BELL: &[u8] = include_bytes!("../../../assets/icons/bell.svg");
 pub const HISTORY: &[u8] = include_bytes!("../../../assets/icons/history.svg");
+pub const MENU: &[u8] = include_bytes!("../../../assets/icons/menu.svg");
 pub const CLOSE: &[u8] = include_bytes!("../../../assets/icons/close.svg");
 pub const AGENT_WORKING: &[u8] = include_bytes!("../../../assets/icons/agent-working.svg");
 pub const AGENT_NEEDS_INPUT: &[u8] = include_bytes!("../../../assets/icons/agent-needs-input.svg");
