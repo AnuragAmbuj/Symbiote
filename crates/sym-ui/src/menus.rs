@@ -753,6 +753,7 @@ mod tests {
             scrolled_up: 0,
             agent: AgentState::Idle,
             agent_detail: String::new(),
+            agent_session: None,
             running: true,
             cwd: None,
             git_branch: None,

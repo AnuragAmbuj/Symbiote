@@ -14,7 +14,8 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 use sym_protocol::{
-    Client, RemoteFailure, Request, Response, SshTarget, TabId, Theme, WorkspaceSnapshot,
+    AgentSessionSummary, Client, RemoteFailure, Request, Response, SshTarget, TabId, Theme,
+    WorkspaceSnapshot,
 };
 
 const IDLE_POLL: Duration = Duration::from_millis(24);
@@ -30,6 +31,10 @@ pub enum WorkerMsg {
     },
     SetViewportTab(Option<TabId>),
     RefreshThemes,
+    RefreshAgentHistory {
+        agent: String,
+        limit: usize,
+    },
     RefreshNow,
 }
 
@@ -40,6 +45,7 @@ pub struct DaemonState {
     pub connected: bool,
     pub snapshot: WorkspaceSnapshot,
     pub themes: Vec<String>,
+    pub agent_history: Vec<AgentSessionSummary>,
     pub status: String,
     pub status_is_error: bool,
 }
@@ -51,6 +57,7 @@ impl Default for DaemonState {
             connected: false,
             snapshot: WorkspaceSnapshot::empty(Theme::default()),
             themes: vec!["symbiote-night".into(), "symbiote-day".into()],
+            agent_history: Vec::new(),
             status: "connecting…".into(),
             status_is_error: false,
         }
@@ -82,6 +89,7 @@ impl DaemonHandle {
             connected: true,
             snapshot,
             themes: vec!["symbiote-night".into(), "symbiote-day".into()],
+            agent_history: Vec::new(),
             status: "connected".into(),
             status_is_error: false,
         }));
@@ -101,6 +109,21 @@ impl DaemonHandle {
 
     pub fn refresh_themes(&self) {
         let _ = self.tx.send(WorkerMsg::RefreshThemes);
+    }
+
+    pub fn refresh_agent_history(&self, agent: &str, limit: usize) {
+        let _ = self.tx.send(WorkerMsg::RefreshAgentHistory {
+            agent: agent.to_string(),
+            limit,
+        });
+    }
+
+    #[doc(hidden)]
+    pub fn set_mock_agent_history(&self, sessions: Vec<AgentSessionSummary>) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.agent_history = sessions;
+            guard.seq += 1;
+        }
     }
 
     pub fn refresh_now(&self) {
@@ -259,6 +282,20 @@ fn fetch_themes(client: &mut Client) -> Vec<String> {
     }
 }
 
+fn fetch_agent_history(client: &mut Client, agent: &str, limit: usize) -> Vec<AgentSessionSummary> {
+    let args = vec![
+        ("agent".to_string(), agent.to_string()),
+        ("limit".to_string(), limit.to_string()),
+    ];
+    match client.invoke("agent.history", args) {
+        Ok(Response::Json { value }) => value
+            .get("sessions")
+            .and_then(|v| serde_json::from_value::<Vec<AgentSessionSummary>>(v.clone()).ok())
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
 struct Subscription {
     writer: Client,
     alive: Arc<AtomicBool>,
@@ -410,6 +447,12 @@ fn run_worker(rx: Receiver<WorkerMsg>, state: Arc<Mutex<DaemonState>>) {
                             "connected".into()
                         };
                     });
+                    if let Some(c) = client.as_mut() {
+                        let history = fetch_agent_history(c, "all", 50);
+                        if !history.is_empty() {
+                            publish(&state, |s| s.agent_history = history);
+                        }
+                    }
                 }
                 Err(err) => {
                     sub = None;
@@ -479,6 +522,12 @@ fn run_worker(rx: Receiver<WorkerMsg>, state: Arc<Mutex<DaemonState>>) {
                                 if !themes.is_empty() {
                                     publish(&state, |s| s.themes = themes);
                                 }
+                            }
+                        }
+                        WorkerMsg::RefreshAgentHistory { agent, limit } => {
+                            if let Some(c) = client.as_mut() {
+                                let history = fetch_agent_history(c, &agent, limit);
+                                publish(&state, |s| s.agent_history = history);
                             }
                         }
                         WorkerMsg::Invoke { command, args } => {

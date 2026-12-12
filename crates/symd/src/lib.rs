@@ -5,6 +5,7 @@
 //! a library is what lets the state model be tested without a live process, and
 //! lets an integration test drive a real socket the way the UI and the CLI do.
 
+pub mod agent_history;
 pub mod keyring;
 pub mod keys;
 pub mod model;

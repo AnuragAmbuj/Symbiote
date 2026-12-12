@@ -534,6 +534,7 @@ mod tests {
             mouse_sgr: false,
             agent: AgentState::Idle,
             agent_detail: String::new(),
+            agent_session: None,
             running: true,
             bell_count: 0,
         }

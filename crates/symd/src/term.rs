@@ -519,6 +519,7 @@ impl Term {
             mouse_sgr,
             agent,
             agent_detail,
+            agent_session: None,
             running,
             bell_count: self.listener.bell_count.load(Ordering::Relaxed),
         }

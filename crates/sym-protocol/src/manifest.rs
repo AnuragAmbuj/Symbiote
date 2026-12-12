@@ -114,6 +114,62 @@ pub struct CommandSpec {
 /// Every command Symbiote understands, sorted by name.
 pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
+        name: "agent.history",
+        category: "agent",
+        summary: "List recent resumable sessions across Claude Code, OpenCode, and Antigravity",
+        args: &[
+            ArgSpec::optional(
+                "agent",
+                ArgKind::Enum(&["all", "claude", "opencode", "antigravity"]),
+                "all",
+                "Filter sessions by agent kind",
+            ),
+            ArgSpec::optional(
+                "limit",
+                ArgKind::Number,
+                "50",
+                "Maximum number of sessions to return",
+            ),
+        ],
+        mutates: false,
+    },
+    CommandSpec {
+        name: "agent.resume",
+        category: "agent",
+        summary: "Open a tab in the active space and automatically resume an agent session",
+        args: &[
+            ArgSpec::required(
+                "agent",
+                ArgKind::Enum(&["claude", "opencode", "antigravity"]),
+                "Which agent owns the session",
+            ),
+            ArgSpec::required(
+                "session",
+                ArgKind::Text,
+                "Agent session or conversation ID to resume",
+            ),
+            ArgSpec::optional(
+                "cwd",
+                ArgKind::Text,
+                "",
+                "Working directory for the resumed session",
+            ),
+            ArgSpec::optional(
+                "title",
+                ArgKind::Text,
+                "",
+                "Optional tab title for the resumed session",
+            ),
+            ArgSpec::optional(
+                "space",
+                ArgKind::Id,
+                "",
+                "Space ID to open the session in; defaults to the active space",
+            ),
+        ],
+        mutates: true,
+    },
+    CommandSpec {
         name: "agent.status",
         category: "agent",
         summary: "Report or set the agent state of a pane so the sidebar shows it",

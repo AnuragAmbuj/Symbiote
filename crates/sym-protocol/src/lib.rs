@@ -27,9 +27,9 @@ pub use framing::{MAX_FRAME, read_frame, write_frame};
 pub use invocation::{Invocation, InvocationError};
 pub use manifest::{ArgSpec, COMMANDS, CommandSpec, MANIFEST_VERSION, names};
 pub use snapshot::{
-    AgentState, Attrs, Cell, ColorSpec, CursorShape, Layout, MouseMode, PaneId, PaneSnapshot,
-    RemoteBoxSnapshot, RemoteBoxStatus, SpaceId, SpaceSnapshot, SplitDir, TabGroupId,
-    TabGroupSnapshot, TabId, TabSnapshot, WorkspaceSnapshot,
+    AgentKind, AgentSessionSummary, AgentState, Attrs, Cell, ColorSpec, CursorShape, Layout,
+    MouseMode, PaneAgentSession, PaneId, PaneSnapshot, RemoteBoxSnapshot, RemoteBoxStatus, SpaceId,
+    SpaceSnapshot, SplitDir, TabGroupId, TabGroupSnapshot, TabId, TabSnapshot, WorkspaceSnapshot,
 };
 pub use theme::{Palette, Rgb, Theme};
 

@@ -140,6 +140,7 @@ pub struct Pane {
     grid: Term,
     agent: AgentState,
     agent_detail: String,
+    agent_session: Option<sym_protocol::PaneAgentSession>,
     running: bool,
     cwd: Option<PathBuf>,
     has_osc7_cwd: bool,
@@ -161,6 +162,7 @@ impl Pane {
             grid,
             agent: AgentState::Idle,
             agent_detail: String::new(),
+            agent_session: None,
             running: true,
             cwd: initial_cwd,
             has_osc7_cwd: false,
@@ -220,6 +222,7 @@ impl Pane {
         );
         snap.cwd = self.cwd.as_ref().map(|p| p.display().to_string());
         snap.git_branch = self.git_branch.clone();
+        snap.agent_session = self.agent_session.clone();
         snap
     }
 
@@ -244,6 +247,7 @@ impl Pane {
             mouse_sgr,
             agent: self.agent,
             agent_detail: self.agent_detail.clone(),
+            agent_session: self.agent_session.clone(),
             running: self.running,
             bell_count: 0,
         }
@@ -522,6 +526,7 @@ impl Workspace {
                                 id: id.clone(),
                                 title: pane.title.clone(),
                                 cwd: pane.cwd.clone(),
+                                agent_session: pane.agent_session.clone(),
                             })
                             .collect(),
                     })
@@ -599,6 +604,16 @@ impl Workspace {
                     ) {
                         Ok(mut pane) => {
                             pane.title = p_pane.title;
+                            if let Some(session) = p_pane.agent_session {
+                                if let Some(cmd_line) =
+                                    session.agent.resume_shell_line(&session.session_id)
+                                    && let Some(writer) = pane.writer.as_mut()
+                                {
+                                    let _ = writeln!(writer, "{cmd_line}");
+                                    let _ = writer.flush();
+                                }
+                                pane.agent_session = Some(session);
+                            }
                             panes.insert(p_pane.id, pane);
                         }
                         Err(err) => {
@@ -628,6 +643,12 @@ impl Workspace {
             }
             if tabs.is_empty() {
                 continue;
+            }
+            if let Some(box_id) = p_space.remote_box.as_deref()
+                && let Some(b) = ws.boxes.iter_mut().find(|b| b.id == box_id)
+            {
+                b.status = sym_protocol::RemoteBoxStatus::Connecting;
+                b.detail = format!("connecting to {}", b.host);
             }
             let active_tab = p_space
                 .active_tab
@@ -2464,6 +2485,91 @@ impl Workspace {
                 } else {
                     format!("{target} is {state:?}: {detail}")
                 }))
+            }
+            "agent.history" => {
+                let agent_arg = arg("agent");
+                let filter = if agent_arg.is_empty() || agent_arg == "all" {
+                    None
+                } else {
+                    Some(
+                        sym_protocol::AgentKind::from_str_loose(&agent_arg)
+                            .ok_or_else(|| format!("unknown agent `{agent_arg}`"))?,
+                    )
+                };
+                let limit = arg("limit").parse::<usize>().unwrap_or(50).clamp(1, 200);
+                let sessions = crate::agent_history::discover_sessions(filter, limit);
+                Ok(Outcome::Json(serde_json::json!({ "sessions": sessions })))
+            }
+            "agent.resume" => {
+                let agent_raw = arg("agent");
+                let agent = sym_protocol::AgentKind::from_str_loose(&agent_raw)
+                    .ok_or_else(|| format!("unknown agent `{agent_raw}`"))?;
+                let session_id = arg("session").trim().to_string();
+                let cmd_line = agent.resume_shell_line(&session_id).ok_or_else(|| {
+                    format!(
+                        "cannot resume {} session `{session_id}`",
+                        agent.display_name()
+                    )
+                })?;
+                let index = match arg("space").is_empty() {
+                    true => self.space_index(""),
+                    false => self.space_index(&arg("space")),
+                }
+                .ok_or_else(|| {
+                    "there are no spaces yet; create one with `sym space.new`".to_string()
+                })?;
+                let cwd = match arg("cwd") {
+                    cwd if cwd.trim().is_empty() => self
+                        .focused_pane
+                        .as_ref()
+                        .and_then(|id| self.locate(id).map(|(s, t)| (s, t, id.clone())))
+                        .and_then(|(s, t, id)| self.spaces[s].tabs[t].panes.get(&id))
+                        .and_then(|pane| pane.cwd.clone()),
+                    cwd => Some(PathBuf::from(expand_tilde(cwd.trim()))),
+                };
+                let tab_id = self.new_tab(index, cwd, None)?;
+                let title_arg = arg("title").trim().to_string();
+                let tab_title = if title_arg.is_empty() {
+                    format!(
+                        "{}: {}",
+                        agent.as_str(),
+                        &session_id[..session_id.len().min(12)]
+                    )
+                } else {
+                    title_arg.clone()
+                };
+                let pane_id = {
+                    let tab = self.spaces[index]
+                        .tabs
+                        .iter_mut()
+                        .find(|t| t.id == tab_id)
+                        .ok_or_else(|| format!("no tab `{tab_id}`"))?;
+                    tab.title = tab_title;
+                    tab.auto_title = false;
+                    let pid = tab.focused.clone();
+                    if let Some(pane) = tab.panes.get_mut(&pid) {
+                        pane.agent_session = Some(sym_protocol::PaneAgentSession {
+                            agent,
+                            session_id: session_id.clone(),
+                            title: (!title_arg.is_empty()).then_some(title_arg),
+                        });
+                        pane.agent = AgentState::Working;
+                        pane.agent_detail = format!("resuming {}", agent.display_name());
+                        if let Some(writer) = pane.writer.as_mut() {
+                            let _ = writeln!(writer, "{cmd_line}");
+                            let _ = writer.flush();
+                        }
+                    }
+                    pid
+                };
+                self.touch();
+                Ok(Outcome::Json(serde_json::json!({
+                    "tab": tab_id.0,
+                    "pane": pane_id.0,
+                    "agent": agent.as_str(),
+                    "session": session_id,
+                    "command": cmd_line,
+                })))
             }
             "list" => Ok(Outcome::Text(self.list_text())),
             "theme.list" => {

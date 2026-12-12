@@ -149,20 +149,43 @@ pub fn spawn_acceptor(listener: UnixListener, events: Sender<Event>) {
 
 /// The single owner's loop: react to output, exits and client requests, in order.
 fn serve_loop(inbox: Receiver<Event>, mut workspace: Workspace, socket: &Path, state_file: &Path) {
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
+
+    static SIGNAL_STOP: AtomicBool = AtomicBool::new(false);
+    extern "C" fn handle_stop_signal(_sig: libc::c_int) {
+        SIGNAL_STOP.store(true, Ordering::SeqCst);
+    }
+    SIGNAL_STOP.store(false, Ordering::SeqCst);
+    unsafe {
+        libc::signal(
+            libc::SIGTERM,
+            handle_stop_signal as *const () as libc::sighandler_t,
+        );
+        libc::signal(
+            libc::SIGINT,
+            handle_stop_signal as *const () as libc::sighandler_t,
+        );
+    }
 
     let mut shutdown = false;
     let mut last_saved_revision = workspace.revision();
     let mut last_dirty_at: Option<Instant> = None;
 
     loop {
-        let recv = if last_dirty_at.is_some() {
-            inbox.recv_timeout(Duration::from_millis(500))
+        if SIGNAL_STOP.load(Ordering::SeqCst) {
+            if let Err(err) = crate::persist::save_state(state_file, &workspace.to_persisted()) {
+                eprintln!("symd: failed to save state on signal: {err}");
+            }
+            shutdown = true;
+            break;
+        }
+        let timeout = if last_dirty_at.is_some() {
+            Duration::from_millis(250)
         } else {
-            inbox
-                .recv()
-                .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+            Duration::from_millis(500)
         };
+        let recv = inbox.recv_timeout(timeout);
         match recv {
             Ok(event) => match event {
                 Event::Output { pane, bytes } => workspace.feed(&pane, &bytes),

@@ -444,6 +444,112 @@ pub enum AgentState {
     Failed,
 }
 
+/// Supported coding-agent CLIs whose sessions can be listed and resumed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentKind {
+    /// Anthropic Claude Code (`claude`).
+    ClaudeCode,
+    /// OpenCode (`opencode`).
+    OpenCode,
+    /// Google Antigravity (`agy`).
+    Antigravity,
+    /// Any other agent adapter added later.
+    #[serde(other)]
+    Other,
+}
+
+impl AgentKind {
+    /// Canonical short identifier used on the wire and in CLI flags.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AgentKind::ClaudeCode => "claude",
+            AgentKind::OpenCode => "opencode",
+            AgentKind::Antigravity => "antigravity",
+            AgentKind::Other => "other",
+        }
+    }
+
+    /// Human-readable label shown in the UI.
+    pub fn display_name(self) -> &'static str {
+        match self {
+            AgentKind::ClaudeCode => "Claude Code",
+            AgentKind::OpenCode => "OpenCode",
+            AgentKind::Antigravity => "Antigravity",
+            AgentKind::Other => "Other",
+        }
+    }
+
+    /// Parse a case-insensitive agent name or CLI alias.
+    pub fn from_str_loose(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "claude" | "claude-code" | "claude_code" => Some(AgentKind::ClaudeCode),
+            "opencode" | "open-code" | "open_code" => Some(AgentKind::OpenCode),
+            "antigravity" | "agy" => Some(AgentKind::Antigravity),
+            _ => None,
+        }
+    }
+
+    /// Build the `(program, args)` tuple to resume a specific session ID.
+    pub fn resume_command(self, session_id: &str) -> Option<(&'static str, Vec<String>)> {
+        let id = session_id.trim();
+        if id.is_empty() {
+            return None;
+        }
+        match self {
+            AgentKind::ClaudeCode => Some(("claude", vec!["--resume".to_string(), id.to_string()])),
+            AgentKind::OpenCode => Some(("opencode", vec!["-s".to_string(), id.to_string()])),
+            AgentKind::Antigravity => {
+                Some(("agy", vec!["--conversation".to_string(), id.to_string()]))
+            }
+            AgentKind::Other => None,
+        }
+    }
+
+    /// Build a POSIX-quoted shell command line to resume `session_id`.
+    pub fn resume_shell_line(self, session_id: &str) -> Option<String> {
+        let (prog, args) = self.resume_command(session_id)?;
+        let mut parts = Vec::with_capacity(1 + args.len());
+        parts.push(prog.to_string());
+        for arg in args {
+            let escaped = arg.replace('\'', "'\\''");
+            parts.push(format!("'{escaped}'"));
+        }
+        Some(parts.join(" "))
+    }
+}
+
+/// Active or last-known agent session bound to a pane for automatic restore.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaneAgentSession {
+    /// Which agent owns the session.
+    pub agent: AgentKind,
+    /// Agent-native session or conversation identifier.
+    pub session_id: String,
+    /// Optional human-readable session title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+/// One discoverable historical session from a coding agent's local storage.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentSessionSummary {
+    /// Agent-native session or conversation ID.
+    pub id: String,
+    /// Which agent produced this session.
+    pub agent: AgentKind,
+    /// Human-readable title or first prompt snippet.
+    pub title: String,
+    /// Project working directory associated with the session, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// Unix epoch milliseconds when the session was last updated.
+    pub updated_at_ms: u64,
+    /// Optional status reported by the agent (e.g. "active", "idle").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+}
+
 /// Mouse reporting mode requested by the running terminal application.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -500,6 +606,9 @@ pub struct PaneSnapshot {
     pub agent: AgentState,
     /// Short agent detail, e.g. "reading src/main.rs".
     pub agent_detail: String,
+    /// Agent session bound to this pane for automatic restore, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_session: Option<PaneAgentSession>,
     /// Whether the foreground process is still running.
     pub running: bool,
     /// Number of terminal bell (`\x07`) events seen in this pane.
@@ -865,6 +974,7 @@ mod tests {
             mouse_sgr: false,
             agent: AgentState::Idle,
             agent_detail: String::new(),
+            agent_session: None,
             running: true,
             bell_count: 0,
         }

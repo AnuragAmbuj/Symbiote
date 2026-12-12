@@ -28,8 +28,8 @@ use gpui_kit::{
     actions, div, point, px, rgb, size,
 };
 use sym_protocol::{
-    AgentState, Layout, PaneId, PaneSnapshot, Rgb, SpaceId, SpaceSnapshot, SplitDir, TabGroupId,
-    TabId, TabSnapshot, Theme, WorkspaceSnapshot,
+    AgentKind, AgentSessionSummary, AgentState, Layout, PaneId, PaneSnapshot, Rgb, SpaceId,
+    SpaceSnapshot, SplitDir, TabGroupId, TabId, TabSnapshot, Theme, WorkspaceSnapshot,
 };
 
 use client::{DaemonHandle, DaemonState};
@@ -463,6 +463,9 @@ pub struct Shell {
     connected: bool,
     snapshot: WorkspaceSnapshot,
     themes: Vec<String>,
+    agent_history: Vec<AgentSessionSummary>,
+    history_filter: Option<AgentKind>,
+    history_open: bool,
     status: String,
     status_is_error: bool,
     settings_status_pending: bool,
@@ -531,6 +534,9 @@ impl Shell {
             connected: false,
             snapshot: WorkspaceSnapshot::empty(Theme::default()),
             themes: vec!["symbiote-night".into(), "symbiote-day".into()],
+            agent_history: Vec::new(),
+            history_filter: None,
+            history_open: true,
             status: String::new(),
             status_is_error: false,
             settings_status_pending: false,
@@ -591,6 +597,7 @@ impl Shell {
             connected,
             snapshot,
             themes,
+            agent_history,
             status,
             status_is_error,
         }) = self.daemon.read_if_newer(self.daemon_seq)
@@ -618,6 +625,7 @@ impl Shell {
         self.connected = connected;
         self.snapshot = snapshot;
         self.themes = themes;
+        self.agent_history = agent_history;
         self.status_is_error = status_is_error;
         self.status = if status == "connected" {
             String::new()
@@ -3021,6 +3029,247 @@ impl Shell {
         chip.test_observed()
     }
 
+    fn render_history_section(
+        &self,
+        p: &UiPalette,
+        collapsed: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut section = div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .bg(rgb(p.chrome))
+            .border_t_1()
+            .border_color(rgb(p.border));
+        if collapsed {
+            return section;
+        }
+
+        let header = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .px(px(16.0))
+            .pt(px(10.0))
+            .pb(px(5.0))
+            .child(
+                div()
+                    .id("history-toggle-btn")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(5.0))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.history_open = !this.history_open;
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(p.dim))
+                            .child(shared(if self.history_open { "▾" } else { "▸" })),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                            .text_color(rgb(p.dim))
+                            .child(shared("History")),
+                    ),
+            )
+            .child(
+                div()
+                    .id("history-refresh-btn")
+                    .px(px(5.0))
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .text_size(px(11.0))
+                    .text_color(rgb(p.dim))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(p.hover)).text_color(rgb(p.foreground)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let filter = this.history_filter.map(|k| k.as_str()).unwrap_or("all");
+                        this.daemon.refresh_agent_history(filter, 50);
+                        cx.notify();
+                    }))
+                    .child(shared("↻")),
+            );
+
+        section = section.child(header);
+        if !self.history_open {
+            return section;
+        }
+
+        let filters: [(Option<AgentKind>, &'static str, &'static str); 4] = [
+            (None, "All", "hist-filter-all"),
+            (Some(AgentKind::ClaudeCode), "Claude", "hist-filter-claude"),
+            (
+                Some(AgentKind::OpenCode),
+                "OpenCode",
+                "hist-filter-opencode",
+            ),
+            (Some(AgentKind::Antigravity), "Agy", "hist-filter-agy"),
+        ];
+        let mut filter_row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.0))
+            .px(px(14.0))
+            .pb(px(6.0));
+        for (kind, label, id) in filters {
+            let active = self.history_filter == kind;
+            filter_row = filter_row.child(
+                div()
+                    .id(id)
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .rounded(px(5.0))
+                    .text_size(px(10.5))
+                    .font_weight(if active {
+                        gpui_kit::FontWeight::SEMIBOLD
+                    } else {
+                        gpui_kit::FontWeight::NORMAL
+                    })
+                    .bg(if active {
+                        hsla_u32(p.accent, 0.2)
+                    } else {
+                        hsla_u32(p.chrome, 1.0)
+                    })
+                    .text_color(rgb(if active { p.foreground } else { p.dim }))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(p.hover)).text_color(rgb(p.foreground)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.history_filter = kind;
+                        cx.notify();
+                    }))
+                    .child(shared(label)),
+            );
+        }
+
+        let filtered: Vec<AgentSessionSummary> = self
+            .agent_history
+            .iter()
+            .filter(|s| self.history_filter.is_none_or(|k| k == s.agent))
+            .take(15)
+            .cloned()
+            .collect();
+
+        let mut list = div()
+            .id("history-scroll-list")
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .px(px(10.0))
+            .pb(px(8.0))
+            .max_h(px(164.0))
+            .overflow_y_scroll();
+
+        if filtered.is_empty() {
+            list = list.child(
+                div()
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .text_size(px(11.0))
+                    .text_color(rgb(p.dim))
+                    .child(shared("No previous agent sessions")),
+            );
+        } else {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            for (idx, session) in filtered.into_iter().enumerate() {
+                let agent_icon = match session.agent {
+                    AgentKind::ClaudeCode => AGENT_CLAUDE,
+                    AgentKind::OpenCode => AGENT_OPENCODE,
+                    AgentKind::Antigravity => AGENT_ANTIGRAVITY,
+                    AgentKind::Other => TERMINAL,
+                };
+                let agent_color = match session.agent {
+                    AgentKind::ClaudeCode => 0xd97757,
+                    AgentKind::OpenCode => 0x60a5fa,
+                    AgentKind::Antigravity => 0x34d399,
+                    AgentKind::Other => p.muted,
+                };
+                let age = format_relative_age(now_ms, session.updated_at_ms);
+                let dir_label = session
+                    .cwd
+                    .as_deref()
+                    .and_then(|c| std::path::Path::new(c).file_name())
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(session.agent.display_name())
+                    .to_string();
+                let subtitle = if age.is_empty() {
+                    dir_label
+                } else {
+                    format!("{dir_label} · {age}")
+                };
+                let title = session.title.clone();
+                let session_for_click = session.clone();
+                list = list.child(
+                    div()
+                        .id(("history-session", idx))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .px(px(8.0))
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(p.hover)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.resume_agent_session(&session_for_click);
+                            cx.notify();
+                        }))
+                        .child(icon(agent_icon, 13.0, agent_color))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(p.foreground))
+                                        .truncate()
+                                        .child(shared(title)),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(10.0))
+                                        .text_color(rgb(p.dim))
+                                        .truncate()
+                                        .child(shared(subtitle)),
+                                ),
+                        ),
+                );
+            }
+        }
+
+        section.child(filter_row).child(list)
+    }
+
+    fn resume_agent_session(&mut self, session: &AgentSessionSummary) {
+        let mut args = vec![
+            ("agent".to_string(), session.agent.as_str().to_string()),
+            ("session".to_string(), session.id.clone()),
+            ("title".to_string(), session.title.clone()),
+        ];
+        if let Some(cwd) = session.cwd.as_deref().filter(|s| !s.trim().is_empty()) {
+            args.push(("cwd".to_string(), cwd.to_string()));
+        }
+        if let Some(space) = self.ui_space.as_ref() {
+            args.push(("space".to_string(), space.0.clone()));
+        }
+        self.daemon.invoke("agent.resume", args);
+    }
+
     fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = &self.snapshot.theme;
         let p = UiPalette::from_theme(theme);
@@ -4182,6 +4431,8 @@ impl Shell {
                 .test_observed(),
             );
 
+        let history_section = self.render_history_section(&p, collapsed, cx);
+
         div()
             .flex()
             .flex_col()
@@ -4194,6 +4445,7 @@ impl Shell {
             .child(brand)
             .child(spaces_section)
             .child(agents_section)
+            .child(history_section)
             .child(boxes_section)
             .child(footer)
     }
@@ -7208,6 +7460,22 @@ pub fn run() {
     });
 }
 
+fn format_relative_age(now_ms: u64, updated_ms: u64) -> String {
+    if updated_ms == 0 || now_ms <= updated_ms {
+        return String::new();
+    }
+    let mins = (now_ms - updated_ms) / 60_000;
+    if mins < 1 {
+        "now".into()
+    } else if mins < 60 {
+        format!("{mins}m")
+    } else if mins < 1_440 {
+        format!("{}h", mins / 60)
+    } else {
+        format!("{}d", mins / 1_440)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7237,6 +7505,7 @@ mod tests {
             mouse_sgr: false,
             agent: AgentState::Idle,
             agent_detail: String::new(),
+            agent_session: None,
             running: true,
             bell_count: 0,
         }
@@ -8098,5 +8367,81 @@ mod tests {
             msgs.iter().any(|m| matches!(m, WorkerMsg::RefreshNow)),
             "empty cells on active tab should trigger RefreshNow: {msgs:?}"
         );
+    }
+
+    #[gpui_kit::test]
+    fn history_section_resumes_selected_agent_session(cx: &mut gpui_kit::TestAppContext) {
+        let (daemon, rx) = DaemonHandle::mock(test_snapshot());
+        daemon.set_mock_agent_history(vec![
+            AgentSessionSummary {
+                id: "4c287450-bcbd-4030-9353-6d4aeb4359e1".into(),
+                agent: AgentKind::ClaudeCode,
+                title: "Fix SSH reconnect timeout".into(),
+                cwd: Some("/Users/test/Symbiote".into()),
+                updated_at_ms: 1_797_050_000_000,
+                status: None,
+            },
+            AgentSessionSummary {
+                id: "ses_dbad5e17cffe9ByzjFTjbpg4cg".into(),
+                agent: AgentKind::OpenCode,
+                title: "symd client/server on sshed".into(),
+                cwd: Some("/Users/test/Symbiote".into()),
+                updated_at_ms: 1_797_050_942_872,
+                status: None,
+            },
+            AgentSessionSummary {
+                id: "891f76e7-1930-4ede-bef2-2f7d376a8419".into(),
+                agent: AgentKind::Antigravity,
+                title: "UI/UX Improvement".into(),
+                cwd: None,
+                updated_at_ms: 1_797_040_000_000,
+                status: Some("active".into()),
+            },
+        ]);
+
+        let mut shell_entity = None;
+        let win_handle = cx.update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        gpui_kit::point(px(0.0), px(0.0)),
+                        size(px(1000.0), px(700.0)),
+                    ))),
+                    ..herdr_window_options()
+                },
+                cx,
+                |window, cx| {
+                    let entity = cx.new(|cx| {
+                        let mut s = Shell::with_daemon(daemon, window, cx);
+                        s.sync_from_daemon(cx);
+                        s
+                    });
+                    shell_entity = Some(entity.clone());
+                    entity
+                },
+            )
+            .expect("open window")
+        });
+        let shell_entity = shell_entity.expect("shell entity");
+        let _ = drain_worker_invokes(&rx);
+
+        shell_entity.update(cx, |shell, _| {
+            assert_eq!(shell.agent_history.len(), 3);
+            let session = shell.agent_history[1].clone();
+            shell.resume_agent_session(&session);
+        });
+
+        let cmds = drain_worker_invokes(&rx);
+        assert!(
+            cmds.iter().any(|(cmd, args)| {
+                cmd == "agent.resume"
+                    && args.iter().any(|(k, v)| k == "agent" && v == "opencode")
+                    && args
+                        .iter()
+                        .any(|(k, v)| k == "session" && v == "ses_dbad5e17cffe9ByzjFTjbpg4cg")
+            }),
+            "expected agent.resume invocation for opencode, got: {cmds:?}"
+        );
+        let _ = win_handle;
     }
 }

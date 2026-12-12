@@ -85,6 +85,8 @@ pub struct PersistedPane {
     pub id: PaneId,
     pub title: String,
     pub cwd: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_session: Option<sym_protocol::PaneAgentSession>,
 }
 
 /// Atomically write `state` as JSON to `path` via a temp file + rename.
@@ -188,11 +190,17 @@ mod tests {
                             id: PaneId("pane-1".into()),
                             title: "editor".into(),
                             cwd: Some(PathBuf::from("/tmp/a")),
+                            agent_session: None,
                         },
                         PersistedPane {
                             id: PaneId("pane-2".into()),
                             title: "server".into(),
                             cwd: Some(PathBuf::from("/tmp/b")),
+                            agent_session: Some(sym_protocol::PaneAgentSession {
+                                agent: sym_protocol::AgentKind::ClaudeCode,
+                                session_id: "4c287450-bcbd-4030-9353-6d4aeb4359e1".into(),
+                                title: Some("Fix SSH".into()),
+                            }),
                         },
                     ],
                 }],
@@ -242,6 +250,7 @@ mod tests {
                             id: PaneId("pane-1".into()),
                             title: "shell".into(),
                             cwd: Some(PathBuf::from("/tmp")),
+                            agent_session: None,
                         }],
                     }],
                 },
@@ -278,11 +287,13 @@ mod tests {
                                 id: PaneId("pane-4".into()),
                                 title: "left".into(),
                                 cwd: Some(PathBuf::from("/var/tmp")),
+                                agent_session: None,
                             },
                             PersistedPane {
                                 id: PaneId("pane-6".into()),
                                 title: "right".into(),
                                 cwd: Some(PathBuf::from("/tmp")),
+                                agent_session: None,
                             },
                         ],
                     }],
