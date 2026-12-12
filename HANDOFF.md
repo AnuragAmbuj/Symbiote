@@ -1,5 +1,16 @@
 # Symbiote — Engineering Status & Agent Handoff
 
+> **Visual gallery (2026-12):** `scripts/visual-gallery.sh` renders every shell
+> surface through the real Metal/WGPU renderer into
+> `target/visual-gallery/index.html`: workspace (dark and day), collapsed
+> sidebar, pane context menu, command palette (empty and filtered), new-space
+> prompt, add-remote-box form (empty and filled), attention inbox, all five
+> Settings tabs, first run with no spaces, and the empty-state variants. The
+> run also exposed two small visual defects, now fixed: the new-space prompt
+> had no dimmed backdrop like the other modal forms, and a first-run workspace
+> with zero spaces told the user to press ⌘T for a tab instead of ⌘N for a
+> space.
+>
 > **Remote daemon milestone (2026-12):** Remote `symd` access is now implemented
 > as an opt-in SSH Unix-socket forward shared through `sym-protocol::Client`.
 > Set `SYMBIOTE_SSH_HOST` and `SYMBIOTE_REMOTE_SOCKET` on local CLI/MCP/GUI
@@ -81,16 +92,17 @@ Symbiote is an **agentic terminal and multiplexer** for macOS and Linux (Rust ed
 
 ## 3. Baseline Verification Status (Observed)
 
-- **`cargo test --workspace`**: **73 tests pass**, 0 failed:
-  - `sym-protocol`: 50 unit tests
-  - `symd`: 20 unit tests (`keys`, `term`) + 3 integration tests (`tests/session.rs`)
-  - `sym-cli`: 0 tests
-  - `sym-ui`: 0 tests
-  - *Important caveat*: `tests/session.rs` uses `FakeHost` (OS pipes) because `openpty` fails inside sandboxed environments (`Operation not permitted` / `out of pty devices`, also visible in `.runtime/livecheck/symd.log`). Real PTY behavior via `SystemSpawner` must be verified outside the sandbox.
-- **`cargo fmt --check`**: **Fails** with a formatting diff in `crates/sym-ui/src/main.rs` (around lines 9–20).
-- **Compiler / Clippy warnings**:
-  - `crates/sym-ui/src/main.rs` has unused imports (`Path`, `PathBuf`, `Bounds`, `PathPromptOptions`, `WindowBounds`, `point`, `size`).
-  - `crates/sym-cli/Cargo.toml` has unused dependency `libc = "0.2"`.
+- **`cargo test --workspace`**: **187 tests pass**, 0 failed:
+  - `sym-protocol`: 65 unit tests
+  - `symd`: 33 unit tests + `tests/real_pty.rs` (1) + `tests/session.rs` (7)
+  - `sym-cli`: 25 unit tests + 13 CLI tests (`tests/cli.rs`)
+  - `sym-ui`: 43 unit tests; `tests/visual_snapshot.rs` renders the offscreen
+    Metal gallery (workspace, overlays, settings, first run, day theme)
+  - Doc-tests: 0
+- **`cargo clippy --workspace --all-targets -- -D warnings`**: clean.
+- **`cargo fmt --all -- --check`**: clean.
+- **Visual gallery**: `scripts/visual-gallery.sh` writes 19 PNGs and
+  `target/visual-gallery/index.html` from the same source, with no live daemon.
 
 ---
 

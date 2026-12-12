@@ -82,6 +82,14 @@ workflow, paid theme, or external service). Preview it locally with
 
 The binaries land in `target/debug`: `symd`, `sym` and `sym-ui`.
 
+To review every shell surface without launching the app, render the visual
+gallery through the real Metal/WGPU renderer:
+
+    ./scripts/visual-gallery.sh
+
+It writes `target/visual-gallery/index.html` plus PNGs for the workspace, every
+overlay, all five Settings tabs, first run, and the dark and day themes.
+
 ## Run it
 
 Start the daemon. It listens on `$XDG_RUNTIME_DIR/symbiote/symd.sock`, or on
