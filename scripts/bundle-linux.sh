@@ -18,12 +18,17 @@ BIN_DIR="target/$TARGET_TRIPLE/$PROFILE"
 
 OUT_DIR="target/symbiote-linux-$TARGET_TRIPLE"
 rm -rf "$OUT_DIR"
-mkdir -p "$OUT_DIR/bin" "$OUT_DIR/share/applications" "$OUT_DIR/share/icons/hicolor/256x256/apps"
+mkdir -p "$OUT_DIR/bin" "$OUT_DIR/share/applications"
 
 cp "$BIN_DIR/sym-ui" "$OUT_DIR/bin/sym-ui"
 cp "$BIN_DIR/symd" "$OUT_DIR/bin/symd"
 cp "$BIN_DIR/sym" "$OUT_DIR/bin/sym"
-cp "assets/app/symbiote-256.png" "$OUT_DIR/share/icons/hicolor/256x256/apps/symbiote.png"
+
+for size in 128 256 512 1024; do
+  icon_dir="$OUT_DIR/share/icons/hicolor/${size}x${size}/apps"
+  mkdir -p "$icon_dir"
+  cp "assets/app/symbiote-${size}.png" "$icon_dir/symbiote.png"
+done
 
 cat > "$OUT_DIR/share/applications/symbiote.desktop" <<'EOF'
 [Desktop Entry]
@@ -34,6 +39,18 @@ Icon=symbiote
 Terminal=false
 Type=Application
 Categories=System;TerminalEmulator;Development;
+StartupWMClass=sym-ui
+EOF
+
+cat > "$OUT_DIR/share/applications/sym-ui.desktop" <<'EOF'
+[Desktop Entry]
+Name=Symbiote
+Comment=Agentic terminal multiplexer for macOS and Linux
+Exec=sym-ui
+Icon=symbiote
+Terminal=false
+Type=Application
+NoDisplay=true
 StartupWMClass=sym-ui
 EOF
 
