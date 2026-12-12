@@ -38,9 +38,9 @@ use client::{DaemonHandle, DaemonState};
 use grid::{Selection, SharedMetrics, extract_selected_text, hash_pane_id, terminal_canvas};
 use icons::{
     AGENT_ANTIGRAVITY, AGENT_CLAUDE, AGENT_CODEX, AGENT_DONE, AGENT_FAILED, AGENT_GEMINI,
-    AGENT_NEEDS_INPUT, AGENT_OPENCODE, AGENT_WORKING, BELL, CHEVRON_RIGHT, CLOSE, MONITOR, PLUS,
-    SEARCH, SIDEBAR, SPLIT_DOWN, SPLIT_RIGHT, SWAP, TAB_GROUP, TERMINAL, UNZOOM, UiPalette, ZOOM,
-    app_mark, group_color_u32, hex_u32, hsla_u32, icon, resolve_ui_font, rgb_u32, shared,
+    AGENT_NEEDS_INPUT, AGENT_OPENCODE, AGENT_WORKING, BELL, CHEVRON_RIGHT, CLOSE, HISTORY, MONITOR,
+    PLUS, SEARCH, SIDEBAR, SPLIT_DOWN, SPLIT_RIGHT, SWAP, TAB_GROUP, TERMINAL, UNZOOM, UiPalette,
+    ZOOM, app_mark, group_color_u32, hex_u32, hsla_u32, icon, resolve_ui_font, rgb_u32, shared,
     space_avatar_char, space_avatar_color,
 };
 
@@ -153,6 +153,7 @@ struct ToolbarFocusHandles {
     split_down: FocusHandle,
     palette: FocusHandle,
     add_tab: FocusHandle,
+    history: FocusHandle,
     inbox: FocusHandle,
     settings: FocusHandle,
 }
@@ -166,6 +167,7 @@ impl ToolbarFocusHandles {
             split_down: stop(cx),
             palette: stop(cx),
             add_tab: stop(cx),
+            history: stop(cx),
             inbox: stop(cx),
             settings: stop(cx),
         }
@@ -616,7 +618,7 @@ impl Shell {
             themes: vec!["symbiote-night".into(), "symbiote-day".into()],
             agent_history: Vec::new(),
             history_filter: None,
-            history_open: true,
+            history_open: false,
             status: String::new(),
             status_is_error: false,
             settings_status_pending: false,
@@ -1157,6 +1159,7 @@ impl Shell {
         self.prompt = None;
         self.context_menu = None;
         self.attention_open = false;
+        self.history_open = false;
         self.remote_box_dialog = Some(RemoteBoxDialogState::default());
     }
 
@@ -1168,6 +1171,7 @@ impl Shell {
             || self.confirm_close_pane.is_some()
             || self.context_menu.is_some()
             || self.attention_open
+            || self.history_open
     }
 
     fn dismiss_modal_on_close(&mut self) -> bool {
@@ -1188,6 +1192,10 @@ impl Shell {
         }
         if self.attention_open {
             self.attention_open = false;
+            return true;
+        }
+        if self.history_open {
+            self.history_open = false;
             return true;
         }
         if self.settings.open {
@@ -2754,6 +2762,52 @@ impl Shell {
             .child(
                 accessible_toolbar_button(
                     div()
+                        .id("history-btn")
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(4.0))
+                        .h(px(26.0))
+                        .px(px(6.0))
+                        .rounded(px(6.0))
+                        .bg(if self.history_open {
+                            hsla_u32(p.accent, 0.2)
+                        } else {
+                            hsla_u32(p.chrome, 0.0)
+                        })
+                        .cursor_pointer(),
+                    &self.toolbar_focus.history,
+                    "Open Session History",
+                    "Open Session History (resume Claude, OpenCode, or Antigravity sessions)",
+                    &p,
+                )
+                .hover(|s| s.bg(rgb(p.hover)))
+                .on_mouse_down(MouseButton::Left, |_, window, _| {
+                    window.prevent_default();
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.history_open = !this.history_open;
+                    debug_log::info(format!(
+                        "toolbar history clicked: history_open={}",
+                        this.history_open
+                    ));
+                    if this.history_open {
+                        this.attention_open = false;
+                        this.settings.close();
+                        this.palette = None;
+                        this.context_menu = None;
+                        let filter = this.history_filter.map(|k| k.as_str()).unwrap_or("all");
+                        this.daemon.refresh_agent_history(filter, 50);
+                    }
+                    cx.notify();
+                }))
+                .child(icon(HISTORY, 13.0, p.muted))
+                .test_observed(),
+            )
+            .child(
+                accessible_toolbar_button(
+                    div()
                         .id("inbox-btn")
                         .flex()
                         .flex_row()
@@ -2789,6 +2843,7 @@ impl Shell {
                         this.attention_open
                     ));
                     if this.attention_open {
+                        this.history_open = false;
                         this.settings.close();
                         this.palette = None;
                         this.context_menu = None;
@@ -3124,79 +3179,15 @@ impl Shell {
         chip.test_observed()
     }
 
-    fn render_history_section(
+    fn render_history_popover(
         &self,
-        p: &UiPalette,
-        collapsed: bool,
+        window: &Window,
         cx: &mut Context<Self>,
-    ) -> Div {
-        let mut section = div()
-            .flex()
-            .flex_col()
-            .flex_shrink_0()
-            .bg(rgb(p.chrome))
-            .border_t_1()
-            .border_color(rgb(p.border));
-        if collapsed {
-            return section;
-        }
-
-        let header = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .px(px(16.0))
-            .pt(px(10.0))
-            .pb(px(5.0))
-            .child(
-                div()
-                    .id("history-toggle-btn")
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(5.0))
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.history_open = !this.history_open;
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(rgb(p.dim))
-                            .child(shared(if self.history_open { "▾" } else { "▸" })),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .font_weight(gpui_kit::FontWeight::MEDIUM)
-                            .text_color(rgb(p.dim))
-                            .child(shared("History")),
-                    ),
-            )
-            .child(
-                div()
-                    .id("history-refresh-btn")
-                    .px(px(5.0))
-                    .py(px(2.0))
-                    .rounded(px(4.0))
-                    .text_size(px(11.0))
-                    .text_color(rgb(p.dim))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(p.hover)).text_color(rgb(p.foreground)))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let filter = this.history_filter.map(|k| k.as_str()).unwrap_or("all");
-                        this.daemon.refresh_agent_history(filter, 50);
-                        cx.notify();
-                    }))
-                    .child(shared("↻")),
-            );
-
-        section = section.child(header);
-        if !self.history_open {
-            return section;
-        }
+    ) -> gpui_kit::AnyElement {
+        let p = UiPalette::from_theme(&self.snapshot.theme);
+        let vp = window.viewport_size();
+        let vp_w: f32 = vp.width.into();
+        let vp_h: f32 = vp.height.into();
 
         let filters: [(Option<AgentKind>, &'static str, &'static str); 4] = [
             (None, "All", "hist-filter-all"),
@@ -3208,22 +3199,16 @@ impl Shell {
             ),
             (Some(AgentKind::Antigravity), "Agy", "hist-filter-agy"),
         ];
-        let mut filter_row = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(4.0))
-            .px(px(14.0))
-            .pb(px(6.0));
+        let mut filter_row = div().flex().flex_row().items_center().gap(px(4.0));
         for (kind, label, id) in filters {
             let active = self.history_filter == kind;
             filter_row = filter_row.child(
                 div()
                     .id(id)
-                    .px(px(6.0))
-                    .py(px(2.0))
+                    .px(px(7.0))
+                    .py(px(3.0))
                     .rounded(px(5.0))
-                    .text_size(px(10.5))
+                    .text_size(px(11.0))
                     .font_weight(if active {
                         gpui_kit::FontWeight::SEMIBOLD
                     } else {
@@ -3232,7 +3217,7 @@ impl Shell {
                     .bg(if active {
                         hsla_u32(p.accent, 0.2)
                     } else {
-                        hsla_u32(p.chrome, 1.0)
+                        hsla_u32(p.chrome, 0.0)
                     })
                     .text_color(rgb(if active { p.foreground } else { p.dim }))
                     .cursor_pointer()
@@ -3249,28 +3234,26 @@ impl Shell {
             .agent_history
             .iter()
             .filter(|s| self.history_filter.is_none_or(|k| k == s.agent))
-            .take(15)
+            .take(30)
             .cloned()
             .collect();
 
         let mut list = div()
-            .id("history-scroll-list")
+            .id("history-list-scroll")
             .flex()
             .flex_col()
-            .gap(px(2.0))
-            .px(px(10.0))
-            .pb(px(8.0))
-            .max_h(px(164.0))
-            .overflow_y_scroll();
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .gap(px(4.0));
 
         if filtered.is_empty() {
             list = list.child(
                 div()
-                    .px(px(8.0))
-                    .py(px(6.0))
-                    .text_size(px(11.0))
+                    .py(px(12.0))
+                    .text_size(px(12.0))
                     .text_color(rgb(p.dim))
-                    .child(shared("No previous agent sessions")),
+                    .child(shared("No previous agent sessions found.")),
             );
         } else {
             let now_ms = std::time::SystemTime::now()
@@ -3299,9 +3282,9 @@ impl Shell {
                     .unwrap_or(session.agent.display_name())
                     .to_string();
                 let subtitle = if age.is_empty() {
-                    dir_label
+                    format!("{} · {dir_label}", session.agent.display_name())
                 } else {
-                    format!("{dir_label} · {age}")
+                    format!("{} · {dir_label} · {age}", session.agent.display_name())
                 };
                 let title = session.title.clone();
                 let session_for_click = session.clone();
@@ -3311,17 +3294,21 @@ impl Shell {
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(8.0))
-                        .px(px(8.0))
-                        .py(px(5.0))
-                        .rounded(px(6.0))
+                        .gap(px(10.0))
+                        .px(px(10.0))
+                        .py(px(7.0))
+                        .rounded(px(8.0))
+                        .bg(rgb(p.raised))
+                        .border_1()
+                        .border_color(rgb(p.border))
                         .cursor_pointer()
                         .hover(|s| s.bg(rgb(p.hover)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.resume_agent_session(&session_for_click);
+                            this.history_open = false;
                             cx.notify();
                         }))
-                        .child(icon(agent_icon, 13.0, agent_color))
+                        .child(icon(agent_icon, 14.0, agent_color))
                         .child(
                             div()
                                 .flex()
@@ -3330,14 +3317,15 @@ impl Shell {
                                 .min_w(px(0.0))
                                 .child(
                                     div()
-                                        .text_size(px(11.5))
+                                        .text_size(px(12.0))
+                                        .font_weight(gpui_kit::FontWeight::MEDIUM)
                                         .text_color(rgb(p.foreground))
                                         .truncate()
                                         .child(shared(title)),
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(10.0))
+                                        .text_size(px(10.5))
                                         .text_color(rgb(p.dim))
                                         .truncate()
                                         .child(shared(subtitle)),
@@ -3347,7 +3335,98 @@ impl Shell {
             }
         }
 
-        section.child(filter_row).child(list)
+        div()
+            .id("history-backdrop")
+            .absolute()
+            .inset_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.history_open = false;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("history-popover")
+                    .absolute()
+                    .top(px(46.0))
+                    .right(px(12.0))
+                    .w(px(380.0))
+                    .max_w(px((vp_w - 24.0).max(260.0)))
+                    .max_h(px((vp_h - 64.0).clamp(220.0, 520.0)))
+                    .p(px(12.0))
+                    .rounded(px(12.0))
+                    .bg(rgb(p.popover))
+                    .border_1()
+                    .border_color(rgb(p.border))
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(p.foreground))
+                                    .child(shared("Session History")),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .child(
+                                        div()
+                                            .id("history-refresh-btn")
+                                            .px(px(6.0))
+                                            .py(px(2.0))
+                                            .rounded(px(4.0))
+                                            .text_size(px(11.5))
+                                            .text_color(rgb(p.muted))
+                                            .cursor_pointer()
+                                            .hover(|s| {
+                                                s.bg(rgb(p.hover)).text_color(rgb(p.foreground))
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                let filter = this
+                                                    .history_filter
+                                                    .map(|k| k.as_str())
+                                                    .unwrap_or("all");
+                                                this.daemon.refresh_agent_history(filter, 50);
+                                                cx.notify();
+                                            }))
+                                            .child(shared("↻")),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("history-close")
+                                            .p(px(2.0))
+                                            .rounded(px(4.0))
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(rgb(p.hover)))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.history_open = false;
+                                                cx.notify();
+                                            }))
+                                            .child(icon(CLOSE, 12.0, p.muted)),
+                                    ),
+                            ),
+                    )
+                    .child(filter_row)
+                    .child(list),
+            )
+            .into_any_element()
     }
 
     fn resume_agent_session(&mut self, session: &AgentSessionSummary) {
@@ -4526,8 +4605,6 @@ impl Shell {
                 .test_observed(),
             );
 
-        let history_section = self.render_history_section(&p, collapsed, cx);
-
         div()
             .flex()
             .flex_col()
@@ -4540,7 +4617,6 @@ impl Shell {
             .child(brand)
             .child(spaces_section)
             .child(agents_section)
-            .child(history_section)
             .child(boxes_section)
             .child(footer)
     }
@@ -5687,6 +5763,10 @@ impl Shell {
 
         if self.attention_open {
             return Some(self.render_attention_popover(window, cx));
+        }
+
+        if self.history_open {
+            return Some(self.render_history_popover(window, cx));
         }
 
         if let Some(pane_id) = self.confirm_close_pane.clone() {
@@ -7174,6 +7254,11 @@ impl Render for Shell {
                 }
                 if this.attention_open && event.keystroke.key.as_str() == "escape" {
                     this.attention_open = false;
+                    cx.notify();
+                    return;
+                }
+                if this.history_open && event.keystroke.key.as_str() == "escape" {
+                    this.history_open = false;
                     cx.notify();
                     return;
                 }
