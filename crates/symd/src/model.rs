@@ -728,6 +728,21 @@ impl Workspace {
             false
         };
         if found {
+            if !bytes.is_empty()
+                && let Some((s, _)) = self.locate(pane_id)
+                && let Some(box_id) = self.spaces[s].remote_box.clone()
+                && let Some(b) = self.boxes.iter_mut().find(|b| b.id == box_id)
+                && b.status == RemoteBoxStatus::Connecting
+            {
+                let chunk = String::from_utf8_lossy(bytes);
+                if let Some(err_line) = extract_ssh_error_line(&chunk) {
+                    b.status = RemoteBoxStatus::Error;
+                    b.detail = err_line;
+                } else {
+                    b.status = RemoteBoxStatus::Connected;
+                    b.detail = format!("connected to {}", b.host);
+                }
+            }
             self.refresh_auto_tab_title(pane_id);
             if let Some(clip) = clipboard_update {
                 self.clipboard = Some(clip);
@@ -1188,7 +1203,11 @@ impl Workspace {
                     .iter()
                     .find(|b| b.id == box_id)
                     .ok_or_else(|| format!("unknown box `{box_id}`"))?;
-                let mut args = vec!["-tt".to_string()];
+                let mut args = vec![
+                    "-tt".to_string(),
+                    "-o".to_string(),
+                    "ConnectTimeout=10".to_string(),
+                ];
                 if let Some(port) = b.port {
                     args.push("-p".to_string());
                     args.push(port.to_string());
@@ -1563,11 +1582,18 @@ impl Workspace {
                     remote_box: Some(box_id.clone()),
                 });
                 match self.new_tab(index, None, None) {
-                    Ok(_) => {
+                    Ok(tab_id) => {
                         self.active_space = Some(space_id.clone());
+                        if let Some(tab) =
+                            self.spaces[index].tabs.iter_mut().find(|t| t.id == tab_id)
+                            && let Some(pane) = tab.panes.get_mut(&tab.focused)
+                        {
+                            let msg = format!("\x1b[2mConnecting to {box_host}…\x1b[0m\r\n");
+                            pane.grid.advance(msg.as_bytes());
+                        }
                         if let Some(b) = self.boxes.iter_mut().find(|b| b.id == box_id) {
-                            b.status = RemoteBoxStatus::Connected;
-                            b.detail = format!("connected to {box_host}");
+                            b.status = RemoteBoxStatus::Connecting;
+                            b.detail = format!("connecting to {box_host}…");
                         }
                         self.touch();
                         Ok(Outcome::Text(space_id.0))
@@ -2986,9 +3012,12 @@ mod tests {
         assert_eq!(ws.snapshot().boxes.len(), 1);
         assert_eq!(ws.snapshot().boxes[0].status, RemoteBoxStatus::Disconnected);
 
-        // 2. Connect spawns ssh -tt -p 2222 ubuntu@10.0.0.5 and binds space
+        // 2. Connect spawns ssh -tt -o ConnectTimeout=10 -p 2222 ubuntu@10.0.0.5 and binds space
         ws.dispatch_builtin("box.connect", &[("box_id".into(), box_id.clone())])
             .expect("box.connect");
+        assert_eq!(ws.snapshot().boxes[0].status, RemoteBoxStatus::Connecting);
+        let first_pane = ws.spaces[0].tabs[0].focused.clone();
+        ws.feed(&first_pane, b"Welcome to Ubuntu\r\n");
         assert_eq!(ws.snapshot().boxes[0].status, RemoteBoxStatus::Connected);
         assert_eq!(
             ws.snapshot().spaces[0].remote_box.as_deref(),
@@ -3000,7 +3029,14 @@ mod tests {
             assert_eq!(recorded[0].program.as_deref(), Some("ssh"));
             assert_eq!(
                 recorded[0].args,
-                vec!["-tt", "-p", "2222", "ubuntu@10.0.0.5"]
+                vec![
+                    "-tt",
+                    "-o",
+                    "ConnectTimeout=10",
+                    "-p",
+                    "2222",
+                    "ubuntu@10.0.0.5"
+                ]
             );
         }
 
@@ -3105,7 +3141,17 @@ mod tests {
             assert_eq!(recorded.len(), 3);
             for spec in recorded.iter() {
                 assert_eq!(spec.program.as_deref(), Some("ssh"));
-                assert_eq!(spec.args, vec!["-tt", "-p", "2222", "ubuntu@10.0.0.5"]);
+                assert_eq!(
+                    spec.args,
+                    vec![
+                        "-tt",
+                        "-o",
+                        "ConnectTimeout=10",
+                        "-p",
+                        "2222",
+                        "ubuntu@10.0.0.5"
+                    ]
+                );
             }
         }
 

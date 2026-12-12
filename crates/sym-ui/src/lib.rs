@@ -3911,14 +3911,23 @@ impl Shell {
                                         .child(shared(bx.host.clone())),
                                 )
                                 .when(
-                                    bx.status == sym_protocol::RemoteBoxStatus::Error
-                                        && !bx.detail.is_empty(),
+                                    matches!(
+                                        bx.status,
+                                        sym_protocol::RemoteBoxStatus::Error
+                                            | sym_protocol::RemoteBoxStatus::Connecting
+                                    ) && !bx.detail.is_empty(),
                                     |col| {
+                                        let detail_color =
+                                            if bx.status == sym_protocol::RemoteBoxStatus::Error {
+                                                p.blocked
+                                            } else {
+                                                p.working
+                                            };
                                         col.child(
                                             div()
                                                 .w_full()
                                                 .text_size(px(10.5))
-                                                .text_color(rgb(p.blocked))
+                                                .text_color(rgb(detail_color))
                                                 .truncate()
                                                 .child(shared(bx.detail.clone())),
                                         )
