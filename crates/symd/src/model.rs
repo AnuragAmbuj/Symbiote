@@ -1502,12 +1502,15 @@ impl Workspace {
                     .iter()
                     .position(|b| b.id == box_id)
                     .ok_or_else(|| format!("unknown box `{box_id}`"))?;
-                self.boxes.remove(idx);
+                let removed = self.boxes.remove(idx);
                 crate::keyring::delete_password(&box_id);
-                for space in &mut self.spaces {
-                    if space.remote_box.as_deref() == Some(box_id.as_str()) {
-                        space.remote_box = None;
-                    }
+                self.close_spaces_for_box(&box_id);
+                if removed.auto_reconnect {
+                    close_ssh_control_master(
+                        &removed.host,
+                        removed.port,
+                        removed.identity_file.as_deref(),
+                    );
                 }
                 self.touch();
                 Ok(Outcome::Text(format!("removed {box_id}")))
@@ -1597,30 +1600,7 @@ impl Workspace {
                         b.auto_reconnect,
                     )
                 };
-                let mut closed_active = false;
-                let mut i = 0;
-                while i < self.spaces.len() {
-                    if self.spaces[i].remote_box.as_deref() == Some(box_id.as_str()) {
-                        let mut removed = self.spaces.remove(i);
-                        if self.active_space.as_ref() == Some(&removed.id) {
-                            closed_active = true;
-                        }
-                        for tab in &mut removed.tabs {
-                            tab.kill_all();
-                        }
-                    } else {
-                        i += 1;
-                    }
-                }
-                if closed_active {
-                    self.active_space = self.spaces.first().map(|s| s.id.clone());
-                    self.focused_pane = self
-                        .active_space
-                        .as_ref()
-                        .and_then(|sid| self.spaces.iter().find(|s| &s.id == sid))
-                        .and_then(|s| s.active_tab.as_ref().and_then(|tid| s.find_tab(tid)))
-                        .map(|t| t.focused.clone());
-                }
+                self.close_spaces_for_box(&box_id);
                 if auto_reconnect {
                     close_ssh_control_master(&box_host, box_port, box_key.as_deref());
                 }
@@ -2575,6 +2555,33 @@ impl Workspace {
             });
         } else if let Some((_, focused)) = chosen {
             self.focused_pane = Some(focused);
+        }
+    }
+
+    fn close_spaces_for_box(&mut self, box_id: &str) {
+        let mut closed_active = false;
+        let mut i = 0;
+        while i < self.spaces.len() {
+            if self.spaces[i].remote_box.as_deref() == Some(box_id) {
+                let mut removed = self.spaces.remove(i);
+                if self.active_space.as_ref() == Some(&removed.id) {
+                    closed_active = true;
+                }
+                for tab in &mut removed.tabs {
+                    tab.kill_all();
+                }
+            } else {
+                i += 1;
+            }
+        }
+        if closed_active {
+            self.active_space = self.spaces.first().map(|s| s.id.clone());
+            self.focused_pane = self
+                .active_space
+                .as_ref()
+                .and_then(|sid| self.spaces.iter().find(|s| &s.id == sid))
+                .and_then(|s| s.active_tab.as_ref().and_then(|tid| s.find_tab(tid)))
+                .map(|t| t.focused.clone());
         }
     }
 
