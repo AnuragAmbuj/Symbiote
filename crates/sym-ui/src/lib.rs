@@ -479,8 +479,9 @@ pub struct Shell {
     ui_space: Option<SpaceId>,
     ui_tab: Option<TabId>,
     ui_pane: Option<PaneId>,
-    follow_new_space: bool,
-    follow_new_tab: bool,
+    last_server_space: Option<SpaceId>,
+    last_server_tab: Option<TabId>,
+    last_server_pane: Option<PaneId>,
     last_empty_refresh_rev: u64,
 
     // Terminal grid measurements & pointer state.
@@ -544,8 +545,9 @@ impl Shell {
             ui_space: None,
             ui_tab: None,
             ui_pane: None,
-            follow_new_space: false,
-            follow_new_tab: false,
+            last_server_space: None,
+            last_server_tab: None,
+            last_server_pane: None,
             last_empty_refresh_rev: 0,
             metrics: Arc::new(Mutex::new(HashMap::new())),
             last_sent_sizes: String::new(),
@@ -576,11 +578,6 @@ impl Shell {
     }
 
     fn run_cmd(&mut self, command: &str, args: &[(&str, String)]) {
-        if command == "tab.new" {
-            self.follow_new_tab = true;
-        } else if matches!(command, "box.connect" | "space.new") {
-            self.follow_new_space = true;
-        }
         let owned = args
             .iter()
             .map(|(k, v)| ((*k).to_string(), v.clone()))
@@ -669,45 +666,49 @@ impl Shell {
         true
     }
 
-    /// Keep local viewport IDs valid when spaces/tabs/panes appear or close,
-    /// without letting background agent focus steal the user's current view.
+    /// Keep local viewport IDs in sync with server focus/create changes (from UI
+    /// or `sym` CLI) while keeping them valid if spaces/tabs/panes close.
     fn reconcile_viewport(&mut self) {
         if self.snapshot.spaces.is_empty() {
             self.ui_space = None;
             self.ui_tab = None;
             self.ui_pane = None;
+            self.last_server_space = None;
+            self.last_server_tab = None;
+            self.last_server_pane = None;
             self.daemon.set_viewport_tab(None);
             return;
         }
 
         let prev_space = self.ui_space.clone();
-        let valid_space = if self.follow_new_space
-            && let Some(server_space) = self.snapshot.active_space.as_ref()
-            && Some(server_space) != self.ui_space.as_ref()
-        {
-            Some(server_space.clone())
+        let server_space = self.snapshot.active_space.clone();
+        let server_space_changed = server_space.is_some() && server_space != self.last_server_space;
+        let valid_space = if server_space_changed {
+            server_space.clone()
         } else {
             self.ui_space
                 .as_ref()
                 .filter(|id| self.snapshot.spaces.iter().any(|s| &s.id == *id))
                 .cloned()
-                .or_else(|| self.snapshot.active_space.clone())
+                .or_else(|| server_space.clone())
                 .or_else(|| self.snapshot.spaces.first().map(|s| s.id.clone()))
         };
         self.ui_space = valid_space.clone();
+        self.last_server_space = server_space;
         if self.ui_space != prev_space {
-            self.follow_new_space = false;
             self.ui_tab = None;
+            self.ui_pane = None;
+            self.last_server_tab = None;
+            self.last_server_pane = None;
         }
 
         let prev_tab = self.ui_tab.clone();
         let space_ref = valid_space.as_ref().and_then(|id| self.snapshot.space(id));
+        let server_tab = space_ref.and_then(|s| s.active_tab.clone());
+        let server_tab_changed = server_tab.is_some() && server_tab != self.last_server_tab;
         let valid_tab = space_ref.and_then(|space| {
-            if self.follow_new_tab
-                && let Some(server_tab) = space.active_tab.as_ref()
-                && Some(server_tab) != self.ui_tab.as_ref()
-            {
-                return Some(server_tab.clone());
+            if server_tab_changed {
+                return server_tab.clone();
             }
             self.ui_tab
                 .as_ref()
@@ -717,8 +718,8 @@ impl Shell {
                 .or_else(|| space.tabs.first().map(|t| t.id.clone()))
         });
         self.ui_tab = valid_tab.clone();
+        self.last_server_tab = server_tab;
         if self.ui_tab != prev_tab {
-            self.follow_new_tab = false;
             self.last_empty_refresh_rev = 0;
             self.daemon.set_viewport_tab(valid_tab.clone());
         }
@@ -738,13 +739,22 @@ impl Shell {
             self.daemon.set_viewport_tab(valid_tab.clone());
             self.daemon.refresh_now();
         }
+        let server_pane = self.snapshot.focused_pane.clone();
+        let server_pane_changed = server_pane.is_some() && server_pane != self.last_server_pane;
         self.ui_pane = tab_ref.and_then(|tab| {
+            if server_pane_changed
+                && let Some(sp) = server_pane.as_ref()
+                && tab.panes.iter().any(|p| &p.id == sp)
+            {
+                return Some(sp.clone());
+            }
             self.ui_pane
                 .as_ref()
                 .filter(|id| tab.panes.iter().any(|p| &p.id == *id))
                 .cloned()
                 .or_else(|| Some(tab.focused.clone()))
         });
+        self.last_server_pane = server_pane;
     }
 
     fn sync_pane_sizes(&mut self) {
