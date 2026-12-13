@@ -308,9 +308,20 @@ fn fetch_agent_history(client: &mut Client, agent: &str, limit: usize) -> Vec<Ag
 
 struct Subscription {
     writer: Client,
+    reader_thread: Option<std::thread::JoinHandle<()>>,
     alive: Arc<AtomicBool>,
     /// Why the push stream ended, when the error can be classified.
     failure: Arc<Mutex<Option<RemoteFailure>>>,
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        // Finish publishing any in-flight snapshot before switching workspaces.
+        let _ = self.writer.disconnect();
+        if let Some(reader) = self.reader_thread.take() {
+            let _ = reader.join();
+        }
+    }
 }
 
 fn open_subscription(
@@ -340,7 +351,7 @@ fn open_subscription(
     let alive_flag = Arc::clone(&alive);
     let failure: Arc<Mutex<Option<RemoteFailure>>> = Arc::new(Mutex::new(None));
     let failure_slot = Arc::clone(&failure);
-    let _ = std::thread::Builder::new()
+    let reader_thread = std::thread::Builder::new()
         .name("sym-ui-push".to_string())
         .spawn(move || {
             loop {
@@ -367,9 +378,11 @@ fn open_subscription(
                     }
                 }
             }
-        });
+        })
+        .ok()?;
     Some(Subscription {
         writer,
+        reader_thread: Some(reader_thread),
         alive,
         failure,
     })
@@ -529,13 +542,16 @@ fn run_worker(rx: Receiver<WorkerMsg>, state: Arc<Mutex<DaemonState>>) {
                         WorkerMsg::Reconnect => {
                             sub = None;
                             client = None;
+                            active_tab = None;
                             last_rev = 0;
                             spawned_once = false;
                             last_reconnect = Instant::now() - RECONNECT_INTERVAL;
                             publish(&state, |s| {
-                                s.connected = false;
-                                s.status = "reconnecting…".into();
-                                s.status_is_error = false;
+                                *s = DaemonState {
+                                    seq: s.seq,
+                                    status: "reconnecting…".into(),
+                                    ..DaemonState::default()
+                                };
                             });
                         }
                         WorkerMsg::RefreshThemes => {
@@ -806,6 +822,14 @@ mod tests {
                     active_tab: Some(TabId("tab-9".into()))
                 }
             );
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            assert!(
+                read_frame(&mut stream)
+                    .expect("unsubscribe by closing the stream")
+                    .is_none()
+            );
         });
 
         let state = Arc::new(Mutex::new(DaemonState::default()));
@@ -824,7 +848,7 @@ mod tests {
         assert_eq!(state.lock().expect("lock").snapshot.revision, 2);
 
         drop(sub);
-        let _ = handle.join();
+        handle.join().expect("subscription server");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
