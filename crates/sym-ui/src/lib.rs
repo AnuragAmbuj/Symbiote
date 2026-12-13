@@ -8360,20 +8360,20 @@ mod tests {
                 "expected pane.send_keys 'enter', got {sent:?}"
             );
 
-            // 2. Keyboard shortcuts (cmd-t, cmd-d).
-            window.press("cmd-t", cx);
-            window.press("cmd-d", cx);
+            // 2. Keyboard shortcuts for a new tab and a split.
+            window.press(mod_chord!("t"), cx);
+            window.press(mod_chord!("d"), cx);
             let shortcuts = drain_invokes();
             assert!(
                 shortcuts.iter().any(|(c, _)| c == "tab.new"),
-                "expected tab.new from cmd-t, got {shortcuts:?}"
+                "expected tab.new from shortcut, got {shortcuts:?}"
             );
             assert!(
                 shortcuts
                     .iter()
                     .any(|(c, a)| c == "pane.split"
                         && a.iter().any(|(k, v)| k == "dir" && v == "right")),
-                "expected pane.split right from cmd-d, got {shortcuts:?}"
+                "expected pane.split right from shortcut, got {shortcuts:?}"
             );
 
             // 3. Titlebar button clicks (add-tab-btn, tab-t2, theme-btn, toggle-sidebar).
@@ -8396,8 +8396,8 @@ mod tests {
             );
 
             // 4. Rune-style Cmd+2 tab slot switching & Herdr Cmd+K palette.
-            window.press("cmd-2", cx);
-            window.press("cmd-k", cx);
+            window.press(mod_chord!("2"), cx);
+            window.press(mod_chord!("k"), cx);
             window.input("split down", cx);
             window.press("enter", cx);
             let slot_and_pal = drain_invokes();
@@ -8405,7 +8405,7 @@ mod tests {
                 slot_and_pal.iter().any(
                     |(c, a)| c == "tab.focus" && a.iter().any(|(k, v)| k == "tab" && v == "t2")
                 ),
-                "expected tab.focus t2 from cmd-2, got {slot_and_pal:?}"
+                "expected tab.focus t2 from shortcut, got {slot_and_pal:?}"
             );
             assert!(
                 slot_and_pal
@@ -8706,14 +8706,14 @@ mod tests {
 
         cx.update_window(win_handle, |_, window, cx| {
             // 1. Cmd-, opens Settings on Appearance; Escape closes it.
-            window.press("cmd-,", cx);
+            window.press(mod_chord!(","), cx);
         })
-        .expect("open settings via cmd-,");
+        .expect("open settings via shortcut");
 
         shell_entity.read_with(cx, |shell, _| {
             assert!(
                 shell.settings_window.is_some(),
-                "cmd-, should open settings window"
+                "settings shortcut should open settings window"
             );
             assert_eq!(shell.settings.tab, settings::SettingsTab::Appearance);
         });
@@ -8729,7 +8729,7 @@ mod tests {
 
         cx.update_window(win_handle, |_, window, cx| {
             // 2. Command Palette "Settings…" opens Settings.
-            window.press("cmd-k", cx);
+            window.press(mod_chord!("k"), cx);
             window.input("settings", cx);
             window.press("enter", cx);
         })

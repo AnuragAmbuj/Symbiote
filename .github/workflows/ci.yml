@@ -65,6 +65,11 @@ jobs:
         if: runner.os == 'Linux'
         run: xvfb-run -a cargo test --workspace --locked
 
+      - name: Verify SSH Unix-socket forwarding
+        env:
+          REQUIRE_SSH_TUNNEL: "1"
+        run: ./scripts/test-ssh-tunnel.sh
+
       - name: Validate agent hooks
         run: |
           bash -n hooks/*.sh

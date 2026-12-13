@@ -75,6 +75,12 @@ cd Symbiote
 cargo build --workspace --release
 ```
 
+To verify a checkout locally, run `./scripts/ci-local.sh` on the host or
+`./scripts/ci-local.sh --docker` for Ubuntu 24.04. Docker downloads the build
+dependencies and tests a copy of the sources in a disposable container.
+The checks include a private SSH tunnel, headless rendering, and a package
+smoke test. Run the native command on a Mac to verify the macOS bundle.
+
 The executables are `target/release/sym-ui`, `target/release/symd`, and `target/release/sym`. To assemble a local app or tarball:
 
 ```sh
