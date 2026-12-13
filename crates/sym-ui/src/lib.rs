@@ -552,6 +552,7 @@ pub struct Shell {
     status_is_error: bool,
     settings_status_pending: bool,
     sidebar_open: bool,
+    last_window_title: String,
     agents_by_priority: bool,
     agent_setup_prompt: bool,
     attention_open: bool,
@@ -629,6 +630,7 @@ impl Shell {
             status_is_error: false,
             settings_status_pending: false,
             sidebar_open: true,
+            last_window_title: String::new(),
             agents_by_priority: true,
             agent_setup_prompt: agent_setup::should_prompt_setup(&agent_setup::home_dir()),
             attention_open: false,
@@ -3556,43 +3558,41 @@ impl Shell {
             .pr(px(10.0))
             .gap(px(4.0))
             .when(!collapsed, |el| {
-                el.child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .flex_1()
-                        .items_center()
-                        .gap(px(8.0))
-                        .min_w_0()
-                        .child(app_mark(20.0))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .flex_1()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .text_size(px(13.0))
-                                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                        .text_color(rgb(p.foreground))
-                                        .truncate()
-                                        .child(shared(brand_title)),
-                                )
-                                .when(!mac_inset, |col| {
-                                    col.when_some(brand_subtitle, |col, sub| {
-                                        col.child(
-                                            div()
-                                                .text_size(px(10.5))
-                                                .text_color(rgb(p.dim))
-                                                .truncate()
-                                                .child(shared(sub)),
-                                        )
-                                    })
-                                }),
-                        ),
-                )
-                .when(!mac_inset, |el| {
+                let title = div()
+                    .flex()
+                    .flex_row()
+                    .flex_1()
+                    .items_center()
+                    .gap(px(8.0))
+                    .min_w_0()
+                    .child(app_mark(20.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(p.foreground))
+                                    .truncate()
+                                    .child(shared(brand_title)),
+                            )
+                            .when(!mac_inset, |col| {
+                                col.when_some(brand_subtitle, |col, sub| {
+                                    col.child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .text_color(rgb(p.dim))
+                                            .truncate()
+                                            .child(shared(sub)),
+                                    )
+                                })
+                            }),
+                    );
+                el.when(!mac_inset, |el| {
                     el.child(
                         div()
                             .id("linux-menu-btn")
@@ -3622,6 +3622,7 @@ impl Shell {
                             .child(icon(MENU, 14.0, p.muted)),
                     )
                 })
+                .child(title)
                 .child(
                     accessible_toolbar_button(
                         div()
@@ -5863,14 +5864,20 @@ impl Shell {
             .into_any_element()
     }
 
+    fn space_title(&self) -> &str {
+        self.active_space()
+            .map(|space| space.name.as_str())
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or("Symbiote")
+    }
+
     fn dynamic_brand_header(&self) -> (String, Option<String>) {
+        let title = self.space_title().to_owned();
+        if cfg!(target_os = "linux") {
+            return (title, None);
+        }
         let Some(space) = self.active_space() else {
-            return ("Symbiote".to_string(), None);
-        };
-        let title = if space.name.trim().is_empty() {
-            "Symbiote".to_string()
-        } else {
-            space.name.clone()
+            return (title, None);
         };
         let subtitle = if let Some(box_id) = space.remote_box.as_deref() {
             self.snapshot
@@ -7074,6 +7081,10 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.last_window_title != self.space_title() {
+            self.last_window_title = self.space_title().to_owned();
+            window.set_window_title(&self.last_window_title);
+        }
         let theme = &self.snapshot.theme;
         let ui_font = resolve_ui_font(&theme.fonts.ui, window.text_system());
         let p = UiPalette::from_theme(theme);
@@ -9320,7 +9331,11 @@ mod tests {
         shell_entity.update(cx, |shell, _| {
             let (title, sub) = shell.dynamic_brand_header();
             assert_eq!(title, "symbiote-core");
-            assert_eq!(sub.as_deref(), Some("mainline"));
+            if cfg!(target_os = "linux") {
+                assert!(sub.is_none());
+            } else {
+                assert_eq!(sub.as_deref(), Some("mainline"));
+            }
             assert!(shell.has_modal_open());
             assert!(shell.dismiss_modal_on_close());
             assert!(!shell.app_menu_open);

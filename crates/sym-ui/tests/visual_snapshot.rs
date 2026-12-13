@@ -646,6 +646,7 @@ scrollback = 10000
 
         let mut remote_snapshot = snapshot.clone();
         remote_snapshot.spaces[0].remote_box = Some("b1".into());
+        remote_snapshot.spaces[0].name = "Build workspace".into();
 
         for (gallery_snapshot, name) in [
             (split_snapshot, "20-workspace-split"),
