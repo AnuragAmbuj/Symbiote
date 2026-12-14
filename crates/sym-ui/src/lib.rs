@@ -437,6 +437,30 @@ struct DividerDrag {
     container_span: f32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SidebarSplit {
+    SpacesAgents,
+    AgentsBoxes,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SidebarDrag {
+    split: SidebarSplit,
+    start_y: f32,
+    spaces_height: f32,
+    agents_height: f32,
+    boxes_height: f32,
+}
+
+/// Section heights measured during the last sidebar prepaint, so a drag starts
+/// from the real rendered sizes rather than a guess.
+#[derive(Clone, Copy, Debug, Default)]
+struct SidebarGeometry {
+    spaces_height: f32,
+    agents_height: f32,
+    boxes_height: f32,
+}
+
 #[derive(Clone, Debug)]
 struct DraggedTab {
     space_id: SpaceId,
@@ -581,6 +605,10 @@ pub struct Shell {
     last_mouse_cell: Option<(PaneId, mouse::MouseAction, usize, usize)>,
     scroll_accum: HashMap<PaneId, f32>,
     divider_drag: Option<DividerDrag>,
+    sidebar_drag: Option<SidebarDrag>,
+    sidebar_spaces_height: Option<f32>,
+    sidebar_boxes_height: Option<f32>,
+    sidebar_geometry: Arc<Mutex<SidebarGeometry>>,
     hovered_pane: Option<PaneId>,
     window_drag_pending: bool,
 
@@ -655,6 +683,10 @@ impl Shell {
             last_mouse_cell: None,
             scroll_accum: HashMap::new(),
             divider_drag: None,
+            sidebar_drag: None,
+            sidebar_spaces_height: None,
+            sidebar_boxes_height: None,
+            sidebar_geometry: Arc::new(Mutex::new(SidebarGeometry::default())),
             hovered_pane: None,
             window_drag_pending: false,
             settings,
@@ -2424,18 +2456,182 @@ fn agent_color(pane: &PaneSnapshot, theme: &Theme) -> u32 {
     }
 }
 
-fn working_neon_border<T: gpui_kit::Styled>(el: T, phase: u8, color: u32) -> T {
-    let t = (phase as f32 / 12.0) * std::f32::consts::TAU;
-    let wave = 0.5 - 0.5 * t.cos();
-    el.border_1()
-        .border_color(hsla_u32(color, 0.25 + 0.50 * wave))
-        .shadow(vec![gpui_kit::BoxShadow {
-            color: hsla_u32(color, 0.08 + 0.16 * wave),
-            offset: point(px(0.0), px(0.0)),
-            blur_radius: px(6.0 + 6.0 * wave),
-            spread_radius: px(0.0),
-            inset: false,
-        }])
+/// A short comet of accent color that travels around a working pane's border.
+///
+/// The animation is drawn in an overlay canvas instead of changing the
+/// element's fill or shadow, so only the border moves.
+fn working_neon_border<T: gpui_kit::Styled + gpui_kit::ParentElement>(
+    el: T,
+    phase: u8,
+    color: u32,
+    radius: f32,
+) -> T {
+    el.relative()
+        .border_1()
+        .border_color(hsla_u32(color, 0.24))
+        .child(working_border_segment(phase, color, radius))
+}
+
+fn working_border_segment(phase: u8, color: u32, radius: f32) -> impl IntoElement {
+    gpui_kit::canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            paint_working_border_segment(bounds, phase, color, radius, window)
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
+/// Point at `distance` along a rounded rectangle perimeter, measured clockwise
+/// from just after the top-left corner.
+fn rounded_rect_perimeter_point(w: f32, h: f32, r: f32, distance: f32) -> (f32, f32) {
+    let top = (w - 2.0 * r).max(0.0);
+    let side = (h - 2.0 * r).max(0.0);
+    let arc = std::f32::consts::FRAC_PI_2 * r;
+    let perimeter = 2.0 * top + 2.0 * side + 4.0 * arc;
+    if perimeter <= 0.0 {
+        return (0.0, 0.0);
+    }
+    let mut d = distance.rem_euclid(perimeter);
+
+    if d <= top {
+        return (r + d, 0.0);
+    }
+    d -= top;
+
+    let arc_point = |cx: f32, cy: f32, start: f32, traveled: f32| {
+        let angle = start + traveled / r;
+        (cx + r * angle.cos(), cy + r * angle.sin())
+    };
+
+    if r > 0.0 && d <= arc {
+        return arc_point(w - r, r, -std::f32::consts::FRAC_PI_2, d);
+    }
+    d -= arc;
+
+    if d <= side {
+        return (w, r + d);
+    }
+    d -= side;
+
+    if r > 0.0 && d <= arc {
+        return arc_point(w - r, h - r, 0.0, d);
+    }
+    d -= arc;
+
+    if d <= top {
+        return (w - r - d, h);
+    }
+    d -= top;
+
+    if r > 0.0 && d <= arc {
+        return arc_point(r, h - r, std::f32::consts::FRAC_PI_2, d);
+    }
+    d -= arc;
+
+    if d <= side {
+        return (0.0, h - r - d);
+    }
+    d -= side;
+
+    if r > 0.0 {
+        let (x, y) = arc_point(r, r, std::f32::consts::PI, d);
+        return (x, y);
+    }
+    (0.0, 0.0)
+}
+
+fn paint_working_border_segment(
+    bounds: Bounds<Pixels>,
+    phase: u8,
+    color: u32,
+    radius: f32,
+    window: &mut Window,
+) {
+    let width: f32 = bounds.size.width.into();
+    let height: f32 = bounds.size.height.into();
+    let inset = 4.0;
+    let w = width - inset * 2.0;
+    let h = height - inset * 2.0;
+    if w <= 4.0 || h <= 4.0 {
+        return;
+    }
+    let r = radius.clamp(0.0, w.min(h) / 2.0);
+    let top = (w - 2.0 * r).max(0.0);
+    let side = (h - 2.0 * r).max(0.0);
+    let perimeter = 2.0 * top + 2.0 * side + std::f32::consts::TAU * r;
+    if perimeter <= 0.0 {
+        return;
+    }
+
+    let start = (phase as f32 / 12.0) * perimeter;
+    let length = (perimeter * 0.18).clamp(28.0, 220.0);
+    let steps = ((length / 1.5).ceil() as usize).clamp(12, 180);
+
+    let origin_x: f32 = bounds.origin.x.into();
+    let origin_y: f32 = bounds.origin.y.into();
+    let mut glow = gpui_kit::PathBuilder::stroke(px(7.0));
+    let mut core = gpui_kit::PathBuilder::stroke(px(2.0));
+    for i in 0..=steps {
+        let d = start + length * i as f32 / steps as f32;
+        let (x, y) = rounded_rect_perimeter_point(w, h, r, d);
+        let p = point(px(origin_x + inset + x), px(origin_y + inset + y));
+        if i == 0 {
+            glow.move_to(p);
+            core.move_to(p);
+        } else {
+            glow.line_to(p);
+            core.line_to(p);
+        }
+    }
+    if let Ok(path) = glow.build() {
+        window.paint_path(path, hsla_u32(color, 0.18));
+    }
+    if let Ok(path) = core.build() {
+        window.paint_path(path, hsla_u32(color, 0.95));
+    }
+}
+
+/// OpenCode-style braille spinner used on tabs with a working agent.
+const WORKING_SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+fn working_spinner(phase: u8) -> &'static str {
+    WORKING_SPINNER[phase as usize % WORKING_SPINNER.len()]
+}
+
+/// A compact, self-contained working indicator for a pane's top bar.
+///
+/// Keeping it inside the header avoids a second full-width line under the
+/// header and keeps the only horizontal rule the header's own hairline.
+fn render_working_progress_indicator(phase: u8, color: u32) -> Div {
+    const WIDTH: f32 = 44.0;
+    const SEGMENT: f32 = 12.0;
+    let travel = WIDTH - SEGMENT;
+    let step = phase % 24;
+    let fraction = if step <= 12 {
+        step as f32 / 12.0
+    } else {
+        (24 - step) as f32 / 12.0
+    };
+    div()
+        .w(px(WIDTH))
+        .h(px(3.0))
+        .flex_shrink_0()
+        .rounded_full()
+        .bg(hsla_u32(color, 0.18))
+        .overflow_hidden()
+        .relative()
+        .child(
+            div()
+                .absolute()
+                .top(px(0.0))
+                .left(px(travel * fraction))
+                .w(px(SEGMENT))
+                .h_full()
+                .rounded_full()
+                .bg(rgb(color)),
+        )
 }
 
 impl Shell {
@@ -2486,7 +2682,7 @@ impl Shell {
             .flex_row()
             .flex_1()
             .items_center()
-            .gap(px(5.0))
+            .gap(px(8.0))
             .min_w_0()
             .overflow_x_scroll()
             .when(!self.sidebar_open, |row| {
@@ -2558,13 +2754,12 @@ impl Shell {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .h(px(26.0))
-                    .px(px(10.0))
-                    .gap(px(5.5))
-                    .rounded_full()
-                    .bg(rgb(g_color))
+                    .h(px(30.0))
+                    .px(px(6.0))
+                    .gap(px(6.0))
+                    .rounded(px(6.0))
                     .cursor_pointer()
-                    .hover(|s| s.opacity(0.9))
+                    .hover(|s| s.bg(rgb(p.hover)))
                     .on_mouse_down(MouseButton::Left, |_, window, _| {
                         window.prevent_default();
                     })
@@ -2607,9 +2802,17 @@ impl Shell {
                     }))
                     .child(
                         div()
-                            .text_size(px(12.5))
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .text_color(rgb(pill_fg))
+                            .w(px(6.0))
+                            .h(px(6.0))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .bg(rgb(g_color)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                            .text_color(rgb(p.muted))
                             .whitespace_nowrap()
                             .child(shared(group.title.clone())),
                     );
@@ -2619,16 +2822,16 @@ impl Shell {
                         div()
                             .px(px(5.0))
                             .py(px(0.5))
-                            .rounded_full()
-                            .bg(hsla_u32(pill_fg, 0.2))
-                            .text_size(px(11.0))
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .text_color(rgb(pill_fg))
+                            .rounded(px(4.0))
+                            .bg(hsla_u32(g_color, 0.18))
+                            .text_size(px(10.5))
+                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                            .text_color(rgb(g_color))
                             .child(shared(member_count.to_string())),
                     );
                 }
 
-                pill = pill.child(icon(chevron_icon, 11.0, pill_fg));
+                pill = pill.child(icon(chevron_icon, 11.0, p.dim));
 
                 let pill = pill.test_observed();
 
@@ -2644,16 +2847,7 @@ impl Shell {
                     .filter(|(_, tab)| !group.collapsed || self.ui_tab.as_ref() == Some(&tab.id))
                     .collect();
 
-                for (vis_idx, (tab_idx, tab)) in visible_members.iter().enumerate() {
-                    if vis_idx > 0 {
-                        group_row = group_row.child(
-                            div()
-                                .w(px(1.0))
-                                .h(px(14.0))
-                                .flex_shrink_0()
-                                .bg(hsla_u32(g_color, 0.28)),
-                        );
-                    }
+                for (tab_idx, tab) in visible_members.iter() {
                     group_row = group_row.child(self.render_tab_chip(
                         space,
                         *tab_idx,
@@ -2669,10 +2863,9 @@ impl Shell {
                     .flex_row()
                     .items_center()
                     .flex_shrink_0()
-                    .h(px(32.0))
-                    .px(px(3.0))
-                    .rounded_full()
-                    .bg(rgb(p.tab_track))
+                    .h(px(34.0))
+                    .px(px(2.0))
+                    .gap(px(4.0))
                     .drag_over::<DraggedTab>(move |style, _, _, _| {
                         style.bg(hsla_u32(g_color, 0.25))
                     })
@@ -2739,22 +2932,11 @@ impl Shell {
                     .flex_row()
                     .items_center()
                     .flex_shrink_0()
-                    .h(px(32.0))
-                    .px(px(3.0))
-                    .gap(px(2.0))
-                    .rounded_full()
-                    .bg(rgb(p.tab_track));
+                    .h(px(34.0))
+                    .px(px(2.0))
+                    .gap(px(4.0));
 
-                for (pos, (tab_idx, tab)) in ungrouped.iter().enumerate() {
-                    if pos > 0 {
-                        ungrouped_track = ungrouped_track.child(
-                            div()
-                                .w(px(1.0))
-                                .h(px(14.0))
-                                .flex_shrink_0()
-                                .bg(hsla_u32(p.border, 0.55)),
-                        );
-                    }
+                for (tab_idx, tab) in ungrouped.iter() {
                     ungrouped_track =
                         ungrouped_track.child(self.render_tab_chip(space, *tab_idx, tab, None, cx));
                 }
@@ -3053,12 +3235,14 @@ impl Shell {
             .flex_row()
             .items_center()
             .justify_between()
-            .h(px(46.0))
+            .h(px(44.0))
             .w_full()
             .flex_shrink_0()
-            .px(px(10.0))
+            .px(px(8.0))
             .gap(px(4.0))
             .bg(rgb(p.chrome))
+            .border_b_1()
+            .border_color(hsla_u32(p.border, 0.55))
             .when(window.is_fullscreen(), |el| el.pl(px(12.0)))
             .child(tabs_row)
             .child(right_controls);
@@ -3101,13 +3285,6 @@ impl Shell {
         let tab_title_init = tab.title.clone();
         let tab_id_close = tab.id.clone();
 
-        let focused_branch = tab
-            .panes
-            .iter()
-            .find(|p| p.id == tab.focused)
-            .and_then(|p| p.git_branch.as_deref())
-            .filter(|b| !b.is_empty())
-            .map(str::to_string);
         let title = if tab.zoomed.is_some() {
             format!("{} Z", tab.title)
         } else {
@@ -3127,22 +3304,18 @@ impl Shell {
             .flex_row()
             .items_center()
             .flex_shrink_0()
-            .gap(px(6.5))
-            .h(px(26.0))
-            .px(px(12.0))
-            .rounded_full()
+            .gap(px(6.0))
+            .h(px(30.0))
+            .px(px(10.0))
+            .rounded(px(8.0))
             .text_size(px(12.5))
             .when(active, |d| {
-                d.font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                d.font_weight(gpui_kit::FontWeight::MEDIUM)
                     .bg(rgb(p.tab_active))
-                    .border_1()
-                    .border_color(hsla_u32(p.border, 0.70))
                     .text_color(rgb(p.foreground))
             })
             .when(!active, |d| {
-                d.border_1()
-                    .border_color(hsla_u32(p.chrome, 0.0))
-                    .bg(hsla_u32(p.chrome, 0.0))
+                d.bg(hsla_u32(p.chrome, 0.0))
                     .text_color(rgb(p.muted))
                     .hover(|s| s.bg(rgb(p.hover)).text_color(rgb(p.foreground)))
             })
@@ -3208,19 +3381,7 @@ impl Shell {
                 14.5,
                 group_color.unwrap_or(if active { p.accent } else { p.dim }),
             ))
-            .child(div().max_w(px(150.0)).truncate().child(shared(title)));
-
-        if let Some(branch) = focused_branch {
-            chip = chip.child(
-                div()
-                    .max_w(px(80.0))
-                    .truncate()
-                    .text_size(px(11.5))
-                    .font_weight(gpui_kit::FontWeight::MEDIUM)
-                    .text_color(rgb(if active { p.muted } else { p.dim }))
-                    .child(shared(branch)),
-            );
-        }
+            .child(div().max_w(px(220.0)).truncate().child(shared(title)));
 
         if needs_you {
             chip = chip.child(
@@ -3233,7 +3394,18 @@ impl Shell {
         } else if has_done {
             chip = chip.child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(rgb(p.done)));
         } else if is_working {
-            chip = chip.child(icon(AGENT_WORKING, 11.5, p.working));
+            chip = chip.child(
+                div()
+                    .w(px(13.0))
+                    .h(px(14.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(11.5))
+                    .text_color(rgb(p.working))
+                    .child(shared(working_spinner(self.progress_phase))),
+            );
         }
 
         if space.tabs.len() > 1 && active {
@@ -3534,7 +3706,7 @@ impl Shell {
                 44.0
             }
         } else {
-            268.0
+            252.0
         };
 
         // 1. Brand header (46px high, window-drag enabled, macOS traffic lights space).
@@ -3545,7 +3717,7 @@ impl Shell {
             .flex()
             .flex_row()
             .items_center()
-            .h(px(46.0))
+            .h(px(44.0))
             .flex_shrink_0()
             .bg(rgb(p.chrome))
             .pl(px(if collapsed {
@@ -3833,11 +4005,11 @@ impl Shell {
                 .flex()
                 .flex_row()
                 .items_center()
-                .h(px(30.0))
+                .h(px(29.0))
                 .flex_shrink_0()
                 .px(px(8.0))
                 .gap(px(9.0))
-                .rounded(px(8.0))
+                .rounded(px(6.0))
                 .bg(if active {
                     hsla_u32(p.selected, 1.0)
                 } else {
@@ -3986,26 +4158,30 @@ impl Shell {
         let spaces_section = div()
             .flex()
             .flex_col()
-            .flex_1()
             .min_h(px(90.0))
+            .when_some(self.sidebar_spaces_height, |el, height| {
+                el.h(px(height)).flex_shrink_0()
+            })
+            .when(self.sidebar_spaces_height.is_none(), |el| el.flex_1())
             .bg(rgb(p.chrome))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .h(px(31.0))
+                    .h(px(30.0))
                     .flex_shrink_0()
-                    .pl(px(if collapsed { 0.0 } else { 16.0 }))
-                    .pr(px(if collapsed { 0.0 } else { 10.0 }))
+                    .pl(px(if collapsed { 0.0 } else { 14.0 }))
+                    .pr(px(if collapsed { 0.0 } else { 8.0 }))
                     .when(collapsed, |el| el.justify_center())
                     .when(!collapsed, |el| el.justify_between())
                     .when(!collapsed, |el| {
                         el.child(
                             div()
-                                .text_size(px(11.5))
+                                .text_size(px(10.5))
+                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                                 .text_color(rgb(p.dim))
-                                .child(shared("Spaces")),
+                                .child(shared("SPACES")),
                         )
                     })
                     .child(
@@ -4026,7 +4202,7 @@ impl Shell {
                             .child(icon(PLUS, 14.0, p.dim)),
                     ),
             )
-            .child(spaces_list);
+            .child(spaces_list.test_observed());
 
         // 3. Agents block (bottom weight 1, priority or grouped by space).
         let mut all_panes: Vec<(String, String, PaneSnapshot)> = Vec::new();
@@ -4180,7 +4356,7 @@ impl Shell {
                             hsla_u32(p.chrome, 0.0)
                         })
                         .when(pane.agent == AgentState::Working, |card| {
-                            working_neon_border(card, self.progress_phase, p.working)
+                            working_neon_border(card, self.progress_phase, p.working, 8.0)
                         })
                         .hover(|s| s.bg(rgb(p.hover)))
                         .cursor_pointer()
@@ -4341,17 +4517,17 @@ impl Shell {
                         .flex_row()
                         .items_center()
                         .justify_between()
-                        .px(px(16.0))
-                        .h(px(41.0))
-                        .pt(px(14.0))
-                        .pb(px(5.0))
+                        .px(px(14.0))
+                        .h(px(32.0))
+                        .pt(px(8.0))
+                        .pb(px(4.0))
                         .flex_shrink_0()
                         .child(
                             div()
-                                .text_size(px(11.5))
-                                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                .text_size(px(10.5))
+                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                                 .text_color(rgb(p.dim))
-                                .child(shared("Agents")),
+                                .child(shared("AGENTS")),
                         )
                         .child(
                             div()
@@ -4409,208 +4585,219 @@ impl Shell {
             });
 
         // 3b. Remote Boxes section.
-        let boxes_section = div().when(!collapsed, |el| {
-            let mut rows = div().flex().flex_col().gap(px(1.0));
-            for bx in &self.snapshot.boxes {
-                let dot_color = match bx.status {
-                    sym_protocol::RemoteBoxStatus::Connected => 0x22c55e,
-                    sym_protocol::RemoteBoxStatus::Connecting => 0xf59e0b,
-                    sym_protocol::RemoteBoxStatus::Disconnected => p.dim,
-                    sym_protocol::RemoteBoxStatus::Error => 0xef4444,
-                };
-                let box_id_click = bx.id.clone();
-                let box_id_ctx = bx.id.clone();
-                rows = rows.child(
-                    div()
-                        .id(SharedString::from(format!("box-row-{}", bx.id)))
-                        .flex()
-                        .flex_row()
-                        .items_start()
-                        .min_h(px(28.0))
-                        .flex_shrink_0()
-                        .px(px(8.0))
-                        .py(px(4.0))
-                        .gap(px(7.0))
-                        .rounded(px(6.0))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgb(p.hover)))
-                        .tooltip({
-                            let tip = if bx.detail.is_empty() {
-                                format!("{} ({})", bx.name, bx.host)
-                            } else {
-                                format!("{} ({}) — {}", bx.name, bx.host, bx.detail)
-                            };
-                            move |window, cx| Tooltip::new(tip.clone()).build(window, cx)
-                        })
-                        .on_mouse_down(
-                            MouseButton::Right,
-                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                                cx.stop_propagation();
-                                this.open_context_menu(
-                                    menus::MenuTarget::RemoteBox(box_id_ctx.clone()),
-                                    event.position,
-                                );
+        let boxes_height = self.sidebar_boxes_height;
+        let boxes_section = div()
+            .when_some(boxes_height, |el, height| el.h(px(height)))
+            .when(!collapsed, |el| {
+                let boxes_fixed = boxes_height.is_some();
+                let mut rows = div()
+                    .id("boxes-scroll")
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.0))
+                    .when(boxes_fixed, |el| el.flex_1().min_h_0().overflow_y_scroll());
+                for bx in &self.snapshot.boxes {
+                    let dot_color = match bx.status {
+                        sym_protocol::RemoteBoxStatus::Connected => 0x22c55e,
+                        sym_protocol::RemoteBoxStatus::Connecting => 0xf59e0b,
+                        sym_protocol::RemoteBoxStatus::Disconnected => p.dim,
+                        sym_protocol::RemoteBoxStatus::Error => 0xef4444,
+                    };
+                    let box_id_click = bx.id.clone();
+                    let box_id_ctx = bx.id.clone();
+                    rows = rows.child(
+                        div()
+                            .id(SharedString::from(format!("box-row-{}", bx.id)))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .min_h(px(28.0))
+                            .flex_shrink_0()
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .gap(px(7.0))
+                            .rounded(px(6.0))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(p.hover)))
+                            .tooltip({
+                                let tip = if bx.detail.is_empty() {
+                                    format!("{} ({})", bx.name, bx.host)
+                                } else {
+                                    format!("{} ({}) — {}", bx.name, bx.host, bx.detail)
+                                };
+                                move |window, cx| Tooltip::new(tip.clone()).build(window, cx)
+                            })
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.open_context_menu(
+                                        menus::MenuTarget::RemoteBox(box_id_ctx.clone()),
+                                        event.position,
+                                    );
+                                    cx.notify();
+                                }),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.run_cmd("box.connect", &[("box_id", box_id_click.clone())]);
                                 cx.notify();
-                            }),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.run_cmd("box.connect", &[("box_id", box_id_click.clone())]);
-                            cx.notify();
-                        }))
-                        .child(
-                            div()
-                                .w(px(7.0))
-                                .h(px(7.0))
-                                .rounded_full()
-                                .flex_shrink_0()
-                                .bg(rgb(dot_color)),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                .text_color(rgb(p.foreground))
-                                .flex_shrink_0()
-                                .child(shared(bx.name.clone())),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .text_size(px(11.0))
-                                        .text_color(rgb(p.dim))
-                                        .truncate()
-                                        .child(shared(bx.host.clone())),
-                                )
-                                .when(
-                                    matches!(
-                                        bx.status,
-                                        sym_protocol::RemoteBoxStatus::Error
-                                            | sym_protocol::RemoteBoxStatus::Connecting
-                                    ) && !bx.detail.is_empty(),
-                                    |col| {
-                                        let detail_color =
-                                            if bx.status == sym_protocol::RemoteBoxStatus::Error {
+                            }))
+                            .child(
+                                div()
+                                    .w(px(7.0))
+                                    .h(px(7.0))
+                                    .rounded_full()
+                                    .flex_shrink_0()
+                                    .bg(rgb(dot_color)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                    .text_color(rgb(p.foreground))
+                                    .flex_shrink_0()
+                                    .child(shared(bx.name.clone())),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .text_size(px(11.0))
+                                            .text_color(rgb(p.dim))
+                                            .truncate()
+                                            .child(shared(bx.host.clone())),
+                                    )
+                                    .when(
+                                        matches!(
+                                            bx.status,
+                                            sym_protocol::RemoteBoxStatus::Error
+                                                | sym_protocol::RemoteBoxStatus::Connecting
+                                        ) && !bx.detail.is_empty(),
+                                        |col| {
+                                            let detail_color = if bx.status
+                                                == sym_protocol::RemoteBoxStatus::Error
+                                            {
                                                 p.blocked
                                             } else {
                                                 p.working
                                             };
-                                        col.child(
-                                            div()
-                                                .w_full()
-                                                .text_size(px(10.5))
-                                                .text_color(rgb(detail_color))
-                                                .whitespace_normal()
-                                                .child(shared(bx.detail.clone())),
-                                        )
-                                    },
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_size(px(10.5))
-                                .text_color(rgb(dot_color))
-                                .child(shared(format!("{:?}", bx.status))),
-                        ),
-                );
-            }
+                                            col.child(
+                                                div()
+                                                    .w_full()
+                                                    .text_size(px(10.5))
+                                                    .text_color(rgb(detail_color))
+                                                    .whitespace_normal()
+                                                    .child(shared(bx.detail.clone())),
+                                            )
+                                        },
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(10.5))
+                                    .text_color(rgb(dot_color))
+                                    .child(shared(format!("{:?}", bx.status))),
+                            ),
+                    );
+                }
 
-            if self.snapshot.boxes.is_empty() {
-                rows = rows.child(
-                    div()
-                        .mt(px(4.0))
-                        .p(px(10.0))
-                        .rounded(px(8.0))
-                        .bg(rgb(p.raised))
-                        .border_1()
-                        .border_color(rgb(p.border))
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                .text_color(rgb(p.foreground))
-                                .child(shared("No remote boxes")),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(rgb(p.dim))
-                                .child(shared("Add an SSH host to run spaces remotely.")),
-                        )
-                        .child(
-                            div()
-                                .id("empty-add-box-btn")
-                                .mt(px(2.0))
-                                .px(px(10.0))
-                                .py(px(5.0))
-                                .rounded(px(6.0))
-                                .bg(hsla_u32(p.accent, 0.16))
-                                .border_1()
-                                .border_color(hsla_u32(p.accent, 0.35))
-                                .text_size(px(11.5))
-                                .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                .text_color(rgb(p.foreground))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(hsla_u32(p.accent, 0.24)))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.open_remote_box_dialog();
-                                    cx.notify();
-                                }))
-                                .child(shared("Add Remote Box")),
-                        ),
-                );
-            }
+                if self.snapshot.boxes.is_empty() {
+                    rows = rows.child(
+                        div()
+                            .mt(px(4.0))
+                            .p(px(10.0))
+                            .rounded(px(8.0))
+                            .bg(rgb(p.raised))
+                            .border_1()
+                            .border_color(rgb(p.border))
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(p.foreground))
+                                    .child(shared("No remote boxes")),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(p.dim))
+                                    .child(shared("Add an SSH host to run spaces remotely.")),
+                            )
+                            .child(
+                                div()
+                                    .id("empty-add-box-btn")
+                                    .mt(px(2.0))
+                                    .px(px(10.0))
+                                    .py(px(5.0))
+                                    .rounded(px(6.0))
+                                    .bg(hsla_u32(p.accent, 0.16))
+                                    .border_1()
+                                    .border_color(hsla_u32(p.accent, 0.35))
+                                    .text_size(px(11.5))
+                                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                    .text_color(rgb(p.foreground))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(hsla_u32(p.accent, 0.24)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_remote_box_dialog();
+                                        cx.notify();
+                                    }))
+                                    .child(shared("Add Remote Box")),
+                            ),
+                    );
+                }
 
-            el.flex()
-                .flex_col()
-                .flex_shrink_0()
-                .px(px(8.0))
-                .pb(px(8.0))
-                .gap(px(2.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .h(px(22.0))
-                        .px(px(8.0))
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_size(px(10.5))
-                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                .text_color(rgb(p.dim))
-                                .child(shared("REMOTE BOXES")),
-                        )
-                        .child(
-                            div()
-                                .id("add-box-btn")
-                                .w(px(20.0))
-                                .h(px(20.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(px(4.0))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(rgb(p.hover)))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.open_remote_box_dialog();
-                                    cx.notify();
-                                }))
-                                .child(icon(PLUS, 12.0, p.dim)),
-                        ),
-                )
-                .child(rows)
-        });
+                el.flex()
+                    .flex_col()
+                    .flex_shrink_0()
+                    .px(px(8.0))
+                    .pb(px(8.0))
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .h(px(22.0))
+                            .px(px(8.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_size(px(10.5))
+                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(p.dim))
+                                    .child(shared("REMOTE BOXES")),
+                            )
+                            .child(
+                                div()
+                                    .id("add-box-btn")
+                                    .w(px(20.0))
+                                    .h(px(20.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(4.0))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(rgb(p.hover)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_remote_box_dialog();
+                                        cx.notify();
+                                    }))
+                                    .child(icon(PLUS, 12.0, p.dim)),
+                            ),
+                    )
+                    .child(rows)
+                    .when(boxes_fixed, |el| el.min_h_0())
+            });
 
         // 4. Footer icon-first action bar.
         let footer = div()
@@ -4740,6 +4927,75 @@ impl Shell {
                 .test_observed(),
             );
 
+        let spaces_divider = div()
+            .id("sidebar-divider-spaces")
+            .h(px(6.0))
+            .w_full()
+            .flex_shrink_0()
+            .cursor_row_resize()
+            .hover(|s| s.bg(hsla_u32(p.accent, 0.35)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    let geometry = *this.sidebar_geometry.lock().unwrap();
+                    this.sidebar_drag = Some(SidebarDrag {
+                        split: SidebarSplit::SpacesAgents,
+                        start_y: event.position.y.into(),
+                        spaces_height: geometry.spaces_height,
+                        agents_height: geometry.agents_height,
+                        boxes_height: geometry.boxes_height,
+                    });
+                    cx.notify();
+                }),
+            )
+            .test_observed();
+
+        let boxes_divider = div()
+            .id("sidebar-divider-boxes")
+            .h(px(6.0))
+            .w_full()
+            .flex_shrink_0()
+            .cursor_row_resize()
+            .hover(|s| s.bg(hsla_u32(p.accent, 0.35)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    let geometry = *this.sidebar_geometry.lock().unwrap();
+                    this.sidebar_drag = Some(SidebarDrag {
+                        split: SidebarSplit::AgentsBoxes,
+                        start_y: event.position.y.into(),
+                        spaces_height: geometry.spaces_height,
+                        agents_height: geometry.agents_height,
+                        boxes_height: geometry.boxes_height,
+                    });
+                    cx.notify();
+                }),
+            )
+            .test_observed();
+
+        let mut sections = div().flex().flex_col().flex_1().min_h_0();
+        sections = sections.child(spaces_section);
+        if !collapsed {
+            sections = sections
+                .child(spaces_divider)
+                .child(agents_section)
+                .child(boxes_divider)
+                .child(boxes_section);
+        } else {
+            sections = sections.child(agents_section).child(boxes_section);
+        }
+        if !collapsed {
+            let geometry = self.sidebar_geometry.clone();
+            sections = sections.on_children_prepainted(move |bounds, _, _| {
+                if bounds.len() >= 5 {
+                    let mut geometry = geometry.lock().unwrap();
+                    geometry.spaces_height = f32::from(bounds[0].size.height);
+                    geometry.agents_height = f32::from(bounds[2].size.height);
+                    geometry.boxes_height = f32::from(bounds[4].size.height);
+                }
+            });
+        }
+
         div()
             .flex()
             .flex_col()
@@ -4750,9 +5006,7 @@ impl Shell {
             .border_r_1()
             .border_color(rgb(p.border))
             .child(brand)
-            .child(spaces_section)
-            .child(agents_section)
-            .child(boxes_section)
+            .child(sections)
             .child(footer)
     }
 
@@ -4895,10 +5149,10 @@ impl Shell {
             .flex()
             .flex_row()
             .items_center()
-            .h(px(30.0))
+            .h(px(28.0))
             .flex_shrink_0()
-            .px(px(10.0))
-            .gap(px(8.0))
+            .px(px(9.0))
+            .gap(px(7.0))
             .bg(hsla_u32(p.term_bg, bg_alpha))
             .border_b_1()
             .border_color(rgb(p.border))
@@ -5130,12 +5384,13 @@ impl Shell {
             .size_full()
             .min_w_0()
             .min_h_0()
-            .rounded(px(10.0))
-            .border_1()
+            .rounded(px(8.0))
+            .when(focused, |d| d.border_2())
+            .when(!focused, |d| d.border_1())
             .border_color(if focused {
-                hsla_u32(p.accent, 0.35)
+                hsla_u32(p.accent, 0.90)
             } else {
-                hsla_u32(p.border, 0.65)
+                hsla_u32(p.border, 0.80)
             })
             .overflow_hidden()
             .bg(hsla_u32(p.term_bg, 0.0))
@@ -5147,7 +5402,15 @@ impl Shell {
                     cx.notify();
                 }),
             )
-            .when(multi_pane, |card| card.child(header.test_observed()))
+            .when(multi_pane, |card| {
+                card.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_shrink_0()
+                        .child(header.test_observed()),
+                )
+            })
             .when(!multi_pane && pane.agent != AgentState::Idle, |card| {
                 let (state_label, state_color) = match pane.agent {
                     AgentState::Working => ("Working", p.working),
@@ -5206,11 +5469,14 @@ impl Shell {
                                         .truncate()
                                         .text_color(rgb(p.muted))
                                         .child(shared(detail)),
-                                ),
-                        )
-                        .when(pane.agent == AgentState::Working, |strip| {
-                            working_neon_border(strip, self.progress_phase, p.working)
-                        }),
+                                )
+                                .when(pane.agent == AgentState::Working, |row| {
+                                    row.child(render_working_progress_indicator(
+                                        self.progress_phase,
+                                        p.working,
+                                    ))
+                                }),
+                        ),
                 )
             })
             .child(grid_wrap)
@@ -6981,14 +7247,14 @@ impl Shell {
             .flex()
             .flex_row()
             .items_center()
-            .h(px(28.0))
+            .h(px(26.0))
             .flex_shrink_0()
-            .px(px(14.0))
-            .gap(px(16.0))
+            .px(px(12.0))
+            .gap(px(14.0))
             .bg(rgb(p.chrome))
             .border_t_1()
             .border_color(rgb(p.border))
-            .text_size(px(11.8))
+            .text_size(px(11.5))
             .text_color(rgb(p.muted))
             .child(
                 div()
@@ -7101,7 +7367,7 @@ impl Render for Shell {
                 .size_full()
                 .min_w_0()
                 .min_h_0()
-                .p(px(8.0))
+                .p(px(6.0))
                 .bg(hsla_u32(p.canvas, term_alpha));
             if let Some(tab) = self.active_tab() {
                 if let Some(zoomed_id) = &tab.zoomed
@@ -7177,6 +7443,22 @@ impl Render for Shell {
             .text_color(rgb(p.foreground))
             .font_family(ui_font)
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if let Some(drag) = this.sidebar_drag {
+                    let dy = f32::from(event.position.y) - drag.start_y;
+                    match drag.split {
+                        SidebarSplit::SpacesAgents => {
+                            let max = (drag.spaces_height + drag.agents_height - 90.0).max(90.0);
+                            this.sidebar_spaces_height =
+                                Some((drag.spaces_height + dy).clamp(90.0, max));
+                        }
+                        SidebarSplit::AgentsBoxes => {
+                            let max = (drag.boxes_height + drag.agents_height - 90.0).max(60.0);
+                            this.sidebar_boxes_height =
+                                Some((drag.boxes_height - dy).clamp(60.0, max));
+                        }
+                    }
+                    cx.notify();
+                }
                 if let Some(drag) = this.divider_drag.clone()
                     && drag.container_span > 1.0
                 {
@@ -7207,6 +7489,7 @@ impl Render for Shell {
                     this.mouse_reported_down = None;
                     this.last_mouse_cell = None;
                     this.divider_drag = None;
+                    this.sidebar_drag = None;
                     this.window_drag_pending = false;
                     cx.notify();
                 }),
@@ -8708,6 +8991,62 @@ mod tests {
             );
         })
         .expect("update drag window");
+    }
+
+    #[gpui_kit::test]
+    fn sidebar_sections_resize_by_dragging_dividers(cx: &mut TestAppContext) {
+        let (win_handle, shell_entity, _rx) = open_test_shell(cx, test_snapshot());
+
+        shell_entity.read_with(cx, |shell, _| {
+            assert_eq!(shell.sidebar_spaces_height, None);
+            assert_eq!(shell.sidebar_boxes_height, None);
+        });
+
+        let (before_spaces, after_spaces, spaces_height) = cx
+            .update_window(win_handle, |_, window, cx| {
+                let before = f32::from(window.find("spaces-scroll").bounds().size.height);
+                let divider = window.find("sidebar-divider-spaces").bounds();
+                window.drag(
+                    divider.center(),
+                    point(divider.center().x, divider.center().y + px(60.0)),
+                    cx,
+                );
+                let after = f32::from(window.find("spaces-scroll").bounds().size.height);
+                (before, after, after - before)
+            })
+            .expect("drag spaces divider");
+
+        assert!(
+            spaces_height > 20.0,
+            "dragging the spaces divider down should grow the spaces list (before {before_spaces}, after {after_spaces})"
+        );
+        shell_entity.read_with(cx, |shell, _| {
+            assert!(
+                shell.sidebar_spaces_height.is_some_and(|h| h > 90.0),
+                "spaces section height should be recorded, got {:?}",
+                shell.sidebar_spaces_height
+            );
+            assert!(shell.sidebar_drag.is_none(), "drag ends on mouse up");
+        });
+
+        cx.update_window(win_handle, |_, window, cx| {
+            let divider = window.find("sidebar-divider-boxes").bounds();
+            window.drag(
+                divider.center(),
+                point(divider.center().x, divider.center().y - px(50.0)),
+                cx,
+            );
+        })
+        .expect("drag boxes divider");
+
+        shell_entity.read_with(cx, |shell, _| {
+            assert!(
+                shell.sidebar_boxes_height.is_some_and(|h| h > 60.0),
+                "remote boxes height should grow when dragging its divider up, got {:?}",
+                shell.sidebar_boxes_height
+            );
+            assert!(shell.sidebar_drag.is_none(), "drag ends on mouse up");
+        });
     }
 
     #[gpui_kit::test]

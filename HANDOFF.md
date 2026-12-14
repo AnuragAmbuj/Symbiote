@@ -1,5 +1,23 @@
 # Symbiote — Engineering Status & Agent Handoff
 
+> **UI maturity pass (2026-12):** The default `symbiote-night` theme now uses a
+> near-black surface with a mint accent, and the chrome follows the Zenterm /
+> OpenCode language: a flat tab bar with quiet group labels, one filled active
+> tab, an inline braille working spinner, rectangular tab containers, a crisp
+> 2px focus border, tighter sidebar and status-bar geometry, and a compact
+> working indicator inside the pane header instead of a second full-width rule.
+> The sidebar Spaces/Agents/Remote Boxes sections remain resizable. Remote-box
+> rows are vertically centered. Tracked screenshots in `assets/screenshots`
+> were regenerated from `scripts/visual-gallery.sh`.
+>
+> **Manual agent launches (2026-12):** `symd` watches the descendants of each
+> pane shell for `claude`, `opencode`, `agy`/`antigravity`, `gemini`,
+> `codex`, and `cursor-agent`/`cursor`, so an agent typed directly into a
+> terminal shows as working before its hook integration loads. Explicit hook
+> reports always win, and detection clears only the state it set. Startup now
+> refreshes the installed hook, skill files, and OpenCode plugin so an app
+> update cannot leave a stale `~/.config/opencode/plugins/symbiote.js`.
+>
 > **Visual gallery (2026-12):** `scripts/visual-gallery.sh` renders every shell
 > surface through the real Metal/WGPU renderer into
 > `target/visual-gallery/index.html`: workspace (dark and day), collapsed

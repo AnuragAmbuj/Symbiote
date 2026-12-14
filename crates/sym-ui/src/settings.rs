@@ -1101,27 +1101,28 @@ fn render_settings_inner<V: 'static>(
                 ),
         );
 
-    if !standalone_window {
-        header = header.child(
-            div()
-                .id("settings-close-btn")
-                .w(px(26.0))
-                .h(px(26.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(6.0))
-                .cursor_pointer()
-                .hover(|s| s.bg(rgb(p.hover)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    on_state(this).close();
-                    on_action(this, SettingsAction::Close, cx);
-                    cx.notify();
-                }))
-                .child(icon(CLOSE, 12.0, p.dim))
-                .test_observed(),
-        );
-    }
+    header = header.child(
+        div()
+            .id("settings-close-btn")
+            .w(px(26.0))
+            .h(px(26.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.0))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(p.hover)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                on_state(this).close();
+                on_action(this, SettingsAction::Close, cx);
+                if standalone_window {
+                    window.remove_window();
+                }
+                cx.notify();
+            }))
+            .child(icon(CLOSE, 12.0, p.dim))
+            .test_observed(),
+    );
 
     let mut tab_bar = div()
         .id("settings-tab-bar")
@@ -3550,14 +3551,14 @@ mod tests {
         let swatches = extract_theme_swatches(&theme);
         assert_eq!(swatches.ansi_normal.len(), 8);
         assert_eq!(swatches.ansi_bright.len(), 8);
-        assert_eq!(swatches.ansi_normal[1].color, 0xf7768e);
-        assert_eq!(swatches.ansi_normal[1].hex, "#f7768e");
-        assert_eq!(swatches.ansi_bright[7].color, 0xc0caf5);
+        assert_eq!(swatches.ansi_normal[1].color, 0xff7a90);
+        assert_eq!(swatches.ansi_normal[1].hex, "#ff7a90");
+        assert_eq!(swatches.ansi_bright[7].color, 0xf2f7f5);
         assert_eq!(swatches.semantic.len(), 6);
         assert_eq!(swatches.semantic[0].label, "BG");
-        assert_eq!(swatches.semantic[0].hex, "#16161e");
+        assert_eq!(swatches.semantic[0].hex, "#0a0c0d");
         assert_eq!(swatches.semantic[4].label, "Accent");
-        assert_eq!(swatches.semantic[4].hex, "#7aa2f7");
+        assert_eq!(swatches.semantic[4].hex, "#6fe3b2");
     }
 
     #[test]
@@ -3776,6 +3777,71 @@ mod tests {
             };
             div().relative().size_full().children(modal)
         }
+    }
+
+    struct StandaloneHost {
+        state: SettingsState,
+        theme: Theme,
+        themes: Vec<String>,
+        actions: Vec<SettingsAction>,
+    }
+
+    impl Render for StandaloneHost {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            render_settings_window(
+                &self.state,
+                &self.theme,
+                &self.themes,
+                window,
+                cx,
+                |this| &mut this.state,
+                |this, action, _| this.actions.push(action),
+            )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn gpui_standalone_settings_close_button_removes_the_window(cx: &mut TestAppContext) {
+        let (win_handle, host) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        gpui_kit::point(px(0.0), px(0.0)),
+                        size(px(900.0), px(760.0)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |_, cx| {
+                    cx.new(|_| StandaloneHost {
+                        state: SettingsState {
+                            open: true,
+                            ..Default::default()
+                        },
+                        theme: Theme::default(),
+                        themes: vec!["symbiote-night".into()],
+                        actions: Vec::new(),
+                    })
+                },
+            )
+            .expect("open standalone settings test window")
+        });
+
+        assert_eq!(cx.windows().len(), 1);
+        cx.update_window(win_handle, |_, window, cx| {
+            window.click("settings-close-btn", cx);
+        })
+        .expect("click standalone settings close");
+
+        host.read_with(cx, |host, _| {
+            assert!(!host.state.open);
+            assert_eq!(host.actions.last(), Some(&SettingsAction::Close));
+        });
+        assert!(
+            cx.windows().is_empty(),
+            "the standalone close button should remove the window"
+        );
     }
 
     #[gpui_kit::test]
