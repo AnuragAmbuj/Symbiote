@@ -6,6 +6,14 @@
 > tab, an inline braille working spinner, rectangular tab containers, a crisp
 > 2px focus border, tighter sidebar and status-bar geometry, and a compact
 > working indicator inside the pane header instead of a second full-width rule.
+> A working agent's sidebar card is outlined by a thin glowing line around the
+> whole rounded border, with a travelling highlight tinted to the agent (Claude,
+> OpenCode, Antigravity, Codex, Gemini, Cursor, or the theme accent). The orbit
+> runs at display refresh (up to 120 Hz) while an agent is working, driven by
+> GPUI frame callbacks with a wall-clock phase, so the pace matches the
+> monitor (60 Hz or 120 Hz) instead of a free-running timer. The outline is
+> four lines plus four arcs instead of a sampled polyline so a frame stays
+> cheap, and reduced motion freezes it at a calm hairline.
 > The sidebar Spaces/Agents/Remote Boxes sections remain resizable. Remote-box
 > rows are vertically centered. Tracked screenshots in `assets/screenshots`
 > were regenerated from `scripts/visual-gallery.sh`.

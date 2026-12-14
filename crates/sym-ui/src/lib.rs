@@ -40,8 +40,8 @@ use icons::{
     AGENT_ANTIGRAVITY, AGENT_CLAUDE, AGENT_CODEX, AGENT_DONE, AGENT_FAILED, AGENT_GEMINI,
     AGENT_NEEDS_INPUT, AGENT_OPENCODE, AGENT_WORKING, BELL, CHEVRON_RIGHT, CLOSE, HISTORY, MENU,
     MONITOR, PLUS, SEARCH, SIDEBAR, SPLIT_DOWN, SPLIT_RIGHT, SWAP, TAB_GROUP, TERMINAL, UNZOOM,
-    UiPalette, ZOOM, app_mark, group_color_u32, hex_u32, hsla_u32, icon, resolve_ui_font, rgb_u32,
-    shared, space_avatar_char, space_avatar_color,
+    UiPalette, ZOOM, app_mark, group_color_u32, hex_u32, hsla_u32, icon, mix_u32, resolve_ui_font,
+    rgb_u32, shared, space_avatar_char, space_avatar_color,
 };
 
 actions!(
@@ -103,6 +103,10 @@ actions!(
     ]
 );
 
+/// Fallback poll interval for daemon snapshots while the window is idle.
+///
+/// Working animations do not run on a timer: they are driven by display frame
+/// callbacks, so their pace follows the monitor's refresh rate.
 const UI_TICK: Duration = Duration::from_millis(16);
 
 trait TestIdSupport: Sized {
@@ -583,8 +587,11 @@ pub struct Shell {
     app_menu_open: bool,
     had_spaces: bool,
     confirm_close_pane: Option<PaneId>,
-    progress_phase: u8,
-    last_progress_tick: std::time::Instant,
+    progress_phase: u16,
+    /// Wall-clock time accumulated while an agent is working, so the border
+    /// orbit advances at the same speed on 60 Hz and 120 Hz displays.
+    progress_elapsed: Duration,
+    progress_sampled_at: std::time::Instant,
 
     // Per-window UI viewport focus (kept separate from daemon/agent focus).
     ui_space: Option<SpaceId>,
@@ -666,7 +673,8 @@ impl Shell {
             had_spaces: false,
             confirm_close_pane: None,
             progress_phase: 0,
-            last_progress_tick: std::time::Instant::now(),
+            progress_elapsed: Duration::ZERO,
+            progress_sampled_at: std::time::Instant::now(),
             ui_space: None,
             ui_tab: None,
             ui_pane: None,
@@ -734,18 +742,6 @@ impl Shell {
         }) = self.daemon.read_if_newer(self.daemon_seq)
         else {
             self.sync_pane_sizes();
-            let has_working = self
-                .snapshot
-                .spaces
-                .iter()
-                .flat_map(|s| &s.tabs)
-                .flat_map(|t| &t.panes)
-                .any(|p| p.agent == AgentState::Working);
-            if has_working && self.last_progress_tick.elapsed() >= Duration::from_millis(120) {
-                self.last_progress_tick = std::time::Instant::now();
-                self.progress_phase = (self.progress_phase + 1) % 12;
-                return true;
-            }
             return false;
         };
         let theme_changed = snapshot.theme != self.snapshot.theme;
@@ -806,6 +802,35 @@ impl Shell {
         self.reconcile_viewport();
         self.sync_pane_sizes();
         true
+    }
+
+    /// Advance the working border one display frame using elapsed wall time.
+    ///
+    /// The phase is derived from time rather than incremented per tick, so the
+    /// comet travels at the same speed whether the display runs at 60 Hz, 120 Hz
+    /// or drops a frame under load.
+    fn advance_progress(&mut self) {
+        let now = std::time::Instant::now();
+        if !self.has_working_agent() {
+            self.progress_elapsed = Duration::ZERO;
+            self.progress_sampled_at = now;
+            return;
+        }
+        self.progress_elapsed += now.saturating_duration_since(self.progress_sampled_at);
+        self.progress_sampled_at = now;
+        let cycles = self.progress_elapsed.as_secs_f64() / WORKING_BORDER_ORBIT_SECS;
+        let steps = (cycles * f64::from(WORKING_BORDER_STEPS)) as u64;
+        self.progress_phase = (steps % u64::from(WORKING_BORDER_STEPS)) as u16;
+    }
+
+    /// Whether any pane currently has an agent in the working state.
+    fn has_working_agent(&self) -> bool {
+        self.snapshot
+            .spaces
+            .iter()
+            .flat_map(|s| &s.tabs)
+            .flat_map(|t| &t.panes)
+            .any(|p| p.agent == AgentState::Working)
     }
 
     /// Keep local viewport IDs in sync with server focus/create changes (from UI
@@ -2456,31 +2481,72 @@ fn agent_color(pane: &PaneSnapshot, theme: &Theme) -> u32 {
     }
 }
 
-/// A short comet of accent color that travels around a working pane's border.
+/// The colour of a working pane's border glow, keyed to the agent running in
+/// it so different agents read apart at a glance.
+fn agent_accent_color(pane: &PaneSnapshot, theme: &Theme) -> u32 {
+    let haystack = format!(
+        "{} {} {}",
+        pane.title.to_ascii_lowercase(),
+        pane.agent_detail.to_ascii_lowercase(),
+        pane.agent_session
+            .as_ref()
+            .and_then(|s| s.title.as_deref())
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+    );
+    let kind = pane.agent_session.as_ref().map(|s| s.agent);
+
+    if kind == Some(AgentKind::ClaudeCode) || haystack.contains("claude") {
+        0xe0855f // Anthropic clay
+    } else if kind == Some(AgentKind::OpenCode) || haystack.contains("opencode") {
+        0x64a9ff // OpenCode blue
+    } else if kind == Some(AgentKind::Antigravity)
+        || haystack.contains("antigravity")
+        || haystack.contains("agy")
+    {
+        0xf2b64d // Antigravity amber
+    } else if haystack.contains("codex") {
+        0x7bd6a6 // Codex mint
+    } else if haystack.contains("gemini") {
+        0xa78bfa // Gemini violet
+    } else if haystack.contains("cursor") {
+        0xb9c7e6 // Cursor silver
+    } else {
+        hex_u32(&theme.chrome.accent, 0x6fe3b2)
+    }
+}
+
+/// How far the border overlay reaches past the card so the outer glow is not
+/// clipped by the card's own bounds.
+const WORKING_BORDER_PAD: f32 = 9.0;
+
+/// Discrete frames in one full orbit around the border.
+const WORKING_BORDER_STEPS: u16 = 300;
+/// Seconds for the comet to travel once around the border.
+const WORKING_BORDER_ORBIT_SECS: f64 = 2.4;
+
+/// A thin, glowing line that encircles a working pane's whole border, with a
+/// brighter comet travelling around it.
 ///
-/// The animation is drawn in an overlay canvas instead of changing the
-/// element's fill or shadow, so only the border moves.
+/// The glow is drawn in an overlay canvas instead of changing the element's
+/// fill or shadow, so only the border animates.
 fn working_neon_border<T: gpui_kit::Styled + gpui_kit::ParentElement>(
     el: T,
-    phase: u8,
+    phase: u16,
     color: u32,
     radius: f32,
 ) -> T {
     el.relative()
-        .border_1()
-        .border_color(hsla_u32(color, 0.24))
-        .child(working_border_segment(phase, color, radius))
+        .child(working_border_overlay(phase, color, radius))
 }
 
-fn working_border_segment(phase: u8, color: u32, radius: f32) -> impl IntoElement {
+fn working_border_overlay(phase: u16, color: u32, radius: f32) -> impl IntoElement {
     gpui_kit::canvas(
         |_, _, _| (),
-        move |bounds, _, window, _| {
-            paint_working_border_segment(bounds, phase, color, radius, window)
-        },
+        move |bounds, _, window, _| paint_working_border(bounds, phase, color, radius, window),
     )
     .absolute()
-    .inset_0()
+    .inset(px(-WORKING_BORDER_PAD))
 }
 
 /// Point at `distance` along a rounded rectangle perimeter, measured clockwise
@@ -2542,73 +2608,146 @@ fn rounded_rect_perimeter_point(w: f32, h: f32, r: f32, distance: f32) -> (f32, 
     (0.0, 0.0)
 }
 
-fn paint_working_border_segment(
+/// Build a closed rounded-rectangle outline. Four lines and four arcs keep the
+/// path cheap: a handful of curves per frame instead of hundreds of samples.
+fn rounded_rect_outline(
+    left: f32,
+    top: f32,
+    w: f32,
+    h: f32,
+    r: f32,
+    stroke: f32,
+) -> Option<gpui_kit::Path> {
+    if w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    let r = r.clamp(0.0, w.min(h) / 2.0);
+    let corner = point(px(r), px(r));
+    let mut builder = gpui_kit::PathBuilder::stroke(px(stroke));
+    builder.move_to(point(px(left + r), px(top)));
+    builder.line_to(point(px(left + w - r), px(top)));
+    if r > 0.0 {
+        builder.arc_to(
+            corner,
+            px(0.0),
+            false,
+            true,
+            point(px(left + w), px(top + r)),
+        );
+        builder.line_to(point(px(left + w), px(top + h - r)));
+        builder.arc_to(
+            corner,
+            px(0.0),
+            false,
+            true,
+            point(px(left + w - r), px(top + h)),
+        );
+        builder.line_to(point(px(left + r), px(top + h)));
+        builder.arc_to(
+            corner,
+            px(0.0),
+            false,
+            true,
+            point(px(left), px(top + h - r)),
+        );
+        builder.line_to(point(px(left), px(top + r)));
+        builder.arc_to(corner, px(0.0), false, true, point(px(left + r), px(top)));
+    } else {
+        builder.line_to(point(px(left + w), px(top)));
+        builder.line_to(point(px(left + w), px(top + h)));
+        builder.line_to(point(px(left), px(top + h)));
+    }
+    builder.close();
+    builder.build().ok()
+}
+
+fn paint_working_border(
     bounds: Bounds<Pixels>,
-    phase: u8,
+    phase: u16,
     color: u32,
     radius: f32,
     window: &mut Window,
 ) {
-    let width: f32 = bounds.size.width.into();
-    let height: f32 = bounds.size.height.into();
-    let inset = 4.0;
-    let w = width - inset * 2.0;
-    let h = height - inset * 2.0;
-    if w <= 4.0 || h <= 4.0 {
+    let canvas_w: f32 = bounds.size.width.into();
+    let canvas_h: f32 = bounds.size.height.into();
+    let w = canvas_w - WORKING_BORDER_PAD * 2.0;
+    let h = canvas_h - WORKING_BORDER_PAD * 2.0;
+    if w <= 6.0 || h <= 6.0 {
         return;
     }
+    let origin_x: f32 = bounds.origin.x.into();
+    let origin_y: f32 = bounds.origin.y.into();
+    let left = origin_x + WORKING_BORDER_PAD;
+    let top = origin_y + WORKING_BORDER_PAD;
+
     let r = radius.clamp(0.0, w.min(h) / 2.0);
-    let top = (w - 2.0 * r).max(0.0);
-    let side = (h - 2.0 * r).max(0.0);
-    let perimeter = 2.0 * top + 2.0 * side + std::f32::consts::TAU * r;
+    let perimeter =
+        2.0 * (w - 2.0 * r).max(0.0) + 2.0 * (h - 2.0 * r).max(0.0) + std::f32::consts::TAU * r;
     if perimeter <= 0.0 {
         return;
     }
 
-    let start = (phase as f32 / 12.0) * perimeter;
-    let length = (perimeter * 0.18).clamp(28.0, 220.0);
-    let steps = ((length / 1.5).ceil() as usize).clamp(12, 180);
+    // The whole border is a lit hairline. A slow breath keeps it alive without
+    // touching the card's fill or shadow.
+    let cycle = (phase % WORKING_BORDER_STEPS) as f32 / WORKING_BORDER_STEPS as f32;
+    let breath = (cycle * std::f32::consts::TAU).sin() * 0.5 + 0.5;
+    let base_alpha = 0.58 + 0.24 * breath;
 
-    let origin_x: f32 = bounds.origin.x.into();
-    let origin_y: f32 = bounds.origin.y.into();
-    let mut glow = gpui_kit::PathBuilder::stroke(px(7.0));
-    let mut core = gpui_kit::PathBuilder::stroke(px(2.0));
-    for i in 0..=steps {
-        let d = start + length * i as f32 / steps as f32;
-        let (x, y) = rounded_rect_perimeter_point(w, h, r, d);
-        let p = point(px(origin_x + inset + x), px(origin_y + inset + y));
-        if i == 0 {
-            glow.move_to(p);
-            core.move_to(p);
-        } else {
-            glow.line_to(p);
-            core.line_to(p);
+    // Layered low-alpha strokes read as an outer glow around the hairline.
+    for (stroke, alpha) in [(5.5, 0.06), (3.0, 0.12), (1.0, base_alpha)] {
+        if let Some(path) = rounded_rect_outline(left, top, w, h, r, stroke) {
+            window.paint_path(path, hsla_u32(color, alpha));
         }
     }
-    if let Ok(path) = glow.build() {
-        window.paint_path(path, hsla_u32(color, 0.18));
-    }
-    if let Ok(path) = core.build() {
-        window.paint_path(path, hsla_u32(color, 0.95));
+
+    // A comet with a fading tail travels clockwise around the full perimeter.
+    let head = cycle * perimeter;
+    let tail = (perimeter * 0.24).clamp(48.0, 320.0);
+    let chunks = 14usize;
+    for i in 0..chunks {
+        let u0 = i as f32 / chunks as f32;
+        let u1 = (i + 1) as f32 / chunks as f32;
+        let d0 = head - tail * (1.0 - u0);
+        let d1 = head - tail * (1.0 - u1);
+        let u = (u0 + u1) * 0.5;
+        let eased = u * u;
+        let alpha = 0.06 + 0.92 * eased;
+        let stroke = 0.6 + 0.9 * u;
+        let tint = mix_u32(color, 0xffffff, 0.10 + 0.62 * u);
+        let sub = (((d1 - d0).abs() / 2.5).ceil() as usize).clamp(2, 12);
+        let mut builder = gpui_kit::PathBuilder::stroke(px(stroke));
+        for s in 0..=sub {
+            let d = d0 + (d1 - d0) * s as f32 / sub as f32;
+            let (x, y) = rounded_rect_perimeter_point(w, h, r, d);
+            let p = point(px(left + x), px(top + y));
+            if s == 0 {
+                builder.move_to(p);
+            } else {
+                builder.line_to(p);
+            }
+        }
+        if let Ok(path) = builder.build() {
+            window.paint_path(path, hsla_u32(tint, alpha));
+        }
     }
 }
 
 /// OpenCode-style braille spinner used on tabs with a working agent.
 const WORKING_SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
-fn working_spinner(phase: u8) -> &'static str {
-    WORKING_SPINNER[phase as usize % WORKING_SPINNER.len()]
+fn working_spinner(phase: u16) -> &'static str {
+    WORKING_SPINNER[(phase as usize / 10) % WORKING_SPINNER.len()]
 }
 
 /// A compact, self-contained working indicator for a pane's top bar.
 ///
 /// Keeping it inside the header avoids a second full-width line under the
 /// header and keeps the only horizontal rule the header's own hairline.
-fn render_working_progress_indicator(phase: u8, color: u32) -> Div {
+fn render_working_progress_indicator(phase: u16, color: u32) -> Div {
     const WIDTH: f32 = 44.0;
     const SEGMENT: f32 = 12.0;
     let travel = WIDTH - SEGMENT;
-    let step = phase % 24;
+    let step = (phase / 12) % 24;
     let fraction = if step <= 12 {
         step as f32 / 12.0
     } else {
@@ -3291,6 +3430,22 @@ impl Shell {
             tab.title.clone()
         };
 
+        // Show the connected agent's mark in the tab, preferring the focused
+        // pane and falling back to any agent running in the tab.
+        let agent_pane = tab
+            .panes
+            .iter()
+            .find(|pane| pane.id == tab.focused && agent_brand_icon(pane).is_some())
+            .or_else(|| {
+                tab.panes
+                    .iter()
+                    .find(|pane| agent_brand_icon(pane).is_some())
+            });
+        let tab_icon = agent_pane.and_then(agent_brand_icon).unwrap_or(TERMINAL);
+        let tab_icon_color = agent_pane
+            .map(|pane| agent_accent_color(pane, theme))
+            .unwrap_or(if active { p.accent } else { p.dim });
+
         let drag_payload = DraggedTab {
             space_id: space.id.clone(),
             tab_id: tab.id.clone(),
@@ -3376,11 +3531,7 @@ impl Shell {
                 }
                 cx.notify();
             }))
-            .child(icon(
-                TERMINAL,
-                14.5,
-                group_color.unwrap_or(if active { p.accent } else { p.dim }),
-            ))
+            .child(icon(tab_icon, 14.5, group_color.unwrap_or(tab_icon_color)))
             .child(div().max_w(px(220.0)).truncate().child(shared(title)));
 
         if needs_you {
@@ -4311,7 +4462,11 @@ impl Shell {
                 }
 
                 let is_focus = self.ui_pane.as_ref() == Some(&pane.id);
-                let dot_color = agent_color(pane, theme);
+                let dot_color = if pane.agent == AgentState::Working {
+                    agent_accent_color(pane, theme)
+                } else {
+                    agent_color(pane, theme)
+                };
                 let pid = pane.id.clone();
                 let icon_bytes = agent_icon_bytes(pane).unwrap_or(TERMINAL);
                 let session_title = pane
@@ -4356,7 +4511,8 @@ impl Shell {
                             hsla_u32(p.chrome, 0.0)
                         })
                         .when(pane.agent == AgentState::Working, |card| {
-                            working_neon_border(card, self.progress_phase, p.working, 8.0)
+                            let glow = agent_accent_color(pane, theme);
+                            working_neon_border(card, self.progress_phase, glow, 8.0)
                         })
                         .hover(|s| s.bg(rgb(p.hover)))
                         .cursor_pointer()
@@ -4430,7 +4586,7 @@ impl Shell {
                                 .flex_shrink_0()
                                 .rounded_full()
                                 .bg(if pane.agent == AgentState::Working {
-                                    let pulse = if self.progress_phase.is_multiple_of(4) {
+                                    let pulse = if self.progress_phase.is_multiple_of(30) {
                                         1.0
                                     } else {
                                         0.55
@@ -5413,7 +5569,7 @@ impl Shell {
             })
             .when(!multi_pane && pane.agent != AgentState::Idle, |card| {
                 let (state_label, state_color) = match pane.agent {
-                    AgentState::Working => ("Working", p.working),
+                    AgentState::Working => ("Working", agent_accent_color(pane, theme)),
                     AgentState::NeedsInput => ("Needs you", p.blocked),
                     AgentState::Done => ("Done", p.done),
                     AgentState::Failed => ("Failed", p.blocked),
@@ -5473,7 +5629,7 @@ impl Shell {
                                 .when(pane.agent == AgentState::Working, |row| {
                                     row.child(render_working_progress_indicator(
                                         self.progress_phase,
-                                        p.working,
+                                        agent_accent_color(pane, theme),
                                     ))
                                 }),
                         ),
@@ -7347,6 +7503,20 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Pull the newest daemon snapshot at paint time so terminal output is
+        // shown on the frame that is actually presented.
+        self.sync_from_daemon(cx);
+        // Animate working borders on display frames rather than a free-running
+        // timer: motion follows the monitor's refresh rate and stays locked to
+        // vsync. Reduced motion freezes the border at a calm hairline.
+        if self.has_working_agent() && !cx.reduce_motion() {
+            self.advance_progress();
+            window.request_animation_frame();
+        } else {
+            self.progress_elapsed = Duration::ZERO;
+            self.progress_sampled_at = std::time::Instant::now();
+            self.progress_phase = 0;
+        }
         if self.last_window_title != self.space_title() {
             self.last_window_title = self.space_title().to_owned();
             window.set_window_title(&self.last_window_title);
@@ -8470,16 +8640,17 @@ pub fn run() {
                 let shell = Shell::new(window, cx);
                 cx.spawn(async move |_weak, cx| {
                     loop {
-                        cx.background_executor().timer(UI_TICK).await;
-                        let updated =
-                            weak.update(cx, |shell: &mut Shell, cx: &mut Context<Shell>| {
-                                if shell.sync_from_daemon(cx) {
-                                    cx.notify();
-                                }
-                            });
-                        if updated.is_err() {
+                        // Render pulls its own snapshot each frame; this loop
+                        // only has to notice output while the window is idle.
+                        let ok = weak.update(cx, |shell: &mut Shell, cx: &mut Context<Shell>| {
+                            if shell.sync_from_daemon(cx) {
+                                cx.notify();
+                            }
+                        });
+                        if ok.is_err() {
                             break;
                         }
+                        cx.background_executor().timer(UI_TICK).await;
                     }
                 })
                 .detach();
@@ -8780,6 +8951,60 @@ mod tests {
             }
         }
         out
+    }
+
+    #[gpui_kit::test]
+    fn working_border_phase_follows_wall_clock_and_resets_when_idle(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let (daemon, _rx) = DaemonHandle::mock(test_snapshot());
+        let mut shell_entity = None;
+        let _win = cx.update(|cx| {
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        gpui_kit::point(px(0.0), px(0.0)),
+                        size(px(800.0), px(600.0)),
+                    ))),
+                    ..herdr_window_options()
+                },
+                cx,
+                |window, cx| {
+                    let entity = cx.new(|cx| {
+                        let mut s = Shell::with_daemon(daemon, window, cx);
+                        s.sync_from_daemon(cx);
+                        s
+                    });
+                    shell_entity = Some(entity.clone());
+                    entity
+                },
+            )
+            .expect("open window")
+        });
+        let shell_entity = shell_entity.expect("shell entity");
+
+        shell_entity.update(cx, |shell, _| {
+            shell.snapshot.spaces[0].tabs[0].panes[0].agent = AgentState::Working;
+            assert!(shell.has_working_agent());
+
+            // Halfway through the 2.4 s orbit the comet sits on the far side.
+            shell.progress_elapsed = Duration::from_millis(1200);
+            shell.progress_sampled_at = std::time::Instant::now();
+            shell.advance_progress();
+            assert_eq!(shell.progress_phase, WORKING_BORDER_STEPS / 2);
+
+            // An orbit plus a bit wraps back around instead of drifting.
+            shell.progress_elapsed = Duration::from_secs_f64(WORKING_BORDER_ORBIT_SECS + 0.6);
+            shell.progress_sampled_at = std::time::Instant::now();
+            shell.advance_progress();
+            assert_eq!(shell.progress_phase, 75);
+
+            // With nothing working the clock resets so the next session
+            // starts the comet from the top again.
+            shell.snapshot.spaces[0].tabs[0].panes[0].agent = AgentState::Idle;
+            shell.advance_progress();
+            assert_eq!(shell.progress_elapsed, Duration::ZERO);
+        });
     }
 
     #[gpui_kit::test]
@@ -9680,5 +9905,41 @@ mod tests {
             assert!(!shell.app_menu_open);
         });
         let _ = win_handle;
+    }
+
+    #[test]
+    fn working_border_color_is_keyed_to_the_agent() {
+        let theme = Theme::default();
+        let fallback = hex_u32(&theme.chrome.accent, 0x6fe3b2);
+
+        let mut pane = test_pane("p1", "shell");
+        assert_eq!(agent_accent_color(&pane, &theme), fallback);
+
+        pane.title = "claude".into();
+        assert_eq!(agent_accent_color(&pane, &theme), 0xe0855f);
+
+        pane.title = "opencode".into();
+        assert_eq!(agent_accent_color(&pane, &theme), 0x64a9ff);
+
+        pane.title = "agy".into();
+        assert_eq!(agent_accent_color(&pane, &theme), 0xf2b64d);
+
+        pane.title = "codex".into();
+        assert_eq!(agent_accent_color(&pane, &theme), 0x7bd6a6);
+
+        pane.title = "gemini".into();
+        assert_eq!(agent_accent_color(&pane, &theme), 0xa78bfa);
+
+        pane.title = "cursor-agent".into();
+        assert_eq!(agent_accent_color(&pane, &theme), 0xb9c7e6);
+
+        // An explicit session kind wins over a generic pane title.
+        pane.title = "shell".into();
+        pane.agent_session = Some(sym_protocol::PaneAgentSession {
+            agent: AgentKind::ClaudeCode,
+            session_id: "claude-1".into(),
+            title: None,
+        });
+        assert_eq!(agent_accent_color(&pane, &theme), 0xe0855f);
     }
 }
