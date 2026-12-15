@@ -262,8 +262,8 @@ impl UiPalette {
 
         let chrome = mix_u32(surface, term_bg, if is_light { 0.25 } else { 0.36 });
         let canvas = mix_u32(chrome, term_bg, if is_light { 0.35 } else { 0.60 });
-        let hover = mix_u32(chrome, foreground, if is_light { 0.06 } else { 0.09 });
-        let selected = mix_u32(chrome, foreground, if is_light { 0.10 } else { 0.16 });
+        let hover = mix_u32(chrome, foreground, if is_light { 0.06 } else { 0.07 });
+        let selected = mix_u32(chrome, foreground, if is_light { 0.10 } else { 0.11 });
         let tab_track = if is_light {
             mix_u32(chrome, foreground, 0.065)
         } else {

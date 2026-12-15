@@ -46,6 +46,12 @@ The OpenCode adapter reads pane and socket from `SYMBIOTE_PANE_ID` and `SYMBIOTE
 
 `SYMBIOTE_HOOK_SCRIPT` overrides the hook path; it defaults to `~/.symbiote/hooks/sym-agent-hook.sh`.
 
+## Manual launches and process detection
+
+A hook cannot report before the agent has loaded its integration. When you type an agent command into a pane by hand, `symd` watches the descendants of the pane shell and recognizes `claude`, `opencode`, `agy`/`antigravity`, `gemini`, `codex`, and `cursor-agent`/`cursor`. The pane shows **Working** with a `<name> running` detail, and detection clears only the state it set when the process exits. A real hook report always takes precedence.
+
+On startup, Symbiote also refreshes its installed hook script, skill files, and the generated `~/.config/opencode/plugins/symbiote.js` copy when setup has already completed. That keeps an old plugin from silently missing new event mappings after an app update.
+
 ## Manual / Wrapper Usage
 
 You can also call `sym-agent-hook.sh` directly in scripts:

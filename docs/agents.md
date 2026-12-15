@@ -55,6 +55,12 @@ Use IDs from `sym list`. If an agent is running inside a Symbiote pane, `$SYMBIO
 
 Use the actual path to the binary and follow your agent's instructions for where this JSON belongs. The daemon must be available on the selected socket. Tool names are generated from the manifest, commonly as `sym_<command>`.
 
+## Agents launched by hand
+
+Hooks only report after an agent has loaded its integration. If you type `claude`, `opencode`, `agy`, `gemini`, `codex`, or `cursor-agent` directly into a pane, Symbiote's daemon also watches the processes below each pane shell. A detected agent shows as **Working** with a `<name> running` detail, so the sidebar and pane header stay useful immediately.
+
+An explicit hook report always wins over process detection. Detection only fills in a pane that has not reported anything, and it clears only the state it set itself when the process exits. Remote panes see the local `ssh` process, not the remote agent, so agents on remote boxes still need the hook installed on the server.
+
 ## Lifecycle hooks
 
 The shared `sym-agent-hook.sh` translates supported lifecycle events into `agent.status` updates. For example, tool activity maps to `working`, permission prompts to `needs-input`, and session completion to `done` or `failed`. Outside Symbiote, or when its daemon is unavailable, the hook exits successfully without interrupting the agent.

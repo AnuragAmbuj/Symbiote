@@ -141,6 +141,11 @@ pub struct Pane {
     agent: AgentState,
     agent_detail: String,
     agent_session: Option<sym_protocol::PaneAgentSession>,
+    /// Where the current agent state came from, so process detection never
+    /// overrides an explicit hook report.
+    agent_source: AgentSource,
+    /// PID of the agent process detected as a descendant of the pane shell.
+    detected_agent_pid: Option<u32>,
     running: bool,
     cwd: Option<PathBuf>,
     has_osc7_cwd: bool,
@@ -154,6 +159,17 @@ pub struct Pane {
     pid: Option<u32>,
 }
 
+/// Clock source for a pane's agent state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AgentSource {
+    /// Nothing has reported yet; process detection may fill this in.
+    Unset,
+    /// An explicit `agent.status` hook report owns the state.
+    Hook,
+    /// The daemon inferred the state from a known agent process.
+    Process,
+}
+
 impl Pane {
     fn new(title: String, grid: Term, cwd: Option<PathBuf>, spawned: SpawnedPane) -> Self {
         let initial_cwd = cwd.or_else(|| spawned.pid.and_then(child_cwd));
@@ -163,6 +179,8 @@ impl Pane {
             agent: AgentState::Idle,
             agent_detail: String::new(),
             agent_session: None,
+            agent_source: AgentSource::Unset,
+            detected_agent_pid: None,
             running: true,
             cwd: initial_cwd,
             has_osc7_cwd: false,
@@ -177,6 +195,44 @@ impl Pane {
         };
         pane.refresh_git_branch(true);
         pane
+    }
+
+    /// Reconcile the pane's agent state with a detected descendant process.
+    ///
+    /// Explicit hook reports always win. Detection only fills the silence for
+    /// agents launched by hand (or agents with no hook integration), and it
+    /// clears only the state it set itself.
+    fn observe_agent_process(&mut self, detected: Option<(u32, &'static str)>) -> bool {
+        let Some((pid, label)) = detected else {
+            if self.detected_agent_pid.take().is_some() && self.agent_source == AgentSource::Process
+            {
+                self.agent_source = AgentSource::Unset;
+                self.agent = AgentState::Idle;
+                self.agent_detail.clear();
+                return true;
+            }
+            return false;
+        };
+
+        let is_new_process = self.detected_agent_pid != Some(pid);
+        self.detected_agent_pid = Some(pid);
+        if is_new_process && self.agent_source == AgentSource::Process {
+            self.agent_source = AgentSource::Unset;
+            self.agent = AgentState::Idle;
+            self.agent_detail.clear();
+        }
+        if self.agent_source != AgentSource::Unset {
+            return false;
+        }
+
+        let detail = format!("{label} running");
+        if self.agent != AgentState::Working || self.agent_detail != detail {
+            self.agent = AgentState::Working;
+            self.agent_detail = detail;
+            self.agent_source = AgentSource::Process;
+            return true;
+        }
+        false
     }
 
     fn refresh_git_branch(&mut self, force: bool) {
@@ -425,6 +481,7 @@ pub struct Workspace {
     next_sub_id: u64,
     revision: u64,
     next: u64,
+    last_agent_poll: Option<Instant>,
     host: Arc<dyn Host>,
     events: Sender<Event>,
     socket: PathBuf,
@@ -460,6 +517,7 @@ impl Workspace {
             next_sub_id: 0,
             revision: 0,
             next: 0,
+            last_agent_poll: None,
             host,
             events,
             socket,
@@ -778,6 +836,37 @@ impl Workspace {
                 self.clipboard = Some(clip);
                 self.clipboard_seq += 1;
             }
+            self.touch();
+        }
+    }
+
+    /// Look for a known coding-agent process under each pane shell and fill in
+    /// agent status when no hook has reported one. This is what makes an agent
+    /// launched by typing `claude` (or `agy`) into a pane show up in the UI.
+    pub fn poll_agent_processes(&mut self) {
+        if self
+            .last_agent_poll
+            .is_some_and(|last| last.elapsed() < Duration::from_millis(900))
+        {
+            return;
+        }
+        self.last_agent_poll = Some(Instant::now());
+
+        let mut changed = false;
+        for space in &mut self.spaces {
+            for tab in &mut space.tabs {
+                for pane in tab.panes.values_mut() {
+                    if !pane.running {
+                        continue;
+                    }
+                    let Some(pid) = pane.pid else {
+                        continue;
+                    };
+                    changed |= pane.observe_agent_process(detect_agent_process(pid));
+                }
+            }
+        }
+        if changed {
             self.touch();
         }
     }
@@ -2493,6 +2582,11 @@ impl Workspace {
                     .ok_or_else(|| format!("no pane `{target}`"))?;
                 pane.agent = state;
                 pane.agent_detail = detail.clone();
+                pane.agent_source = if state == AgentState::Idle {
+                    AgentSource::Unset
+                } else {
+                    AgentSource::Hook
+                };
                 if !title.is_empty()
                     && let Some(session) = pane.agent_session.as_mut()
                 {
@@ -2888,6 +2982,208 @@ fn child_cwd(_pid: u32) -> Option<PathBuf> {
     None
 }
 
+/// Command names the daemon recognizes as coding agents for manual launches.
+fn agent_label_for_command(path: &str) -> Option<&'static str> {
+    let name = Path::new(path).file_name()?.to_str()?.to_ascii_lowercase();
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    match name {
+        "claude" => Some("claude"),
+        "opencode" => Some("opencode"),
+        "agy" | "antigravity" => Some("agy"),
+        "gemini" => Some("gemini"),
+        "codex" => Some("codex"),
+        "cursor-agent" | "cursor" => Some("cursor"),
+        _ => None,
+    }
+}
+
+/// Find a known agent among the descendants of a pane's shell.
+fn detect_agent_process(pane_pid: u32) -> Option<(u32, &'static str)> {
+    let mut frontier = vec![pane_pid];
+    for _ in 0..3 {
+        let mut next = Vec::new();
+        for pid in frontier {
+            for child in child_pids(pid) {
+                if let Some(path) = process_command(child)
+                    && let Some(label) = agent_label_for_command(&path)
+                {
+                    return Some((child, label));
+                }
+                next.push(child);
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        next.truncate(64);
+        frontier = next;
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn child_pids(pid: u32) -> Vec<u32> {
+    let mut buf = [0i32; 64];
+    let count = unsafe {
+        libc::proc_listchildpids(
+            pid as libc::pid_t,
+            buf.as_mut_ptr().cast(),
+            std::mem::size_of_val(&buf) as libc::c_int,
+        )
+    };
+    if count <= 0 {
+        return Vec::new();
+    }
+    buf[..(count as usize).min(buf.len())]
+        .iter()
+        .filter(|pid| **pid > 0)
+        .map(|pid| *pid as u32)
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn child_pids(pid: u32) -> Vec<u32> {
+    let mut children = Vec::new();
+
+    // `children` is per-thread on Linux, so a daemon that spawns panes from a
+    // worker thread would miss them if we only read the main thread's file.
+    if let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) {
+        for task in tasks.flatten() {
+            let Ok(text) = std::fs::read_to_string(task.path().join("children")) else {
+                continue;
+            };
+            for child in text.split_whitespace().filter_map(|raw| raw.parse().ok()) {
+                if !children.contains(&child) {
+                    children.push(child);
+                }
+            }
+        }
+    }
+
+    // Fallback for kernels or containers that do not expose `children`.
+    if children.is_empty()
+        && let Ok(entries) = std::fs::read_dir("/proc")
+    {
+        for entry in entries.flatten() {
+            let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            let Ok(child) = name.parse::<u32>() else {
+                continue;
+            };
+            let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+                continue;
+            };
+            let ppid = stat
+                .rsplit_once(')')
+                .and_then(|(_, rest)| rest.split_whitespace().nth(1))
+                .and_then(|raw| raw.parse::<u32>().ok());
+            if ppid == Some(pid) && !children.contains(&child) {
+                children.push(child);
+            }
+        }
+    }
+
+    children
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn child_pids(_pid: u32) -> Vec<u32> {
+    Vec::new()
+}
+
+/// The command a process was started with, preferring `argv[0]` so symlinked
+/// launchers (for example `~/.local/bin/claude` -> `versions/2.1.81`) still
+/// report the name the user typed.
+#[cfg(target_os = "macos")]
+fn process_command(pid: u32) -> Option<String> {
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as libc::c_int];
+    let mut size: libc::size_t = 0;
+    let queried = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            3,
+            std::ptr::null_mut(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    } == 0;
+    if queried && size > 4 {
+        let mut buf = vec![0u8; size as usize];
+        let mut actual = size;
+        let read = unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                3,
+                buf.as_mut_ptr().cast(),
+                &mut actual,
+                std::ptr::null_mut(),
+                0,
+            )
+        } == 0;
+        if read && actual >= 4 {
+            let argc = i32::from_ne_bytes(buf[..4].try_into().ok()?);
+            if argc > 0 {
+                let mut pos = 4;
+                while pos < actual && buf[pos] != 0 {
+                    pos += 1;
+                }
+                while pos < actual && buf[pos] == 0 {
+                    pos += 1;
+                }
+                let start = pos;
+                while pos < actual && buf[pos] != 0 {
+                    pos += 1;
+                }
+                if start < pos
+                    && let Ok(argv0) = std::str::from_utf8(&buf[start..pos])
+                {
+                    return Some(argv0.to_string());
+                }
+            }
+        }
+    }
+    process_path(pid)
+}
+
+#[cfg(target_os = "macos")]
+fn process_path(pid: u32) -> Option<String> {
+    let mut buf = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    let len = unsafe {
+        libc::proc_pidpath(
+            pid as libc::c_int,
+            buf.as_mut_ptr().cast(),
+            buf.len() as u32,
+        )
+    };
+    if len <= 0 {
+        return None;
+    }
+    std::str::from_utf8(&buf[..len as usize])
+        .ok()
+        .map(str::to_string)
+}
+
+#[cfg(target_os = "linux")]
+fn process_command(pid: u32) -> Option<String> {
+    let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    let argv0 = cmdline.split(|byte| *byte == 0).next()?;
+    if !argv0.is_empty()
+        && let Ok(text) = std::str::from_utf8(argv0)
+    {
+        return Some(text.to_string());
+    }
+    std::fs::read_link(format!("/proc/{pid}/exe"))
+        .ok()
+        .map(|path| path.display().to_string())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn process_command(_pid: u32) -> Option<String> {
+    None
+}
+
 fn resolve_git_head(cwd: &Path) -> (Option<PathBuf>, Option<SystemTime>, Option<String>) {
     let mut dir = Some(cwd);
     while let Some(current) = dir {
@@ -3102,6 +3398,98 @@ mod tests {
         assert_eq!(resolve_git_head(&non_git).2, None);
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn detected_agent_process_fills_silent_pane_without_overriding_hooks() {
+        let spawned = SpawnedPane {
+            reader: None,
+            writer: None,
+            killer: None,
+            resize: None,
+            pid: None,
+        };
+        let mut pane = Pane::new("shell".to_string(), Term::new(80, 24, 1_000), None, spawned);
+
+        // A known agent typed into the pane fills an otherwise silent status.
+        assert!(pane.observe_agent_process(Some((42, "claude"))));
+        assert_eq!(pane.agent, AgentState::Working);
+        assert_eq!(pane.agent_detail, "claude running");
+        assert_eq!(pane.agent_source, AgentSource::Process);
+
+        // The same process is stable and does not churn the snapshot.
+        assert!(!pane.observe_agent_process(Some((42, "claude"))));
+
+        // An explicit hook report owns the state.
+        pane.agent = AgentState::Done;
+        pane.agent_detail = "finished".to_string();
+        pane.agent_source = AgentSource::Hook;
+        assert!(!pane.observe_agent_process(Some((42, "claude"))));
+        assert_eq!(pane.agent, AgentState::Done);
+        assert_eq!(pane.agent_detail, "finished");
+
+        // Detection only clears the state it set itself.
+        pane.agent_source = AgentSource::Process;
+        pane.agent = AgentState::Working;
+        assert!(pane.observe_agent_process(None));
+        assert_eq!(pane.agent, AgentState::Idle);
+        assert!(pane.agent_detail.is_empty());
+    }
+
+    #[test]
+    fn agent_command_names_match_manual_launches() {
+        assert_eq!(
+            agent_label_for_command("/usr/local/bin/claude"),
+            Some("claude")
+        );
+        assert_eq!(agent_label_for_command("/opt/opencode"), Some("opencode"));
+        assert_eq!(
+            agent_label_for_command("/Users/me/.local/bin/agy"),
+            Some("agy")
+        );
+        assert_eq!(agent_label_for_command("/bin/zsh"), None);
+        assert_eq!(agent_label_for_command("/usr/bin/ssh"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn detect_agent_process_finds_a_symlinked_launcher() {
+        use std::os::unix::fs::symlink;
+
+        let sleep = Path::new("/bin/sleep");
+        if !sleep.is_file() {
+            return;
+        }
+        let base = std::env::temp_dir().join(format!("symd-agent-detect-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let launcher = base.join("claude");
+        symlink(sleep, &launcher).unwrap();
+
+        let mut child = std::process::Command::new(&launcher)
+            .arg("5")
+            .spawn()
+            .expect("spawn fake agent");
+        let child_pid = child.id();
+
+        let mut found = None;
+        for _ in 0..50 {
+            if let Some(hit) = detect_agent_process(std::process::id())
+                && hit.0 == child_pid
+            {
+                found = Some(hit);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&base);
+
+        let (pid, label) = found.expect("detect the fake claude process");
+        assert_eq!(pid, child_pid);
+        assert_eq!(label, "claude");
     }
 
     #[test]

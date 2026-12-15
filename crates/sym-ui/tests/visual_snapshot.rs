@@ -114,7 +114,7 @@ fn main() {
         }
     }
 
-    let mut p1 = make_pane("p1", "zsh");
+    let mut p1 = make_pane("p1", "agy");
     write_line(
         &mut p1,
         0,
@@ -125,7 +125,12 @@ fn main() {
     p1.cwd = Some("~/Developer/Symbiote".into());
     p1.git_branch = Some("main".into());
     p1.agent = AgentState::Working;
-    p1.agent_detail = "running alacritty backend".into();
+    p1.agent_detail = "agy running".into();
+    p1.agent_session = Some(sym_protocol::PaneAgentSession {
+        agent: sym_protocol::AgentKind::Antigravity,
+        session_id: "agy-1".into(),
+        title: Some("agy".into()),
+    });
     p1.cursor_row = 2;
     p1.cursor_col = 2;
 

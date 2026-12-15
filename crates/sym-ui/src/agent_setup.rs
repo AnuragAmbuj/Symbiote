@@ -269,7 +269,28 @@ pub fn sync_installed_hooks(home: &Path) {
     if setup_marker_path(home).exists() || home.join(".symbiote/hooks/sym-agent-hook.sh").exists() {
         let _ = install_hook_files(home);
         let _ = install_skill_files(home);
+        let opencode_config = home.join(".config/opencode/opencode.json");
+        if opencode_config.parent().is_some_and(Path::exists) {
+            let _ = install_opencode_plugin(&opencode_config);
+        }
     }
+}
+
+fn opencode_plugin_path(config_path: &Path) -> Option<PathBuf> {
+    config_path
+        .parent()
+        .map(|dir| dir.join("plugins/symbiote.js"))
+}
+
+fn install_opencode_plugin(config_path: &Path) -> Result<PathBuf, String> {
+    let plugin_path = opencode_plugin_path(config_path)
+        .ok_or_else(|| "resolve OpenCode plugin path".to_string())?;
+    if let Some(parent) = plugin_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("create OpenCode plugins dir: {e}"))?;
+    }
+    std::fs::write(&plugin_path, OPENCODE_PLUGIN)
+        .map_err(|e| format!("write OpenCode plugin: {e}"))?;
+    Ok(plugin_path)
 }
 
 /// Install the hook script, `SKILL.md`, and configure all detected agents in one click.
@@ -292,17 +313,7 @@ pub fn connect_all_detected(home: &Path) -> Result<Vec<String>, String> {
                 connected.push(agent.kind.name().to_string());
             }
             AgentKind::OpenCode => {
-                let plugin_path = agent
-                    .config_path
-                    .parent()
-                    .map(|dir| dir.join("plugins/symbiote.js"))
-                    .ok_or_else(|| "resolve OpenCode plugin path".to_string())?;
-                if let Some(parent) = plugin_path.parent() {
-                    std::fs::create_dir_all(parent)
-                        .map_err(|e| format!("create OpenCode plugins dir: {e}"))?;
-                }
-                std::fs::write(&plugin_path, OPENCODE_PLUGIN)
-                    .map_err(|e| format!("write OpenCode plugin: {e}"))?;
+                install_opencode_plugin(&agent.config_path)?;
                 connected.push(agent.kind.name().to_string());
             }
             AgentKind::Cursor | AgentKind::Antigravity => {
@@ -497,6 +508,43 @@ mod tests {
                 .is_file()
         );
         assert!(base.join(".symbiote/hooks/sym-agent-hook.sh").is_file());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn startup_sync_refreshes_a_stale_opencode_plugin() {
+        let base = std::env::temp_dir().join(format!("sym-agent-sync-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join(".config/opencode/plugins")).unwrap();
+        std::fs::create_dir_all(base.join(".symbiote")).unwrap();
+        std::fs::write(setup_marker_path(&base), b"done").unwrap();
+
+        let plugin = base.join(".config/opencode/plugins/symbiote.js");
+        std::fs::write(&plugin, "// stale plugin without v2 hooks\n").unwrap();
+
+        sync_installed_hooks(&base);
+
+        let refreshed = std::fs::read_to_string(&plugin).unwrap();
+        assert!(refreshed.contains("session.hook"));
+        assert!(refreshed.contains("tool.hook"));
+        assert_ne!(refreshed, "// stale plugin without v2 hooks\n");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn startup_sync_leaves_untouched_homes_alone() {
+        let base = std::env::temp_dir().join(format!("sym-agent-sync-idle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join(".config/opencode")).unwrap();
+
+        sync_installed_hooks(&base);
+
+        assert!(
+            !base.join(".config/opencode/plugins/symbiote.js").exists(),
+            "sync must not install integrations before setup has run"
+        );
 
         let _ = std::fs::remove_dir_all(&base);
     }

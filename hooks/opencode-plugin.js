@@ -147,6 +147,43 @@ function mapEvent(event) {
       if (status === "idle") return { state: "done", detail: "finished" }
       return null
     }
+    case "session.execution.started":
+    case "session.step.started":
+      return { state: "working", detail: "thinking" }
+    case "session.execution.succeeded":
+      return { state: "done", detail: "finished" }
+    case "session.execution.failed":
+      return {
+        state: "failed",
+        detail: errorText(props.error ?? event.error),
+      }
+    case "session.execution.interrupted":
+      return { state: "idle", detail: "interrupted" }
+    case "session.tool.called":
+      return {
+        state: "working",
+        detail: toolDetail(props.tool ?? props.name, props.input ?? props.args),
+      }
+    case "session.tool.success":
+      return { state: "working", detail: `ran ${props.tool ?? props.name ?? "tool"}` }
+    case "session.tool.failed":
+      return {
+        state: "failed",
+        detail: `${props.tool ?? props.name ?? "tool"}: ${errorText(props.error)}`,
+      }
+    case "session.retry.scheduled":
+      return { state: "working", detail: "retrying" }
+    case "session.compaction.started":
+      return { state: "working", detail: "compacting" }
+    case "session.compaction.ended":
+      return { state: "working", detail: "compacted" }
+    case "session.compaction.failed":
+      return {
+        state: "failed",
+        detail: errorText(props.error ?? event.error),
+      }
+    case "session.renamed":
+      return props.title ? { state: "working", detail: "active", title: props.title } : null
     case "permission.asked":
     case "permission.updated":
       return {
@@ -222,24 +259,33 @@ export default {
   async setup(ctx) {
     const options = optionsFrom(ctx?.options)
 
-    await ctx.tool.hook("execute.before", (event) => {
-      send(options, "working", toolDetail(event?.tool, event?.input))
-    })
+    if (ctx?.session?.hook) {
+      await ctx.session.hook("prompt", () => {
+        send(options, "working", "thinking")
+      })
+    }
 
-    await ctx.tool.hook("execute.after", (event) => {
-      if (event?.status === "error") {
-        send(
-          options,
-          "failed",
-          `${event?.tool ?? "tool"}: ${errorText(event?.error)}`,
-        )
-      } else {
-        send(options, "working", `ran ${event?.tool ?? "tool"}`)
-      }
-    })
+    if (ctx?.tool?.hook) {
+      await ctx.tool.hook("execute.before", (event) => {
+        send(options, "working", toolDetail(event?.tool, event?.input))
+      })
+
+      await ctx.tool.hook("execute.after", (event) => {
+        if (event?.status === "error") {
+          send(
+            options,
+            "failed",
+            `${event?.tool ?? "tool"}: ${errorText(event?.error)}`,
+          )
+        } else {
+          send(options, "working", `ran ${event?.tool ?? "tool"}`)
+        }
+      })
+    }
 
     const controller = new AbortController()
     void (async () => {
+      if (!ctx?.event?.subscribe) return
       for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
         const mapped = mapEvent(event)
         if (mapped) send(options, mapped.state, mapped.detail, mapped.title)

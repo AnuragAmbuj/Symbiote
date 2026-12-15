@@ -146,15 +146,15 @@ pub struct Palette {
 impl Default for Palette {
     fn default() -> Self {
         Self::from_lists(
-            Rgb::new(0xc0, 0xca, 0xf5),
-            Rgb::new(0x16, 0x16, 0x1e),
-            Rgb::new(0xc0, 0xca, 0xf5),
-            Rgb::new(0x16, 0x16, 0x1e),
-            Rgb::new(0x28, 0x2e, 0x44),
-            Rgb::new(0xc0, 0xca, 0xf5),
+            Rgb::new(0xe8, 0xee, 0xeb),
+            Rgb::new(0x0a, 0x0c, 0x0d),
+            Rgb::new(0x6f, 0xe3, 0xb2),
+            Rgb::new(0x06, 0x11, 0x0d),
+            Rgb::new(0x22, 0x3a, 0x32),
+            Rgb::new(0xe8, 0xee, 0xeb),
             &[
-                0x15161e, 0xf7768e, 0x9ece6a, 0xe0af68, 0x7aa2f7, 0xbb9af7, 0x7dcfff, 0xa9b1d6,
-                0x414868, 0xf7768e, 0x9ece6a, 0xe0af68, 0x7aa2f7, 0xbb9af7, 0x7dcfff, 0xc0caf5,
+                0x0a0c0d, 0xff7a90, 0x7ee2b8, 0xf2c97d, 0x7cc7ff, 0xc3a6ff, 0x7fe3d4, 0xc6d0cc,
+                0x4a5451, 0xff9aab, 0x9becd0, 0xf7d99a, 0xa3d8ff, 0xd8c4ff, 0xa9f0e4, 0xf2f7f5,
             ],
         )
     }
@@ -339,15 +339,15 @@ pub struct Chrome {
 impl Default for Chrome {
     fn default() -> Self {
         Self {
-            surface: "#1f2335".into(),
-            raised: "#24283b".into(),
-            border: "#2f334d".into(),
-            text: "#c0caf5".into(),
-            muted: "#868eae".into(),
-            accent: "#7aa2f7".into(),
-            on_accent: "#16161e".into(),
-            attention: "#f7768e".into(),
-            radius: 6.0,
+            surface: "#101314".into(),
+            raised: "#161a1b".into(),
+            border: "#242b2c".into(),
+            text: "#e8eeeb".into(),
+            muted: "#8b9591".into(),
+            accent: "#6fe3b2".into(),
+            on_accent: "#06110d".into(),
+            attention: "#ff6b81".into(),
+            radius: 8.0,
         }
     }
 }

@@ -179,7 +179,14 @@ title with the existing `tab.rename` command.
 
 The **Connect Detected Agents** action installs the shared hook and skill,
 updates detected agent configurations, and reports progress and errors in
-Settings and the status bar.
+Settings and the status bar. Symbiote also refreshes the installed hook, skill,
+and OpenCode plugin on startup after setup, so app updates don't leave a stale
+integration behind.
+
+If you launch `claude`, `opencode`, `agy`, `gemini`, `codex`, or
+`cursor-agent` by typing it into a pane, the daemon detects the process under
+the pane shell and shows the pane as working. An explicit hook report always
+takes precedence over that detection.
 
 ## Agents in panes
 

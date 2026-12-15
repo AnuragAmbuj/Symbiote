@@ -232,6 +232,7 @@ fn serve_loop(inbox: Receiver<Event>, mut workspace: Workspace, socket: &Path, s
         if workspace.revision() != last_saved_revision {
             last_dirty_at.get_or_insert_with(Instant::now);
         }
+        workspace.poll_agent_processes();
         if let Some(dirty_at) = last_dirty_at
             && dirty_at.elapsed() >= Duration::from_secs(2)
         {
