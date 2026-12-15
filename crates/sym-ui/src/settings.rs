@@ -1101,28 +1101,33 @@ fn render_settings_inner<V: 'static>(
                 ),
         );
 
-    header = header.child(
-        div()
-            .id("settings-close-btn")
-            .w(px(26.0))
-            .h(px(26.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(6.0))
-            .cursor_pointer()
-            .hover(|s| s.bg(rgb(p.hover)))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                on_state(this).close();
-                on_action(this, SettingsAction::Close, cx);
-                if standalone_window {
-                    window.remove_window();
-                }
-                cx.notify();
-            }))
-            .child(icon(CLOSE, 12.0, p.dim))
-            .test_observed(),
-    );
+    // The standalone window already has native traffic lights on macOS, so the
+    // custom close button is only drawn where those don't exist: the embedded
+    // modal and standalone windows on Linux and other platforms.
+    if !standalone_window || !cfg!(target_os = "macos") {
+        header = header.child(
+            div()
+                .id("settings-close-btn")
+                .w(px(26.0))
+                .h(px(26.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.0))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(p.hover)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    on_state(this).close();
+                    on_action(this, SettingsAction::Close, cx);
+                    if standalone_window {
+                        window.remove_window();
+                    }
+                    cx.notify();
+                }))
+                .child(icon(CLOSE, 12.0, p.dim))
+                .test_observed(),
+        );
+    }
 
     let mut tab_bar = div()
         .id("settings-tab-bar")
@@ -3801,7 +3806,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn gpui_standalone_settings_close_button_removes_the_window(cx: &mut TestAppContext) {
+    fn standalone_settings_close_control_matches_platform(cx: &mut TestAppContext) {
         let (win_handle, host) = cx.update(|cx| {
             gpui_kit::init(cx);
             gpui_kit::open_window(
@@ -3828,20 +3833,32 @@ mod tests {
             .expect("open standalone settings test window")
         });
 
-        assert_eq!(cx.windows().len(), 1);
-        cx.update_window(win_handle, |_, window, cx| {
-            window.click("settings-close-btn", cx);
-        })
-        .expect("click standalone settings close");
+        if cfg!(target_os = "macos") {
+            // macOS shows native traffic lights in the standalone window, so
+            // the custom close button must not duplicate them.
+            cx.update_window(win_handle, |_, window, _| {
+                assert!(
+                    window.try_find("settings-close-btn").is_none(),
+                    "standalone settings should rely on native traffic lights on macOS"
+                );
+            })
+            .expect("inspect standalone settings header");
+        } else {
+            assert_eq!(cx.windows().len(), 1);
+            cx.update_window(win_handle, |_, window, cx| {
+                window.click("settings-close-btn", cx);
+            })
+            .expect("click standalone settings close");
 
-        host.read_with(cx, |host, _| {
-            assert!(!host.state.open);
-            assert_eq!(host.actions.last(), Some(&SettingsAction::Close));
-        });
-        assert!(
-            cx.windows().is_empty(),
-            "the standalone close button should remove the window"
-        );
+            host.read_with(cx, |host, _| {
+                assert!(!host.state.open);
+                assert_eq!(host.actions.last(), Some(&SettingsAction::Close));
+            });
+            assert!(
+                cx.windows().is_empty(),
+                "the standalone close button should remove the window"
+            );
+        }
     }
 
     #[gpui_kit::test]
