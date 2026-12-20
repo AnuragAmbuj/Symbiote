@@ -403,6 +403,12 @@ impl RemoteBoxDialogState {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+struct ImeState {
+    marked_text: String,
+    marked_selection: Option<std::ops::Range<usize>>,
+}
+
 #[derive(Clone, Debug)]
 struct SearchState {
     pane_id: PaneId,
@@ -658,6 +664,7 @@ pub struct Shell {
     prompt: Option<PromptState>,
     palette: Option<PaletteState>,
     search: Option<SearchState>,
+    ime: ImeState,
     context_menu: Option<menus::ContextMenuState>,
 }
 
@@ -739,6 +746,7 @@ impl Shell {
             prompt: None,
             palette: None,
             search: None,
+            ime: ImeState::default(),
             context_menu: None,
         }
     }
@@ -5737,13 +5745,65 @@ impl Shell {
         );
 
         let pid_drop = pane.id.clone();
+        let ime_focus = self.focus_handle.clone();
+        let ime_entity = cx.entity();
+        let ime_active_text = if focused && !self.ime.marked_text.is_empty() {
+            Some(self.ime.marked_text.clone())
+        } else {
+            None
+        };
+        let ime_cursor_pos = if focused && !self.ime.marked_text.is_empty() {
+            self.metrics.lock().ok().and_then(|g| {
+                g.get(&pane.id).map(|m| {
+                    (
+                        m.padding + pane.cursor_col as f32 * m.cell_w,
+                        m.padding + pane.cursor_row as f32 * m.cell_h,
+                    )
+                })
+            })
+        } else {
+            None
+        };
         let grid_wrap = div()
             .id(SharedString::from(format!("grid-{}", pane.id.0)))
+            .relative()
             .flex_grow(1.0)
             .size_full()
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
+            .when(focused, |el| {
+                el.child(
+                    gpui_kit::canvas(
+                        |_, _, _| (),
+                        move |bounds, (), window, cx| {
+                            window.handle_input(
+                                &ime_focus,
+                                gpui_kit::ElementInputHandler::new(bounds, ime_entity.clone()),
+                                cx,
+                            );
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+            })
+            .when_some(ime_active_text.zip(ime_cursor_pos), |el, (preedit, (x, y))| {
+                el.child(
+                    div()
+                        .absolute()
+                        .left(px(x))
+                        .top(px(y))
+                        .px(px(3.0))
+                        .py(px(1.0))
+                        .bg(rgb(p.chrome))
+                        .border_b_1()
+                        .border_color(rgb(p.accent))
+                        .text_size(px(theme.fonts.mono_size))
+                        .text_color(rgb(p.foreground))
+                        .child(shared(preedit)),
+                )
+            })
             .on_drop::<gpui_kit::ExternalPaths>(cx.listener(
                 move |this, paths: &gpui_kit::ExternalPaths, _, cx| {
                     let joined = paths
@@ -8843,6 +8903,9 @@ impl Render for Shell {
                     }
                     return;
                 }
+                if !this.ime.marked_text.is_empty() {
+                    return;
+                }
                 match encode_pty_key_chord(
                     event.keystroke.key.as_str(),
                     event.keystroke.key_char.as_deref(),
@@ -9279,6 +9342,137 @@ fn open_workspace_window(cx: &mut gpui_kit::App) {
         },
         |window, cx| cx.new(|cx| Shell::new(window, cx)),
     );
+}
+
+fn utf16_offset_to_byte(text: &str, utf16_offset: usize) -> usize {
+    let mut u16_count = 0usize;
+    for (byte_idx, ch) in text.char_indices() {
+        if u16_count >= utf16_offset {
+            return byte_idx;
+        }
+        u16_count += ch.len_utf16();
+    }
+    text.len()
+}
+
+impl gpui_kit::EntityInputHandler for Shell {
+    fn text_for_range(
+        &mut self,
+        range: std::ops::Range<usize>,
+        adjusted_range: &mut Option<std::ops::Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let len_u16 = self.ime.marked_text.encode_utf16().count();
+        let start = range.start.min(len_u16);
+        let end = range.end.min(len_u16).max(start);
+        *adjusted_range = Some(start..end);
+        let b0 = utf16_offset_to_byte(&self.ime.marked_text, start);
+        let b1 = utf16_offset_to_byte(&self.ime.marked_text, end);
+        Some(self.ime.marked_text[b0..b1].to_string())
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<gpui_kit::UTF16Selection> {
+        let range = self.ime.marked_selection.clone().unwrap_or(0..0);
+        Some(gpui_kit::UTF16Selection {
+            range,
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<std::ops::Range<usize>> {
+        if self.ime.marked_text.is_empty() {
+            None
+        } else {
+            Some(0..self.ime.marked_text.encode_utf16().count())
+        }
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if !self.ime.marked_text.is_empty() || self.ime.marked_selection.is_some() {
+            self.ime.marked_text.clear();
+            self.ime.marked_selection = None;
+            cx.notify();
+        }
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        _range: Option<std::ops::Range<usize>>,
+        text: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ime.marked_text.clear();
+        self.ime.marked_selection = None;
+        if !text.is_empty() {
+            self.send_text(text);
+        }
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range: Option<std::ops::Range<usize>>,
+        new_text: &str,
+        new_selected_range: Option<std::ops::Range<usize>>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(r) = range {
+            let b0 = utf16_offset_to_byte(&self.ime.marked_text, r.start);
+            let b1 = utf16_offset_to_byte(&self.ime.marked_text, r.end);
+            self.ime.marked_text.replace_range(b0..b1, new_text);
+        } else {
+            self.ime.marked_text = new_text.to_string();
+        }
+        let len_u16 = self.ime.marked_text.encode_utf16().count();
+        self.ime.marked_selection = Some(
+            new_selected_range
+                .map(|r| r.start.min(len_u16)..r.end.min(len_u16).max(r.start.min(len_u16)))
+                .unwrap_or(len_u16..len_u16),
+        );
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range_utf16: std::ops::Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let pane_id = self.ui_pane.clone()?;
+        let (_, _, pane) = self.snapshot.find_pane(&pane_id)?;
+        let metrics = self.metrics.lock().ok()?.get(&pane_id).copied()?;
+        let ox: f32 = metrics.bounds.origin.x.into();
+        let oy: f32 = metrics.bounds.origin.y.into();
+        let x = ox + metrics.padding + pane.cursor_col as f32 * metrics.cell_w;
+        let y = oy + metrics.padding + pane.cursor_row as f32 * metrics.cell_h;
+        let _ = element_bounds;
+        Some(Bounds {
+            origin: point(px(x), px(y)),
+            size: size(px(metrics.cell_w.max(8.0)), px(metrics.cell_h.max(16.0))),
+        })
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
 }
 
 pub fn bindings() -> Vec<KeyBinding> {
