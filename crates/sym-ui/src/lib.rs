@@ -6512,6 +6512,16 @@ impl Shell {
                 } else {
                     "waiting for input".to_string()
                 };
+                let detail = if let Some(last_cmd) = pane.commands.last() {
+                    let cmd_name = last_cmd.command.split_whitespace().next().unwrap_or("cmd");
+                    if last_cmd.summary.is_empty() {
+                        format!("{detail} · ran {cmd_name}")
+                    } else {
+                        format!("{detail} · ran {cmd_name} ({})", last_cmd.summary)
+                    }
+                } else {
+                    detail
+                };
 
                 list = list.child(
                     div()

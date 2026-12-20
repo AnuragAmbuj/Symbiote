@@ -1850,6 +1850,21 @@ impl Workspace {
             }
             "box.connect" => {
                 let box_id = arg("box_id");
+                if self.approval_policy_enabled {
+                    let req_id = self.id("apr");
+                    self.pending_approvals.push(ApprovalRequest {
+                        id: req_id.clone(),
+                        command: "box.connect".to_string(),
+                        args: vec![("box_id".to_string(), box_id.clone())],
+                        pane_id: None,
+                        reason: format!("remote box connect `{box_id}` gated by policy"),
+                        created_at: unix_now_secs(),
+                    });
+                    self.touch();
+                    return Ok(Outcome::Text(format!(
+                        "queued approval {req_id} for box.connect {box_id}"
+                    )));
+                }
                 let (box_name, box_host) = {
                     let b = self
                         .boxes
@@ -2482,6 +2497,21 @@ impl Workspace {
             }
             "pane.close" => {
                 let target = self.resolve_pane(&arg("pane"))?;
+                if self.approval_policy_enabled {
+                    let req_id = self.id("apr");
+                    self.pending_approvals.push(ApprovalRequest {
+                        id: req_id.clone(),
+                        command: "pane.close".to_string(),
+                        args: vec![("pane".to_string(), target.0.clone())],
+                        pane_id: Some(target.clone()),
+                        reason: format!("pane.close `{target}` gated by policy"),
+                        created_at: unix_now_secs(),
+                    });
+                    self.touch();
+                    return Ok(Outcome::Text(format!(
+                        "queued approval {req_id} for pane.close {target}"
+                    )));
+                }
                 let (s, t) = self
                     .locate(&target)
                     .ok_or_else(|| format!("no pane `{target}`"))?;
@@ -3088,8 +3118,12 @@ impl Workspace {
                     .position(|a| a.id == id)
                     .ok_or_else(|| format!("no pending approval `{id}`"))?;
                 let req = self.pending_approvals.remove(pos);
+                let prev = self.approval_policy_enabled;
+                self.approval_policy_enabled = false;
+                let result = self.dispatch_builtin(&req.command, &req.args);
+                self.approval_policy_enabled = prev;
                 self.touch();
-                self.dispatch_builtin(&req.command, &req.args)
+                result
             }
             "approval.deny" => {
                 let id = arg("id");
