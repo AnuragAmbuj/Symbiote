@@ -82,7 +82,11 @@ fn char_class(ch: char) -> u8 {
 }
 
 /// Compute inclusive `(start, end)` cell bounds for a double-click word selection.
-pub fn word_bounds_at(pane: &PaneSnapshot, col: usize, row: usize) -> ((usize, usize), (usize, usize)) {
+pub fn word_bounds_at(
+    pane: &PaneSnapshot,
+    col: usize,
+    row: usize,
+) -> ((usize, usize), (usize, usize)) {
     if pane.rows == 0 || pane.cols == 0 {
         return ((0, 0), (0, 0));
     }
@@ -139,7 +143,10 @@ pub fn link_at(pane: &PaneSnapshot, col: usize, row: usize) -> Option<String> {
     // 2. Scan whitespace-delimited token around `col` in the visible row.
     let row_start = row * pane.cols;
     let row_end = (row_start + pane.cols).min(pane.cells.len());
-    let chars: Vec<char> = pane.cells[row_start..row_end].iter().map(|c| c.ch).collect();
+    let chars: Vec<char> = pane.cells[row_start..row_end]
+        .iter()
+        .map(|c| c.ch)
+        .collect();
     if col >= chars.len() || chars[col].is_whitespace() {
         return None;
     }
@@ -408,7 +415,9 @@ pub fn terminal_canvas(
 
             let pane_hash = hash_pane_id(&pane.id);
             let active_sel = selection.filter(|s| s.pane_id_hash == pane_hash);
-            let active_search = search_highlight.as_ref().filter(|s| s.pane_id_hash == pane_hash);
+            let active_search = search_highlight
+                .as_ref()
+                .filter(|s| s.pane_id_hash == pane_hash);
 
             let render_rows = pane.rows.min(metrics.rows);
             let render_cols = pane.cols.min(metrics.cols);

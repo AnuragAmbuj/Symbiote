@@ -688,7 +688,12 @@ impl Term {
     ///
     /// Returns matches ordered from oldest (largest `lines_from_bottom`) to newest,
     /// where `lines_from_bottom == 0` is the bottom row of the live screen.
-    pub fn search_scrollback(&self, query: &str, case_sensitive: bool, limit: usize) -> Vec<(usize, usize, usize, String)> {
+    pub fn search_scrollback(
+        &self,
+        query: &str,
+        case_sensitive: bool,
+        limit: usize,
+    ) -> Vec<(usize, usize, usize, String)> {
         if query.is_empty() {
             return Vec::new();
         }

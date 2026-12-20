@@ -616,12 +616,11 @@ fn run_worker(rx: Receiver<WorkerMsg>, state: Arc<Mutex<DaemonState>>) {
                                         if case_sensitive { "true" } else { "false" }.to_string(),
                                     ),
                                 ];
-                                if let Ok(Response::Json { value }) = c.invoke("pane.search", args) {
-                                    let rows = value
-                                        .get("rows")
-                                        .and_then(|v| v.as_u64())
-                                        .unwrap_or(24)
-                                        as usize;
+                                if let Ok(Response::Json { value }) = c.invoke("pane.search", args)
+                                {
+                                    let rows =
+                                        value.get("rows").and_then(|v| v.as_u64()).unwrap_or(24)
+                                            as usize;
                                     let hits = value
                                         .get("matches")
                                         .and_then(|v| v.as_array())
@@ -637,9 +636,7 @@ fn run_worker(rx: Receiver<WorkerMsg>, state: Arc<Mutex<DaemonState>>) {
                                                             .get("start_col")?
                                                             .as_u64()?
                                                             as usize,
-                                                        end_col: item
-                                                            .get("end_col")?
-                                                            .as_u64()?
+                                                        end_col: item.get("end_col")?.as_u64()?
                                                             as usize,
                                                     })
                                                 })

@@ -21,7 +21,7 @@ use sym_protocol::{
 
 use crate::keys;
 use crate::pty::{PtySpawn, SpawnSpec, SystemSpawner};
-use crate::term::{Osc133Event, Osc133Scanner, Osc7Scanner, Term};
+use crate::term::{Osc7Scanner, Osc133Event, Osc133Scanner, Term};
 use crate::themes::{load_theme, save_user_theme, theme_names, themes_dir};
 
 /// What the daemon's thread has to react to.
@@ -1975,11 +1975,12 @@ impl Workspace {
                 let name = arg("name");
                 let requested_cwd = arg("cwd");
                 let worktree_branch = arg("worktree");
-                let mut start_cwd = (!requested_cwd.is_empty()).then(|| PathBuf::from(&requested_cwd));
+                let mut start_cwd =
+                    (!requested_cwd.is_empty()).then(|| PathBuf::from(&requested_cwd));
                 if !worktree_branch.is_empty() {
-                    let base = start_cwd
-                        .clone()
-                        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+                    let base = start_cwd.clone().unwrap_or_else(|| {
+                        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+                    });
                     start_cwd = Some(create_git_worktree(&base, &worktree_branch)?);
                 }
                 let id = SpaceId(self.id("space"));
@@ -2853,11 +2854,7 @@ impl Workspace {
                 let scrollback = pane.grid.scrollback_len();
                 let matches = pane.grid.search_scrollback(&query, case_sensitive, limit);
                 let all_lines: Vec<String> = if context > 0 {
-                    pane.grid
-                        .tail_text(0)
-                        .lines()
-                        .map(str::to_string)
-                        .collect()
+                    pane.grid.tail_text(0).lines().map(str::to_string).collect()
                 } else {
                     Vec::new()
                 };
@@ -3270,7 +3267,9 @@ impl Workspace {
                     .locate(&target)
                     .ok_or_else(|| format!("no pane `{target}`"))?;
                 if self.spaces[s].tabs[t].panes.len() <= 1 {
-                    return Err(format!("pane `{target}` is already the only pane in its tab"));
+                    return Err(format!(
+                        "pane `{target}` is already the only pane in its tab"
+                    ));
                 }
                 let pane = self.spaces[s].tabs[t]
                     .panes
@@ -3395,7 +3394,9 @@ impl Workspace {
                 self.active_space = Some(self.spaces[dst_s].id.clone());
                 self.focused_pane = Some(pane_id.clone());
                 self.touch();
-                Ok(Outcome::Text(format!("joined {pane_id} beside {target_id}")))
+                Ok(Outcome::Text(format!(
+                    "joined {pane_id} beside {target_id}"
+                )))
             }
             "pane.broadcast" => {
                 let text = arg("text");
@@ -3436,10 +3437,7 @@ impl Workspace {
             "pane.monitor" => {
                 let target = self.resolve_pane(&arg("pane"))?;
                 let activity = arg("activity") == "true";
-                let silence_ms = arg("silence_ms")
-                    .parse::<u64>()
-                    .ok()
-                    .filter(|&v| v > 0);
+                let silence_ms = arg("silence_ms").parse::<u64>().ok().filter(|&v| v > 0);
                 let pane = self
                     .pane_mut(&target)
                     .ok_or_else(|| format!("no pane `{target}`"))?;
@@ -3540,7 +3538,9 @@ impl Workspace {
                 tab.layout = tab.layout.arrange(&preset)?;
                 tab.zoomed = None;
                 self.touch();
-                Ok(Outcome::Text(format!("applied layout `{preset}` to {tab_id}")))
+                Ok(Outcome::Text(format!(
+                    "applied layout `{preset}` to {tab_id}"
+                )))
             }
             "tab.rotate" => {
                 let (space_id, tab_id) = self.resolve_tab(&arg("tab"))?;
@@ -3594,7 +3594,10 @@ impl Workspace {
                     .unwrap_or_else(|| PathBuf::from("."));
                 let space_id = self.apply_recipe_toml(&contents, &base_dir)?;
                 self.touch();
-                Ok(Outcome::Text(format!("started recipe space {}", space_id.0)))
+                Ok(Outcome::Text(format!(
+                    "started recipe space {}",
+                    space_id.0
+                )))
             }
             other => Err(format!(
                 "`{other}` is in the manifest but not implemented yet: {other}"

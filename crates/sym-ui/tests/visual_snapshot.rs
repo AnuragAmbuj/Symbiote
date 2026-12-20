@@ -212,7 +212,7 @@ fn main() {
                         },
                         focused: PaneId("p1".into()),
                         zoomed: None,
-                    sync_panes: false,
+                        sync_panes: false,
                         panes: vec![p1],
                     },
                     TabSnapshot {
@@ -224,7 +224,7 @@ fn main() {
                         },
                         focused: PaneId("p2".into()),
                         zoomed: None,
-                    sync_panes: false,
+                        sync_panes: false,
                         panes: vec![p2],
                     },
                 ],

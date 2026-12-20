@@ -249,13 +249,22 @@ mod tests {
     #[test]
     fn kitty_csi_u_distinguishes_shift_and_ctrl_enter() {
         assert_eq!(encode("enter").expect("enter"), b"\r".to_vec());
-        assert_eq!(encode("shift-enter").expect("shift-enter"), b"\x1b[13;2u".to_vec());
-        assert_eq!(encode("ctrl-enter").expect("ctrl-enter"), b"\x1b[13;5u".to_vec());
+        assert_eq!(
+            encode("shift-enter").expect("shift-enter"),
+            b"\x1b[13;2u".to_vec()
+        );
+        assert_eq!(
+            encode("ctrl-enter").expect("ctrl-enter"),
+            b"\x1b[13;5u".to_vec()
+        );
         assert_eq!(
             encode("ctrl-shift-enter").expect("ctrl-shift-enter"),
             b"\x1b[13;6u".to_vec()
         );
-        assert_eq!(encode("shift-space").expect("shift-space"), b"\x1b[32;2u".to_vec());
+        assert_eq!(
+            encode("shift-space").expect("shift-space"),
+            b"\x1b[32;2u".to_vec()
+        );
         assert_eq!(
             encode("shift-backspace").expect("shift-bs"),
             b"\x1b[127;2u".to_vec()

@@ -340,7 +340,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         summary: "Paste a named buffer into a pane",
         args: &[
             ArgSpec::required("name", ArgKind::Text, "Buffer name"),
-            ArgSpec::optional("pane", ArgKind::Id, "", "Target pane, default the focused one"),
+            ArgSpec::optional(
+                "pane",
+                ArgKind::Id,
+                "",
+                "Target pane, default the focused one",
+            ),
         ],
         mutates: true,
     },
@@ -528,7 +533,12 @@ pub const COMMANDS: &[CommandSpec] = &[
             ArgSpec::required("from", ArgKind::Id, "Source pane id"),
             ArgSpec::required("to", ArgKind::Id, "Destination pane id"),
             ArgSpec::optional("lines", ArgKind::Number, "40", "Tail lines to hand off"),
-            ArgSpec::optional("prefix", ArgKind::Text, "", "Optional header text before output"),
+            ArgSpec::optional(
+                "prefix",
+                ArgKind::Text,
+                "",
+                "Optional header text before output",
+            ),
         ],
         mutates: true,
     },
@@ -723,8 +733,18 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "",
                 "Working directory for the new shell",
             ),
-            ArgSpec::optional("cmd", ArgKind::Text, "", "Optional command line to exec directly"),
-            ArgSpec::optional("env", ArgKind::Text, "", "Extra env vars (KEY=VAL,KEY2=VAL2)"),
+            ArgSpec::optional(
+                "cmd",
+                ArgKind::Text,
+                "",
+                "Optional command line to exec directly",
+            ),
+            ArgSpec::optional(
+                "env",
+                ArgKind::Text,
+                "",
+                "Extra env vars (KEY=VAL,KEY2=VAL2)",
+            ),
             ArgSpec::optional(
                 "remain_on_exit",
                 ArgKind::Enum(&["false", "true"]),
@@ -888,14 +908,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         name: "space.up",
         category: "space",
         summary: "Reconstruct a space layout from a declarative .symbiote.toml recipe file",
-        args: &[
-            ArgSpec::optional(
-                "path",
-                ArgKind::Text,
-                ".symbiote.toml",
-                "Path to recipe file or directory containing .symbiote.toml",
-            ),
-        ],
+        args: &[ArgSpec::optional(
+            "path",
+            ArgKind::Text,
+            ".symbiote.toml",
+            "Path to recipe file or directory containing .symbiote.toml",
+        )],
         mutates: true,
     },
     CommandSpec {
@@ -1002,8 +1020,18 @@ pub const COMMANDS: &[CommandSpec] = &[
             ),
             ArgSpec::optional("cwd", ArgKind::Text, "", "Working directory for the shell"),
             ArgSpec::optional("group", ArgKind::Id, "", "Optional tab group id"),
-            ArgSpec::optional("cmd", ArgKind::Text, "", "Optional command line to exec directly"),
-            ArgSpec::optional("env", ArgKind::Text, "", "Extra env vars (KEY=VAL,KEY2=VAL2)"),
+            ArgSpec::optional(
+                "cmd",
+                ArgKind::Text,
+                "",
+                "Optional command line to exec directly",
+            ),
+            ArgSpec::optional(
+                "env",
+                ArgKind::Text,
+                "",
+                "Extra env vars (KEY=VAL,KEY2=VAL2)",
+            ),
             ArgSpec::optional(
                 "remain_on_exit",
                 ArgKind::Enum(&["false", "true"]),

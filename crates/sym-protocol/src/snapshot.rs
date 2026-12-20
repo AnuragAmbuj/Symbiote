@@ -204,8 +204,9 @@ impl Layout {
             "tiled" => Self::tiled(&panes).ok_or_else(|| "no panes to tile".to_string()),
             "even-h" => Self::chain(&panes, SplitDir::Right)
                 .ok_or_else(|| "no panes to arrange".to_string()),
-            "even-v" => Self::chain(&panes, SplitDir::Down)
-                .ok_or_else(|| "no panes to arrange".to_string()),
+            "even-v" => {
+                Self::chain(&panes, SplitDir::Down).ok_or_else(|| "no panes to arrange".to_string())
+            }
             "main-left" => {
                 if panes.len() <= 1 {
                     return Ok(self.clone());

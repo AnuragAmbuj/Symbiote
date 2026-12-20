@@ -2974,7 +2974,9 @@ fn render_servers_tab<V: 'static>(
                                     .child({
                                         let prov_name = remove_name.clone();
                                         render_server_action_button(
-                                            SharedString::from(format!("server-setup-{remove_name}")),
+                                            SharedString::from(format!(
+                                                "server-setup-{remove_name}"
+                                            )),
                                             "Setup Agent",
                                             false,
                                             p,
@@ -2982,7 +2984,9 @@ fn render_servers_tab<V: 'static>(
                                             move |this, cx| {
                                                 on_action(
                                                     this,
-                                                    SettingsAction::ProvisionEndpoint(prov_name.clone()),
+                                                    SettingsAction::ProvisionEndpoint(
+                                                        prov_name.clone(),
+                                                    ),
                                                     cx,
                                                 );
                                             },

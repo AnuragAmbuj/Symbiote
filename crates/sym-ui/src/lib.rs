@@ -1056,7 +1056,10 @@ impl Shell {
         if scrolled_up > 0 {
             self.run_cmd(
                 "pane.scroll",
-                &[("pane", pane.0.clone()), ("lines", format!("-{scrolled_up}"))],
+                &[
+                    ("pane", pane.0.clone()),
+                    ("lines", format!("-{scrolled_up}")),
+                ],
             );
         }
     }
@@ -2047,9 +2050,7 @@ impl Shell {
                 let row_from_bottom =
                     pane.scrolled_up + pane.rows.saturating_sub(1).saturating_sub(row);
                 let is_active = active_hit.is_some_and(|h| {
-                    h.lines_from_bottom == row_from_bottom
-                        && h.start_col == c0
-                        && h.end_col == c1
+                    h.lines_from_bottom == row_from_bottom && h.start_col == c0 && h.end_col == c1
                 });
                 (row, c0, c1, is_active)
             })
@@ -2271,7 +2272,9 @@ impl Shell {
             for tab in &space.tabs {
                 for pane in &tab.panes {
                     seen_panes.insert(pane.id.clone());
-                    let prev_bell = self.last_bell_counts.insert(pane.id.clone(), pane.bell_count);
+                    let prev_bell = self
+                        .last_bell_counts
+                        .insert(pane.id.clone(), pane.bell_count);
                     if let Some(prev) = prev_bell
                         && pane.bell_count > prev
                     {
@@ -5788,22 +5791,25 @@ impl Shell {
                     .inset_0(),
                 )
             })
-            .when_some(ime_active_text.zip(ime_cursor_pos), |el, (preedit, (x, y))| {
-                el.child(
-                    div()
-                        .absolute()
-                        .left(px(x))
-                        .top(px(y))
-                        .px(px(3.0))
-                        .py(px(1.0))
-                        .bg(rgb(p.chrome))
-                        .border_b_1()
-                        .border_color(rgb(p.accent))
-                        .text_size(px(theme.fonts.mono_size))
-                        .text_color(rgb(p.foreground))
-                        .child(shared(preedit)),
-                )
-            })
+            .when_some(
+                ime_active_text.zip(ime_cursor_pos),
+                |el, (preedit, (x, y))| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .left(px(x))
+                            .top(px(y))
+                            .px(px(3.0))
+                            .py(px(1.0))
+                            .bg(rgb(p.chrome))
+                            .border_b_1()
+                            .border_color(rgb(p.accent))
+                            .text_size(px(theme.fonts.mono_size))
+                            .text_color(rgb(p.foreground))
+                            .child(shared(preedit)),
+                    )
+                },
+            )
             .on_drop::<gpui_kit::ExternalPaths>(cx.listener(
                 move |this, paths: &gpui_kit::ExternalPaths, _, cx| {
                     let joined = paths
@@ -7239,7 +7245,9 @@ impl Shell {
                                             .text_size(px(12.0))
                                             .text_color(rgb(p.muted))
                                             .cursor_pointer()
-                                            .hover(|s| s.bg(rgb(p.hover)).text_color(rgb(p.foreground)))
+                                            .hover(|s| {
+                                                s.bg(rgb(p.hover)).text_color(rgb(p.foreground))
+                                            })
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.run_cmd("popup.close", &[]);
                                                 cx.notify();
@@ -8212,19 +8220,15 @@ impl Shell {
             .and_then(|pid| self.snapshot.find_pane(pid))
             .map(|(_, _, pane)| pane);
         let git_dirty = focused_pane_snap.map(|p| p.git_dirty_count).unwrap_or(0);
-        let last_cmd_summary = focused_pane_snap
-            .and_then(|p| p.commands.last())
-            .map(|c| {
-                let name = c.command.split_whitespace().next().unwrap_or("cmd");
-                if c.summary.is_empty() {
-                    name.to_string()
-                } else {
-                    format!("{name} · {}", c.summary)
-                }
-            });
-        let active_tab_sync = self
-            .active_tab()
-            .map(|t| (t.id.clone(), t.sync_panes));
+        let last_cmd_summary = focused_pane_snap.and_then(|p| p.commands.last()).map(|c| {
+            let name = c.command.split_whitespace().next().unwrap_or("cmd");
+            if c.summary.is_empty() {
+                name.to_string()
+            } else {
+                format!("{name} · {}", c.summary)
+            }
+        });
+        let active_tab_sync = self.active_tab().map(|t| (t.id.clone(), t.sync_panes));
         let space_name = self
             .active_space()
             .map(|s| s.name.as_str())
@@ -9892,7 +9896,7 @@ mod tests {
                         },
                         focused: PaneId("p1".into()),
                         zoomed: None,
-                sync_panes: false,
+                        sync_panes: false,
                         panes: vec![p1],
                     },
                     TabSnapshot {
@@ -9904,7 +9908,7 @@ mod tests {
                         },
                         focused: PaneId("p2".into()),
                         zoomed: None,
-                sync_panes: false,
+                        sync_panes: false,
                         panes: vec![p2],
                     },
                 ],
