@@ -1,21 +1,106 @@
 {
+  "version": "manifest/v1",
   "commands": [
     {
+      "name": "agent.history",
+      "category": "agent",
+      "summary": "List recent resumable sessions across Claude Code, OpenCode, and Antigravity",
+      "mutates": false,
       "args": [
         {
-          "default": null,
-          "kind": "id",
-          "name": "pane",
-          "required": true,
-          "summary": "Pane to label, or the focused pane",
-          "values": []
+          "name": "agent",
+          "kind": "enum",
+          "required": false,
+          "default": "all",
+          "values": [
+            "all",
+            "claude",
+            "opencode",
+            "antigravity"
+          ],
+          "summary": "Filter sessions by agent kind"
         },
         {
-          "default": null,
+          "name": "limit",
+          "kind": "number",
+          "required": false,
+          "default": "50",
+          "values": [],
+          "summary": "Maximum number of sessions to return"
+        }
+      ]
+    },
+    {
+      "name": "agent.resume",
+      "category": "agent",
+      "summary": "Open a tab in the active space and automatically resume an agent session",
+      "mutates": true,
+      "args": [
+        {
+          "name": "agent",
           "kind": "enum",
-          "name": "state",
           "required": true,
-          "summary": "What the agent in that pane is doing",
+          "default": null,
+          "values": [
+            "claude",
+            "opencode",
+            "antigravity"
+          ],
+          "summary": "Which agent owns the session"
+        },
+        {
+          "name": "session",
+          "kind": "text",
+          "required": true,
+          "default": null,
+          "values": [],
+          "summary": "Agent session or conversation ID to resume"
+        },
+        {
+          "name": "cwd",
+          "kind": "text",
+          "required": false,
+          "default": "",
+          "values": [],
+          "summary": "Working directory for the resumed session"
+        },
+        {
+          "name": "title",
+          "kind": "text",
+          "required": false,
+          "default": "",
+          "values": [],
+          "summary": "Optional tab title for the resumed session"
+        },
+        {
+          "name": "space",
+          "kind": "id",
+          "required": false,
+          "default": "",
+          "values": [],
+          "summary": "Space ID to open the session in; defaults to the active space"
+        }
+      ]
+    },
+    {
+      "name": "agent.status",
+      "category": "agent",
+      "summary": "Report or set the agent state of a pane so the sidebar shows it",
+      "mutates": true,
+      "args": [
+        {
+          "name": "pane",
+          "kind": "id",
+          "required": true,
+          "default": null,
+          "values": [],
+          "summary": "Pane to label, or the focused pane"
+        },
+        {
+          "name": "state",
+          "kind": "enum",
+          "required": true,
+          "default": null,
           "values": [
             "idle",
             "working",
@@ -23,279 +108,295 @@
             "needs-input",
             "done",
             "failed"
-          ]
+          ],
+          "summary": "What the agent in that pane is doing"
         },
         {
-          "default": "",
-          "kind": "text",
           "name": "detail",
+          "kind": "text",
           "required": false,
-          "summary": "Short text shown next to the state",
-          "values": []
+          "default": "",
+          "values": [],
+          "summary": "Short text shown next to the state"
+        },
+        {
+          "name": "title",
+          "kind": "text",
+          "required": false,
+          "default": "",
+          "values": [],
+          "summary": "Optional ongoing work or session title shown on the agent card and tab"
         }
-      ],
-      "category": "agent",
-      "mutates": true,
-      "name": "agent.status",
-      "summary": "Report or set the agent state of a pane so the sidebar shows it"
+      ]
     },
     {
+      "name": "box.add",
+      "category": "box",
+      "summary": "Add a remote SSH box configuration",
+      "mutates": true,
       "args": [
         {
-          "default": null,
-          "kind": "text",
           "name": "name",
+          "kind": "text",
           "required": true,
-          "summary": "Display name for the remote box",
-          "values": []
-        },
-        {
           "default": null,
-          "kind": "text",
+          "values": [],
+          "summary": "Display name for the remote box"
+        },
+        {
           "name": "host",
+          "kind": "text",
           "required": true,
-          "summary": "SSH host (e.g. user@host or SSH config alias)",
-          "values": []
+          "default": null,
+          "values": [],
+          "summary": "SSH host (e.g. user@host or SSH config alias)"
         },
         {
-          "default": "22",
-          "kind": "number",
           "name": "port",
+          "kind": "number",
           "required": false,
-          "summary": "SSH port",
-          "values": []
+          "default": "22",
+          "values": [],
+          "summary": "SSH port"
         },
         {
-          "default": "",
-          "kind": "text",
           "name": "identity_file",
-          "required": false,
-          "summary": "Optional path to SSH private key (-i)",
-          "values": []
-        },
-        {
-          "default": "",
           "kind": "text",
-          "name": "password",
           "required": false,
-          "summary": "Optional SSH password stored in the OS native keyring",
-          "values": []
+          "default": "",
+          "values": [],
+          "summary": "Optional path to SSH private key (-i)"
         },
         {
-          "default": "false",
-          "kind": "boolean",
-          "name": "auto_reconnect",
+          "name": "ssh_config",
+          "kind": "text",
           "required": false,
-          "summary": "Keep SSH ControlMaster alive for automatic relogin",
+          "default": "",
+          "values": [],
+          "summary": "Optional OpenSSH config file (-F)"
+        },
+        {
+          "name": "password",
+          "kind": "text",
+          "required": false,
+          "default": "",
+          "values": [],
+          "summary": "Optional SSH password stored in the OS native keyring"
+        },
+        {
+          "name": "auto_reconnect",
+          "kind": "boolean",
+          "required": false,
+          "default": "false",
           "values": [
             "true",
             "false"
-          ]
+          ],
+          "summary": "Keep SSH ControlMaster alive for automatic relogin"
         }
-      ],
-      "category": "box",
-      "mutates": true,
-      "name": "box.add",
-      "summary": "Add a remote SSH box configuration"
+      ]
     },
     {
-      "args": [
-        {
-          "default": null,
-          "kind": "id",
-          "name": "box_id",
-          "required": true,
-          "summary": "ID of the remote box to connect",
-          "values": []
-        }
-      ],
-      "category": "box",
-      "mutates": true,
       "name": "box.connect",
-      "summary": "Connect to a remote SSH box and focus its space"
-    },
-    {
+      "category": "box",
+      "summary": "Connect to a remote SSH box and focus its space",
+      "mutates": true,
       "args": [
         {
-          "default": null,
-          "kind": "id",
           "name": "box_id",
+          "kind": "id",
           "required": true,
-          "summary": "ID of the remote box to disconnect",
-          "values": []
+          "default": null,
+          "values": [],
+          "summary": "ID of the remote box to connect"
         }
-      ],
-      "category": "box",
-      "mutates": true,
+      ]
+    },
+    {
       "name": "box.disconnect",
-      "summary": "Disconnect a remote SSH box"
-    },
-    {
-      "args": [],
       "category": "box",
-      "mutates": false,
-      "name": "box.list",
-      "summary": "List configured remote SSH boxes"
-    },
-    {
+      "summary": "Disconnect a remote SSH box",
+      "mutates": true,
       "args": [
         {
-          "default": null,
-          "kind": "id",
           "name": "box_id",
+          "kind": "id",
           "required": true,
-          "summary": "ID of the remote box to remove",
-          "values": []
+          "default": null,
+          "values": [],
+          "summary": "ID of the remote box to disconnect"
         }
-      ],
+      ]
+    },
+    {
+      "name": "box.list",
       "category": "box",
-      "mutates": true,
+      "summary": "List configured remote SSH boxes",
+      "mutates": false,
+      "args": []
+    },
+    {
       "name": "box.remove",
-      "summary": "Remove a remote SSH box configuration"
+      "category": "box",
+      "summary": "Remove a remote SSH box configuration",
+      "mutates": true,
+      "args": [
+        {
+          "name": "box_id",
+          "kind": "id",
+          "required": true,
+          "default": null,
+          "values": [],
+          "summary": "ID of the remote box to remove"
+        }
+      ]
     },
     {
-      "args": [],
-      "category": "system",
-      "mutates": false,
       "name": "clipboard.get",
-      "summary": "Read the workspace clipboard buffer"
+      "category": "system",
+      "summary": "Read the workspace clipboard buffer",
+      "mutates": false,
+      "args": []
     },
     {
-      "args": [
-        {
-          "default": null,
-          "kind": "text",
-          "name": "text",
-          "required": true,
-          "summary": "Clipboard text",
-          "values": []
-        }
-      ],
-      "category": "system",
-      "mutates": true,
       "name": "clipboard.set",
-      "summary": "Set the workspace clipboard buffer (synced with UI and OSC 52)"
+      "category": "system",
+      "summary": "Set the workspace clipboard buffer (synced with UI and OSC 52)",
+      "mutates": true,
+      "args": [
+        {
+          "name": "text",
+          "kind": "text",
+          "required": true,
+          "default": null,
+          "values": [],
+          "summary": "Clipboard text"
+        }
+      ]
     },
     {
-      "args": [],
-      "category": "system",
-      "mutates": false,
       "name": "commands",
-      "summary": "Print the command manifest so clients and agents can discover the surface"
-    },
-    {
-      "args": [],
       "category": "system",
-      "mutates": true,
-      "name": "config.reload",
-      "summary": "Reload ~/.config/symbiote/config.toml and apply terminal/shell settings"
-    },
-    {
-      "args": [],
-      "category": "workspace",
+      "summary": "Print the command manifest so clients and agents can discover the surface",
       "mutates": false,
+      "args": []
+    },
+    {
+      "name": "config.reload",
+      "category": "system",
+      "summary": "Reload ~/.config/symbiote/config.toml and apply terminal/shell settings",
+      "mutates": true,
+      "args": []
+    },
+    {
       "name": "list",
-      "summary": "Print the workspace as text: spaces, tabs, panes and agent state"
+      "category": "workspace",
+      "summary": "Print the workspace as text: spaces, tabs, panes and agent state",
+      "mutates": false,
+      "args": []
     },
     {
-      "args": [
-        {
-          "default": null,
-          "kind": "id",
-          "name": "pane",
-          "required": true,
-          "summary": "Pane to clear, or the focused pane",
-          "values": []
-        }
-      ],
-      "category": "pane",
-      "mutates": true,
       "name": "pane.clear",
-      "summary": "Clear a pane's visible screen and scrollback history"
-    },
-    {
-      "args": [
-        {
-          "default": null,
-          "kind": "id",
-          "name": "pane",
-          "required": true,
-          "summary": "Pane to close, or the focused pane",
-          "values": []
-        }
-      ],
       "category": "pane",
+      "summary": "Clear a pane's visible screen and scrollback history",
       "mutates": true,
-      "name": "pane.close",
-      "summary": "Close a pane and give its space back to the sibling"
-    },
-    {
       "args": [
         {
-          "default": null,
-          "kind": "id",
           "name": "pane",
+          "kind": "id",
           "required": true,
-          "summary": "Pane to read, or the focused pane",
-          "values": []
+          "default": null,
+          "values": [],
+          "summary": "Pane to clear, or the focused pane"
+        }
+      ]
+    },
+    {
+      "name": "pane.close",
+      "category": "pane",
+      "summary": "Close a pane and give its space back to the sibling",
+      "mutates": true,
+      "args": [
+        {
+          "name": "pane",
+          "kind": "id",
+          "required": true,
+          "default": null,
+          "values": [],
+          "summary": "Pane to close, or the focused pane"
+        }
+      ]
+    },
+    {
+      "name": "pane.dump",
+      "category": "pane",
+      "summary": "Read a pane's visible text (or tail lines across scrollback)",
+      "mutates": false,
+      "args": [
+        {
+          "name": "pane",
+          "kind": "id",
+          "required": true,
+          "default": null,
+          "values": [],
+          "summary": "Pane to read, or the focused pane"
         },
         {
-          "default": "text",
-          "kind": "enum",
           "name": "format",
+          "kind": "enum",
           "required": false,
-          "summary": "Output format",
+          "default": "text",
           "values": [
             "text",
             "json"
-          ]
+          ],
+          "summary": "Output format"
         },
         {
-          "default": "0",
-          "kind": "number",
           "name": "lines",
+          "kind": "number",
           "required": false,
-          "summary": "Number of tail lines including scrollback (0 = visible screen)",
-          "values": []
+          "default": "0",
+          "values": [],
+          "summary": "Number of tail lines including scrollback (0 = visible screen)"
         }
-      ],
-      "category": "pane",
-      "mutates": false,
-      "name": "pane.dump",
-      "summary": "Read a pane's visible text (or tail lines across scrollback)"
+      ]
     },
     {
-      "args": [
-        {
-          "default": null,
-          "kind": "id",
-          "name": "pane",
-          "required": true,
-          "summary": "Pane to focus",
-          "values": []
-        }
-      ],
-      "category": "pane",
-      "mutates": true,
       "name": "pane.focus",
-      "summary": "Focus a pane and the tab and space that contain it"
-    },
-    {
+      "category": "pane",
+      "summary": "Focus a pane and the tab and space that contain it",
+      "mutates": true,
       "args": [
         {
-          "default": null,
-          "kind": "id",
           "name": "pane",
+          "kind": "id",
           "required": true,
-          "summary": "Origin pane, or the focused pane",
-          "values": []
+          "default": null,
+          "values": [],
+          "summary": "Pane to focus"
+        }
+      ]
+    },
+    {
+      "name": "pane.focus_dir",
+      "category": "pane",
+      "summary": "Move pane focus geometrically (left/right/up/down/next/prev)",
+      "mutates": true,
+      "args": [
+        {
+          "name": "pane",
+          "kind": "id",
+          "required": true,
+          "default": null,
+          "values": [],
+          "summary": "Origin pane, or the focused pane"
         },
         {
-          "default": null,
-          "kind": "enum",
           "name": "dir",
+          "kind": "enum",
           "required": true,
-          "summary": "Focus direction",
+          "default": null,
           "values": [
             "left",
             "right",
@@ -303,286 +404,286 @@
             "down",
             "next",
             "prev"
-          ]
+          ],
+          "summary": "Focus direction"
         }
-      ],
-      "category": "pane",
-      "mutates": true,
-      "name": "pane.focus_dir",
-      "summary": "Move pane focus geometrically (left/right/up/down/next/prev)"
+      ]
     },
     {
+      "name": "pane.move",
+      "category": "pane",
+      "summary": "Move a pane into another tab, splitting its focused pane",
+      "mutates": true,
       "args": [
         {
-          "default": null,
-          "kind": "id",
           "name": "pane",
-          "required": true,
-          "summary": "Pane to move",
-          "values": []
-        },
-        {
-          "default": null,
           "kind": "id",
-          "name": "tab",
           "required": true,
-          "summary": "Destination tab",
-          "values": []
+          "default": null,
+          "values": [],
+          "summary": "Pane to move"
         },
         {
-          "default": "right",
-          "kind": "enum",
+          "name": "tab",
+          "kind": "id",
+          "required": true,
+          "default": null,
+          "values": [],
+          "summary": "Destination tab"
+        },
+        {
           "name": "dir",
+          "kind": "enum",
           "required": false,
-          "summary": "Split direction in destination tab",
+          "default": "right",
           "values": [
             "right",
             "down"
-          ]
+          ],
+          "summary": "Split direction in destination tab"
         }
-      ],
-      "category": "pane",
-      "mutates": true,
-      "name": "pane.move",
-      "summary": "Move a pane into another tab, splitting its focused pane"
+      ]
     },
     {
-      "args": [
-        {
-          "default": null,
-          "kind": "id",
-          "name": "pane",
-          "required": true,
-          "summary": "Pane to rename",
-          "values": []
-        },
-        {
-          "default": null,
-          "kind": "text",
-          "name": "title",
-          "required": true,
-          "summary": "New title",
-          "values": []
-        }
-      ],
-      "category": "pane",
-      "mutates": true,
       "name": "pane.rename",
-      "summary": "Set a pane title, which the sidebar and tab strip display"
-    },
-    {
+      "category": "pane",
+      "summary": "Set a pane title, which the sidebar and tab strip display",
+      "mutates": true,
       "args": [
         {
-          "default": null,
-          "kind": "id",
           "name": "pane",
+          "kind": "id",
           "required": true,
-          "summary": "Pane to resize",
-          "values": []
+          "default": null,
+          "values": [],
+          "summary": "Pane to rename"
         },
         {
-          "default": null,
-          "kind": "number",
-          "name": "cols",
+          "name": "title",
+          "kind": "text",
           "required": true,
-          "summary": "Columns",
-          "values": []
-        },
-        {
           "default": null,
-          "kind": "number",
-          "name": "rows",
-          "required": true,
-          "summary": "Rows",
-          "values": []
+          "values": [],
+          "summary": "New title"
         }
-      ],
-      "category": "pane",
-      "mutates": true,
+      ]
+    },
+    {
       "name": "pane.resize",
-      "summary": "Force a pane's grid size, overriding the client-driven size"
-    },
-    {
+      "category": "pane",
+      "summary": "Force a pane's grid size, overriding the client-driven size",
+      "mutates": true,
       "args": [
         {
-          "default": null,
-          "kind": "id",
           "name": "pane",
+          "kind": "id",
           "required": true,
-          "summary": "Pane in the split to resize",
-          "values": []
+          "default": null,
+          "values": [],
+          "summary": "Pane to resize"
         },
         {
-          "default": null,
+          "name": "cols",
           "kind": "number",
-          "name": "percent",
           "required": true,
-          "summary": "First-child percentage (15..85)",
-          "values": []
+          "default": null,
+          "values": [],
+          "summary": "Columns"
+        },
+        {
+          "name": "rows",
+          "kind": "number",
+          "required": true,
+          "default": null,
+          "values": [],
+          "summary": "Rows"
         }
-      ],
-      "category": "pane",
-      "mutates": true,
+      ]
+    },
+    {
       "name": "pane.resize_split",
-      "summary": "Set the split ratio (15..85 percent) of the split containing a pane"
-    },
-    {
+      "category": "pane",
+      "summary": "Set the split ratio (15..85 percent) of the split containing a pane",
+      "mutates": true,
       "args": [
         {
-          "default": null,
-          "kind": "id",
           "name": "pane",
+          "kind": "id",
           "required": true,
-          "summary": "Pane to scroll",
-          "values": []
+          "default": null,
+          "values": [],
+          "summary": "Pane in the split to resize"
         },
         {
-          "default": null,
+          "name": "percent",
           "kind": "number",
-          "name": "lines",
           "required": true,
-          "summary": "Lines up (positive) or down (negative)",
-          "values": []
+          "default": null,
+          "values": [],
+          "summary": "First-child percentage (15..85)"
         }
-      ],
-      "category": "pane",
-      "mutates": true,
+      ]
+    },
+    {
       "name": "pane.scroll",
-      "summary": "Scroll a pane's scrollback by a signed line count"
-    },
-    {
+      "category": "pane",
+      "summary": "Scroll a pane's scrollback by a signed line count",
+      "mutates": true,
       "args": [
         {
-          "default": null,
-          "kind": "id",
           "name": "pane",
+          "kind": "id",
           "required": true,
-          "summary": "Pane to type into, or the focused pane",
-          "values": []
+          "default": null,
+          "values": [],
+          "summary": "Pane to scroll"
         },
         {
-          "default": null,
-          "kind": "text",
-          "name": "text",
+          "name": "lines",
+          "kind": "number",
           "required": true,
-          "summary": "Bytes to send to the pty",
-          "values": []
+          "default": null,
+          "values": [],
+          "summary": "Lines up (positive) or down (negative)"
         }
-      ],
-      "category": "pane",
-      "mutates": true,
+      ]
+    },
+    {
       "name": "pane.send",
-      "summary": "Type text into a pane exactly as if the user typed it"
-    },
-    {
-      "args": [
-        {
-          "default": null,
-          "kind": "id",
-          "name": "pane",
-          "required": true,
-          "summary": "Pane to send to, or the focused pane",
-          "values": []
-        },
-        {
-          "default": null,
-          "kind": "text",
-          "name": "keys",
-          "required": true,
-          "summary": "Space-separated key names",
-          "values": []
-        }
-      ],
       "category": "pane",
+      "summary": "Type text into a pane exactly as if the user typed it",
       "mutates": true,
-      "name": "pane.send_keys",
-      "summary": "Send named keys (enter, tab, esc, ctrl-c, up, ...) to a pane"
-    },
-    {
       "args": [
         {
-          "default": null,
-          "kind": "id",
           "name": "pane",
+          "kind": "id",
           "required": true,
-          "summary": "Pane to split, or the focused pane",
-          "values": []
+          "default": null,
+          "values": [],
+          "summary": "Pane to type into, or the focused pane"
         },
         {
-          "default": null,
-          "kind": "enum",
-          "name": "dir",
+          "name": "text",
+          "kind": "text",
           "required": true,
-          "summary": "Split direction",
+          "default": null,
+          "values": [],
+          "summary": "Bytes to send to the pty"
+        }
+      ]
+    },
+    {
+      "name": "pane.send_keys",
+      "category": "pane",
+      "summary": "Send named keys (enter, tab, esc, ctrl-c, up, ...) to a pane",
+      "mutates": true,
+      "args": [
+        {
+          "name": "pane",
+          "kind": "id",
+          "required": true,
+          "default": null,
+          "values": [],
+          "summary": "Pane to send to, or the focused pane"
+        },
+        {
+          "name": "keys",
+          "kind": "text",
+          "required": true,
+          "default": null,
+          "values": [],
+          "summary": "Space-separated key names"
+        }
+      ]
+    },
+    {
+      "name": "pane.split",
+      "category": "pane",
+      "summary": "Split a pane in any direction and start a shell in the new pane",
+      "mutates": true,
+      "args": [
+        {
+          "name": "pane",
+          "kind": "id",
+          "required": true,
+          "default": null,
+          "values": [],
+          "summary": "Pane to split, or the focused pane"
+        },
+        {
+          "name": "dir",
+          "kind": "enum",
+          "required": true,
+          "default": null,
           "values": [
             "left",
             "right",
             "up",
             "down"
-          ]
+          ],
+          "summary": "Split direction"
         },
         {
-          "default": "",
-          "kind": "text",
           "name": "cwd",
-          "required": false,
-          "summary": "Working directory for the new shell",
-          "values": []
-        }
-      ],
-      "category": "pane",
-      "mutates": true,
-      "name": "pane.split",
-      "summary": "Split a pane in any direction and start a shell in the new pane"
-    },
-    {
-      "args": [
-        {
-          "default": null,
-          "kind": "id",
-          "name": "pane",
-          "required": true,
-          "summary": "First pane",
-          "values": []
-        },
-        {
-          "default": null,
-          "kind": "id",
-          "name": "other",
-          "required": true,
-          "summary": "Second pane",
-          "values": []
-        }
-      ],
-      "category": "pane",
-      "mutates": true,
-      "name": "pane.swap",
-      "summary": "Swap two panes inside a tab layout"
-    },
-    {
-      "args": [
-        {
-          "default": null,
-          "kind": "id",
-          "name": "pane",
-          "required": true,
-          "summary": "Pane to watch, or the focused pane",
-          "values": []
-        },
-        {
-          "default": "",
           "kind": "text",
-          "name": "pattern",
           "required": false,
-          "summary": "Substring to wait for in visible text (empty waits for next update)",
-          "values": []
+          "default": "",
+          "values": [],
+          "summary": "Working directory for the new shell"
+        }
+      ]
+    },
+    {
+      "name": "pane.swap",
+      "category": "pane",
+      "summary": "Swap two panes inside a tab layout",
+      "mutates": true,
+      "args": [
+        {
+          "name": "pane",
+          "kind": "id",
+          "required": true,
+          "default": null,
+          "values": [],
+          "summary": "First pane"
         },
         {
-          "default": "any",
-          "kind": "enum",
-          "name": "state",
+          "name": "other",
+          "kind": "id",
+          "required": true,
+          "default": null,
+          "values": [],
+          "summary": "Second pane"
+        }
+      ]
+    },
+    {
+      "name": "pane.wait",
+      "category": "pane",
+      "summary": "Wait for pane output matching text, agent state, or the next screen update",
+      "mutates": false,
+      "args": [
+        {
+          "name": "pane",
+          "kind": "id",
+          "required": true,
+          "default": null,
+          "values": [],
+          "summary": "Pane to watch, or the focused pane"
+        },
+        {
+          "name": "pattern",
+          "kind": "text",
           "required": false,
-          "summary": "Optional agent state to match",
+          "default": "",
+          "values": [],
+          "summary": "Substring to wait for in visible text (empty waits for next update)"
+        },
+        {
+          "name": "state",
+          "kind": "enum",
+          "required": false,
+          "default": "any",
           "values": [
             "any",
             "idle",
@@ -590,635 +691,635 @@
             "needs-input",
             "done",
             "failed"
-          ]
+          ],
+          "summary": "Optional agent state to match"
         },
         {
-          "default": "30000",
-          "kind": "number",
           "name": "timeout_ms",
+          "kind": "number",
           "required": false,
-          "summary": "Maximum milliseconds to wait before returning timeout",
-          "values": []
+          "default": "30000",
+          "values": [],
+          "summary": "Maximum milliseconds to wait before returning timeout"
         }
-      ],
-      "category": "pane",
-      "mutates": false,
-      "name": "pane.wait",
-      "summary": "Wait for pane output matching text, agent state, or the next screen update"
+      ]
     },
     {
-      "args": [
-        {
-          "default": null,
-          "kind": "id",
-          "name": "pane",
-          "required": true,
-          "summary": "Pane to zoom, or the focused pane",
-          "values": []
-        }
-      ],
-      "category": "pane",
-      "mutates": true,
       "name": "pane.zoom",
-      "summary": "Toggle zoom/maximize on a pane within its tab"
+      "category": "pane",
+      "summary": "Toggle zoom/maximize on a pane within its tab",
+      "mutates": true,
+      "args": [
+        {
+          "name": "pane",
+          "kind": "id",
+          "required": true,
+          "default": null,
+          "values": [],
+          "summary": "Pane to zoom, or the focused pane"
+        }
+      ]
     },
     {
-      "args": [],
-      "category": "workspace",
-      "mutates": false,
       "name": "session.snapshot",
-      "summary": "Return the whole workspace: spaces, tabs, panes, layouts and agent states"
+      "category": "workspace",
+      "summary": "Return the whole workspace: spaces, tabs, panes, layouts and agent states",
+      "mutates": false,
+      "args": []
     },
     {
-      "args": [
-        {
-          "default": null,
-          "kind": "id",
-          "name": "space",
-          "required": true,
-          "summary": "Space to close",
-          "values": []
-        }
-      ],
-      "category": "space",
-      "mutates": true,
       "name": "space.close",
-      "summary": "Close a space and every pane inside it"
-    },
-    {
+      "category": "space",
+      "summary": "Close a space and every pane inside it",
+      "mutates": true,
       "args": [
         {
-          "default": null,
-          "kind": "enum",
-          "name": "dir",
+          "name": "space",
+          "kind": "id",
           "required": true,
-          "summary": "Cycle direction",
-          "values": [
-            "next",
-            "prev"
-          ]
+          "default": null,
+          "values": [],
+          "summary": "Space to close"
         }
-      ],
-      "category": "space",
-      "mutates": true,
+      ]
+    },
+    {
       "name": "space.cycle",
-      "summary": "Switch to the next or previous space"
-    },
-    {
-      "args": [
-        {
-          "default": null,
-          "kind": "id",
-          "name": "space",
-          "required": true,
-          "summary": "Space to focus",
-          "values": []
-        }
-      ],
       "category": "space",
+      "summary": "Switch to the next or previous space",
       "mutates": true,
-      "name": "space.focus",
-      "summary": "Switch the active space"
-    },
-    {
       "args": [
         {
-          "default": null,
-          "kind": "id",
-          "name": "space",
-          "required": true,
-          "summary": "Space to move",
-          "values": []
-        },
-        {
-          "default": null,
-          "kind": "number",
-          "name": "index",
-          "required": true,
-          "summary": "Zero-based target position (-1 moves to end)",
-          "values": []
-        }
-      ],
-      "category": "space",
-      "mutates": true,
-      "name": "space.move",
-      "summary": "Reorder a space in the sidebar"
-    },
-    {
-      "args": [
-        {
-          "default": null,
-          "kind": "text",
-          "name": "name",
-          "required": true,
-          "summary": "Space name shown in the sidebar",
-          "values": []
-        },
-        {
-          "default": "true",
-          "kind": "boolean",
-          "name": "shell",
-          "required": false,
-          "summary": "Start a shell",
-          "values": [
-            "true",
-            "false"
-          ]
-        }
-      ],
-      "category": "space",
-      "mutates": true,
-      "name": "space.new",
-      "summary": "Create a space with one shell tab, or an empty space when shell=false"
-    },
-    {
-      "args": [
-        {
-          "default": null,
-          "kind": "id",
-          "name": "space",
-          "required": true,
-          "summary": "Space to rename",
-          "values": []
-        },
-        {
-          "default": null,
-          "kind": "text",
-          "name": "name",
-          "required": true,
-          "summary": "New name",
-          "values": []
-        }
-      ],
-      "category": "space",
-      "mutates": true,
-      "name": "space.rename",
-      "summary": "Rename a space"
-    },
-    {
-      "args": [
-        {
-          "default": null,
-          "kind": "id",
-          "name": "tab",
-          "required": true,
-          "summary": "Tab to close, or the active tab",
-          "values": []
-        }
-      ],
-      "category": "tab",
-      "mutates": true,
-      "name": "tab.close",
-      "summary": "Close a tab and every pane in it"
-    },
-    {
-      "args": [
-        {
-          "default": null,
-          "kind": "enum",
           "name": "dir",
+          "kind": "enum",
           "required": true,
-          "summary": "Cycle direction",
+          "default": null,
           "values": [
             "next",
             "prev"
-          ]
-        },
+          ],
+          "summary": "Cycle direction"
+        }
+      ]
+    },
+    {
+      "name": "space.focus",
+      "category": "space",
+      "summary": "Switch the active space",
+      "mutates": true,
+      "args": [
         {
-          "default": "",
-          "kind": "id",
           "name": "space",
-          "required": false,
-          "summary": "Space containing tabs, default active space",
-          "values": []
-        }
-      ],
-      "category": "tab",
-      "mutates": true,
-      "name": "tab.cycle",
-      "summary": "Switch to the next or previous tab in the active space"
-    },
-    {
-      "args": [
-        {
-          "default": "",
           "kind": "id",
-          "name": "tab",
-          "required": false,
-          "summary": "Tab to duplicate, default the active tab",
-          "values": []
-        }
-      ],
-      "category": "tab",
-      "mutates": true,
-      "name": "tab.duplicate",
-      "summary": "Duplicate a tab with a fresh shell"
-    },
-    {
-      "args": [
-        {
-          "default": null,
-          "kind": "id",
-          "name": "tab",
           "required": true,
-          "summary": "Tab to focus",
-          "values": []
+          "default": null,
+          "values": [],
+          "summary": "Space to focus"
         }
-      ],
-      "category": "tab",
-      "mutates": true,
-      "name": "tab.focus",
-      "summary": "Switch the active tab of the focused space"
+      ]
     },
     {
-      "args": [
-        {
-          "default": null,
-          "kind": "text",
-          "name": "sizes",
-          "required": true,
-          "summary": "Comma-separated `pane:colsxrows` pairs",
-          "values": []
-        }
-      ],
-      "category": "tab",
+      "name": "space.move",
+      "category": "space",
+      "summary": "Reorder a space in the sidebar",
       "mutates": true,
-      "name": "tab.layout_resize",
-      "summary": "Batch-resize panes from UI viewport measurements (`pane-1:100x30,...`)"
-    },
-    {
       "args": [
         {
-          "default": null,
-          "kind": "id",
-          "name": "tab",
-          "required": true,
-          "summary": "Tab to move",
-          "values": []
-        },
-        {
-          "default": "",
-          "kind": "id",
           "name": "space",
-          "required": false,
-          "summary": "Destination space, default current space",
-          "values": []
+          "kind": "id",
+          "required": true,
+          "default": null,
+          "values": [],
+          "summary": "Space to move"
         },
         {
-          "default": "-1",
-          "kind": "number",
           "name": "index",
-          "required": false,
-          "summary": "Zero-based position (-1 appends at end)",
-          "values": []
+          "kind": "number",
+          "required": true,
+          "default": null,
+          "values": [],
+          "summary": "Zero-based target position (-1 moves to end)"
         }
-      ],
-      "category": "tab",
-      "mutates": true,
-      "name": "tab.move",
-      "summary": "Move or reorder a tab within a space or into another space"
+      ]
     },
     {
+      "name": "space.new",
+      "category": "space",
+      "summary": "Create a space with one shell tab, or an empty space when shell=false",
+      "mutates": true,
       "args": [
         {
-          "default": "",
-          "kind": "id",
-          "name": "space",
-          "required": false,
-          "summary": "Space to add to, default the focused one",
-          "values": []
-        },
-        {
-          "default": "",
+          "name": "name",
           "kind": "text",
-          "name": "cwd",
-          "required": false,
-          "summary": "Working directory for the shell",
-          "values": []
+          "required": true,
+          "default": null,
+          "values": [],
+          "summary": "Space name shown in the sidebar"
         },
         {
-          "default": "",
-          "kind": "id",
-          "name": "group",
-          "required": false,
-          "summary": "Optional tab group id",
-          "values": []
-        }
-      ],
-      "category": "tab",
-      "mutates": true,
-      "name": "tab.new",
-      "summary": "Add a tab running a shell to the focused space"
-    },
-    {
-      "args": [
-        {
-          "default": null,
-          "kind": "id",
-          "name": "tab",
-          "required": true,
-          "summary": "Tab to rename",
-          "values": []
-        },
-        {
-          "default": null,
-          "kind": "text",
-          "name": "title",
-          "required": true,
-          "summary": "New title",
-          "values": []
-        }
-      ],
-      "category": "tab",
-      "mutates": true,
-      "name": "tab.rename",
-      "summary": "Rename a tab"
-    },
-    {
-      "args": [
-        {
-          "default": null,
-          "kind": "id",
-          "name": "group",
-          "required": true,
-          "summary": "Tab group id",
-          "values": []
-        },
-        {
-          "default": null,
-          "kind": "id",
-          "name": "tab",
-          "required": true,
-          "summary": "Tab id",
-          "values": []
-        }
-      ],
-      "category": "tab_group",
-      "mutates": true,
-      "name": "tab_group.add",
-      "summary": "Add a tab to a tab group"
-    },
-    {
-      "args": [
-        {
-          "default": null,
-          "kind": "id",
-          "name": "group",
-          "required": true,
-          "summary": "Tab group to close",
-          "values": []
-        },
-        {
-          "default": "true",
+          "name": "shell",
           "kind": "boolean",
-          "name": "keep_tabs",
           "required": false,
-          "summary": "Keep tabs ungrouped instead of closing them",
+          "default": "true",
           "values": [
             "true",
             "false"
-          ]
+          ],
+          "summary": "Start a shell"
         }
-      ],
-      "category": "tab_group",
-      "mutates": true,
-      "name": "tab_group.close",
-      "summary": "Close a tab group (optionally keeping its tabs ungrouped)"
+      ]
     },
     {
+      "name": "space.rename",
+      "category": "space",
+      "summary": "Rename a space",
+      "mutates": true,
       "args": [
         {
-          "default": null,
+          "name": "space",
           "kind": "id",
-          "name": "group",
           "required": true,
-          "summary": "Tab group id",
-          "values": []
+          "default": null,
+          "values": [],
+          "summary": "Space to rename"
         },
         {
-          "default": "toggle",
+          "name": "name",
+          "kind": "text",
+          "required": true,
+          "default": null,
+          "values": [],
+          "summary": "New name"
+        }
+      ]
+    },
+    {
+      "name": "tab.close",
+      "category": "tab",
+      "summary": "Close a tab and every pane in it",
+      "mutates": true,
+      "args": [
+        {
+          "name": "tab",
+          "kind": "id",
+          "required": true,
+          "default": null,
+          "values": [],
+          "summary": "Tab to close, or the active tab"
+        }
+      ]
+    },
+    {
+      "name": "tab.cycle",
+      "category": "tab",
+      "summary": "Switch to the next or previous tab in the active space",
+      "mutates": true,
+      "args": [
+        {
+          "name": "dir",
           "kind": "enum",
-          "name": "collapsed",
+          "required": true,
+          "default": null,
+          "values": [
+            "next",
+            "prev"
+          ],
+          "summary": "Cycle direction"
+        },
+        {
+          "name": "space",
+          "kind": "id",
           "required": false,
-          "summary": "Collapsed state",
+          "default": "",
+          "values": [],
+          "summary": "Space containing tabs, default active space"
+        }
+      ]
+    },
+    {
+      "name": "tab.duplicate",
+      "category": "tab",
+      "summary": "Duplicate a tab with a fresh shell",
+      "mutates": true,
+      "args": [
+        {
+          "name": "tab",
+          "kind": "id",
+          "required": false,
+          "default": "",
+          "values": [],
+          "summary": "Tab to duplicate, default the active tab"
+        }
+      ]
+    },
+    {
+      "name": "tab.focus",
+      "category": "tab",
+      "summary": "Switch the active tab of the focused space",
+      "mutates": true,
+      "args": [
+        {
+          "name": "tab",
+          "kind": "id",
+          "required": true,
+          "default": null,
+          "values": [],
+          "summary": "Tab to focus"
+        }
+      ]
+    },
+    {
+      "name": "tab.layout_resize",
+      "category": "tab",
+      "summary": "Batch-resize panes from UI viewport measurements (`pane-1:100x30,...`)",
+      "mutates": true,
+      "args": [
+        {
+          "name": "sizes",
+          "kind": "text",
+          "required": true,
+          "default": null,
+          "values": [],
+          "summary": "Comma-separated `pane:colsxrows` pairs"
+        }
+      ]
+    },
+    {
+      "name": "tab.move",
+      "category": "tab",
+      "summary": "Move or reorder a tab within a space or into another space",
+      "mutates": true,
+      "args": [
+        {
+          "name": "tab",
+          "kind": "id",
+          "required": true,
+          "default": null,
+          "values": [],
+          "summary": "Tab to move"
+        },
+        {
+          "name": "space",
+          "kind": "id",
+          "required": false,
+          "default": "",
+          "values": [],
+          "summary": "Destination space, default current space"
+        },
+        {
+          "name": "index",
+          "kind": "number",
+          "required": false,
+          "default": "-1",
+          "values": [],
+          "summary": "Zero-based position (-1 appends at end)"
+        }
+      ]
+    },
+    {
+      "name": "tab.new",
+      "category": "tab",
+      "summary": "Add a tab running a shell to the focused space",
+      "mutates": true,
+      "args": [
+        {
+          "name": "space",
+          "kind": "id",
+          "required": false,
+          "default": "",
+          "values": [],
+          "summary": "Space to add to, default the focused one"
+        },
+        {
+          "name": "cwd",
+          "kind": "text",
+          "required": false,
+          "default": "",
+          "values": [],
+          "summary": "Working directory for the shell"
+        },
+        {
+          "name": "group",
+          "kind": "id",
+          "required": false,
+          "default": "",
+          "values": [],
+          "summary": "Optional tab group id"
+        }
+      ]
+    },
+    {
+      "name": "tab.rename",
+      "category": "tab",
+      "summary": "Rename a tab",
+      "mutates": true,
+      "args": [
+        {
+          "name": "tab",
+          "kind": "id",
+          "required": true,
+          "default": null,
+          "values": [],
+          "summary": "Tab to rename"
+        },
+        {
+          "name": "title",
+          "kind": "text",
+          "required": true,
+          "default": null,
+          "values": [],
+          "summary": "New title"
+        }
+      ]
+    },
+    {
+      "name": "tab_group.add",
+      "category": "tab_group",
+      "summary": "Add a tab to a tab group",
+      "mutates": true,
+      "args": [
+        {
+          "name": "group",
+          "kind": "id",
+          "required": true,
+          "default": null,
+          "values": [],
+          "summary": "Tab group id"
+        },
+        {
+          "name": "tab",
+          "kind": "id",
+          "required": true,
+          "default": null,
+          "values": [],
+          "summary": "Tab id"
+        }
+      ]
+    },
+    {
+      "name": "tab_group.close",
+      "category": "tab_group",
+      "summary": "Close a tab group (optionally keeping its tabs ungrouped)",
+      "mutates": true,
+      "args": [
+        {
+          "name": "group",
+          "kind": "id",
+          "required": true,
+          "default": null,
+          "values": [],
+          "summary": "Tab group to close"
+        },
+        {
+          "name": "keep_tabs",
+          "kind": "boolean",
+          "required": false,
+          "default": "true",
+          "values": [
+            "true",
+            "false"
+          ],
+          "summary": "Keep tabs ungrouped instead of closing them"
+        }
+      ]
+    },
+    {
+      "name": "tab_group.collapse",
+      "category": "tab_group",
+      "summary": "Collapse, expand, or toggle a tab group",
+      "mutates": true,
+      "args": [
+        {
+          "name": "group",
+          "kind": "id",
+          "required": true,
+          "default": null,
+          "values": [],
+          "summary": "Tab group id"
+        },
+        {
+          "name": "collapsed",
+          "kind": "enum",
+          "required": false,
+          "default": "toggle",
           "values": [
             "toggle",
             "true",
             "false"
-          ]
+          ],
+          "summary": "Collapsed state"
         }
-      ],
-      "category": "tab_group",
-      "mutates": true,
-      "name": "tab_group.collapse",
-      "summary": "Collapse, expand, or toggle a tab group"
+      ]
     },
     {
-      "args": [
-        {
-          "default": null,
-          "kind": "id",
-          "name": "group",
-          "required": true,
-          "summary": "Tab group id",
-          "values": []
-        },
-        {
-          "default": null,
-          "kind": "text",
-          "name": "color",
-          "required": true,
-          "summary": "Colour name or #rrggbb",
-          "values": []
-        }
-      ],
-      "category": "tab_group",
-      "mutates": true,
       "name": "tab_group.color",
-      "summary": "Set a tab group's colour (`blue`, `cyan`, `violet`, `green`, `amber`, `rose`, or `#rrggbb`)"
-    },
-    {
-      "args": [
-        {
-          "default": null,
-          "kind": "id",
-          "name": "group",
-          "required": true,
-          "summary": "Tab group id",
-          "values": []
-        },
-        {
-          "default": null,
-          "kind": "number",
-          "name": "index",
-          "required": true,
-          "summary": "Zero-based group position",
-          "values": []
-        }
-      ],
       "category": "tab_group",
+      "summary": "Set a tab group's colour (`blue`, `cyan`, `violet`, `green`, `amber`, `rose`, or `#rrggbb`)",
       "mutates": true,
-      "name": "tab_group.move",
-      "summary": "Reorder a tab group (and its tabs) within a space"
-    },
-    {
       "args": [
         {
-          "default": null,
-          "kind": "text",
-          "name": "name",
-          "required": true,
-          "summary": "Tab group title",
-          "values": []
-        },
-        {
-          "default": "",
+          "name": "group",
           "kind": "id",
-          "name": "space",
-          "required": false,
-          "summary": "Space to add to, default focused space",
-          "values": []
+          "required": true,
+          "default": null,
+          "values": [],
+          "summary": "Tab group id"
         },
         {
-          "default": "blue",
-          "kind": "text",
           "name": "color",
-          "required": false,
-          "summary": "Group accent colour",
-          "values": []
-        },
-        {
-          "default": "",
-          "kind": "id",
-          "name": "tab",
-          "required": false,
-          "summary": "Optional initial tab id",
-          "values": []
-        }
-      ],
-      "category": "tab_group",
-      "mutates": true,
-      "name": "tab_group.new",
-      "summary": "Create a tab group in a space, optionally adding an existing tab"
-    },
-    {
-      "args": [
-        {
-          "default": null,
-          "kind": "id",
-          "name": "tab",
+          "kind": "text",
           "required": true,
-          "summary": "Tab to ungroup",
-          "values": []
+          "default": null,
+          "values": [],
+          "summary": "Colour name or #rrggbb"
         }
-      ],
-      "category": "tab_group",
-      "mutates": true,
-      "name": "tab_group.remove",
-      "summary": "Remove a tab from its tab group"
+      ]
     },
     {
+      "name": "tab_group.move",
+      "category": "tab_group",
+      "summary": "Reorder a tab group (and its tabs) within a space",
+      "mutates": true,
       "args": [
         {
-          "default": null,
-          "kind": "id",
           "name": "group",
+          "kind": "id",
           "required": true,
-          "summary": "Tab group id",
-          "values": []
+          "default": null,
+          "values": [],
+          "summary": "Tab group id"
         },
         {
-          "default": null,
-          "kind": "text",
-          "name": "name",
-          "required": true,
-          "summary": "New name",
-          "values": []
-        }
-      ],
-      "category": "tab_group",
-      "mutates": true,
-      "name": "tab_group.rename",
-      "summary": "Rename a tab group"
-    },
-    {
-      "args": [
-        {
-          "default": null,
-          "kind": "text",
-          "name": "family",
-          "required": true,
-          "summary": "Monospace family name",
-          "values": []
-        },
-        {
-          "default": "13",
+          "name": "index",
           "kind": "number",
-          "name": "size",
-          "required": false,
-          "summary": "Font size in points",
-          "values": []
-        }
-      ],
-      "category": "theme",
-      "mutates": true,
-      "name": "theme.font",
-      "summary": "Set the terminal font family and size"
-    },
-    {
-      "args": [],
-      "category": "theme",
-      "mutates": false,
-      "name": "theme.get",
-      "summary": "Print the active theme, with palette indices resolved to RGB"
-    },
-    {
-      "args": [
-        {
-          "default": null,
-          "kind": "text",
-          "name": "path",
           "required": true,
-          "summary": "Absolute path of a theme file",
-          "values": []
+          "default": null,
+          "values": [],
+          "summary": "Zero-based group position"
         }
-      ],
-      "category": "theme",
+      ]
+    },
+    {
+      "name": "tab_group.new",
+      "category": "tab_group",
+      "summary": "Create a tab group in a space, optionally adding an existing tab",
       "mutates": true,
-      "name": "theme.import",
-      "summary": "Load a Ghostty-format theme file and make it active"
-    },
-    {
-      "args": [],
-      "category": "theme",
-      "mutates": false,
-      "name": "theme.list",
-      "summary": "List installed themes"
-    },
-    {
       "args": [
         {
-          "default": null,
-          "kind": "text",
           "name": "name",
+          "kind": "text",
           "required": true,
-          "summary": "Theme name",
-          "values": []
+          "default": null,
+          "values": [],
+          "summary": "Tab group title"
+        },
+        {
+          "name": "space",
+          "kind": "id",
+          "required": false,
+          "default": "",
+          "values": [],
+          "summary": "Space to add to, default focused space"
+        },
+        {
+          "name": "color",
+          "kind": "text",
+          "required": false,
+          "default": "blue",
+          "values": [],
+          "summary": "Group accent colour"
+        },
+        {
+          "name": "tab",
+          "kind": "id",
+          "required": false,
+          "default": "",
+          "values": [],
+          "summary": "Optional initial tab id"
         }
-      ],
-      "category": "theme",
-      "mutates": true,
-      "name": "theme.set",
-      "summary": "Activate an installed theme by name"
+      ]
     },
     {
+      "name": "tab_group.remove",
+      "category": "tab_group",
+      "summary": "Remove a tab from its tab group",
+      "mutates": true,
       "args": [
         {
-          "default": null,
-          "kind": "enum",
-          "name": "key",
+          "name": "tab",
+          "kind": "id",
           "required": true,
-          "summary": "Terminal option to change",
+          "default": null,
+          "values": [],
+          "summary": "Tab to ungroup"
+        }
+      ]
+    },
+    {
+      "name": "tab_group.rename",
+      "category": "tab_group",
+      "summary": "Rename a tab group",
+      "mutates": true,
+      "args": [
+        {
+          "name": "group",
+          "kind": "id",
+          "required": true,
+          "default": null,
+          "values": [],
+          "summary": "Tab group id"
+        },
+        {
+          "name": "name",
+          "kind": "text",
+          "required": true,
+          "default": null,
+          "values": [],
+          "summary": "New name"
+        }
+      ]
+    },
+    {
+      "name": "theme.font",
+      "category": "theme",
+      "summary": "Set the terminal font family and size",
+      "mutates": true,
+      "args": [
+        {
+          "name": "family",
+          "kind": "text",
+          "required": true,
+          "default": null,
+          "values": [],
+          "summary": "Monospace family name"
+        },
+        {
+          "name": "size",
+          "kind": "number",
+          "required": false,
+          "default": "13",
+          "values": [],
+          "summary": "Font size in points"
+        }
+      ]
+    },
+    {
+      "name": "theme.get",
+      "category": "theme",
+      "summary": "Print the active theme, with palette indices resolved to RGB",
+      "mutates": false,
+      "args": []
+    },
+    {
+      "name": "theme.import",
+      "category": "theme",
+      "summary": "Load a Ghostty-format theme file and make it active",
+      "mutates": true,
+      "args": [
+        {
+          "name": "path",
+          "kind": "text",
+          "required": true,
+          "default": null,
+          "values": [],
+          "summary": "Absolute path of a theme file"
+        }
+      ]
+    },
+    {
+      "name": "theme.list",
+      "category": "theme",
+      "summary": "List installed themes",
+      "mutates": false,
+      "args": []
+    },
+    {
+      "name": "theme.set",
+      "category": "theme",
+      "summary": "Activate an installed theme by name",
+      "mutates": true,
+      "args": [
+        {
+          "name": "name",
+          "kind": "text",
+          "required": true,
+          "default": null,
+          "values": [],
+          "summary": "Theme name"
+        }
+      ]
+    },
+    {
+      "name": "theme.terminal.set",
+      "category": "theme",
+      "summary": "Set a supported terminal appearance or behavior option",
+      "mutates": true,
+      "args": [
+        {
+          "name": "key",
+          "kind": "enum",
+          "required": true,
+          "default": null,
           "values": [
             "cursor-style",
             "cursor-blink",
@@ -1234,22 +1335,18 @@
             "login-shell",
             "scroll-multiplier",
             "line-height"
-          ]
+          ],
+          "summary": "Terminal option to change"
         },
         {
-          "default": null,
-          "kind": "text",
           "name": "value",
+          "kind": "text",
           "required": true,
-          "summary": "New option value",
-          "values": []
+          "default": null,
+          "values": [],
+          "summary": "New option value"
         }
-      ],
-      "category": "theme",
-      "mutates": true,
-      "name": "theme.terminal.set",
-      "summary": "Set a supported terminal appearance or behavior option"
+      ]
     }
-  ],
-  "version": "manifest/v1"
+  ]
 }

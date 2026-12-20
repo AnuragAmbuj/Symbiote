@@ -73,6 +73,43 @@ The source repository contains [Claude Code example settings](https://github.com
 
 Run `sym skill` to print a Markdown skill generated from the same manifest as the CLI and MCP tools. The in-app setup installs it at `~/.agents/skills/symbiote-terminal/SKILL.md`.
 
+## Agent Action Policy & Approval Gates
+
+Because every agent action flows through `manifest/v1`, Symbiote can enforce human-in-the-loop approval at the protocol layer uniformly across all coding agents:
+
+```sh
+sym approval.policy --enabled true
+sym approval.list
+sym approval.approve --id apr-1
+sym approval.deny --id apr-1
+```
+
+When enabled, destructive `pane.send` commands (such as `rm -rf`, `git push --force`, `git reset --hard`, or `drop table`), `pane.close`, and `box.connect` queue into the Attention Inbox for one-click **Approve** / **Deny** before executing. Read commands (`list`, `pane.dump`, `pane.search`) are never blocked. Policy gating defaults to `false` so existing workflows remain uninterrupted until opted in.
+
+## Cross-agent orchestration, worktrees, and handoff
+
+Spawn isolated Git worktree spaces, launch agents in parallel panes, arrange them cleanly, and pass structured output between panes:
+
+```sh
+sym space.new --name feat-auth --worktree feat/auth
+sym pane.split --dir right --cmd "claude" --remain_on_exit true
+sym tab.layout --preset main-left
+sym pane.handoff --from pane-1 --to pane-2 --lines 60 --prefix "Review these test failures:"
+```
+
+Use named buffers (`sym buffer.set`, `buffer.get`, `buffer.list`, `buffer.paste`, `buffer.delete`) to share diffs or stack traces between humans and agents without overwriting the OS clipboard.
+
+## Lifecycle hooks and client audit
+
+Register automated shell triggers for daemon events (`on-pane-exited`, `on-agent-needs-input`, `on-pane-activity`) and audit attached subscribers:
+
+```sh
+sym hook.add --event on-agent-needs-input --command 'notify-send "Symbiote" "Pane $SYMBIOTE_PANE_ID needs input"'
+sym hook.list
+sym client.list
+sym client.detach --id sub-2
+```
+
 ## Troubleshooting integration
 
 1. Confirm the agent runs as the same user as `symd`.
