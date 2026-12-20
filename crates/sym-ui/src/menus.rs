@@ -760,6 +760,14 @@ mod tests {
             mouse_mode: MouseMode::None,
             mouse_sgr: false,
             bell_count: 0,
+            hyperlinks: Vec::new(),
+            exit_code: None,
+            remain_on_exit: false,
+            monitor_activity: false,
+            monitor_silence_ms: None,
+            has_activity: false,
+            commands: Vec::new(),
+            git_dirty_count: 0,
         }
     }
 
@@ -794,6 +802,7 @@ mod tests {
                         title: "shell".into(),
                         group: Some(TabGroupId("g1".into())),
                         zoomed: None,
+                        sync_panes: false,
                         layout,
                         focused: PaneId("p1".into()),
                         panes: vec![pane("p1", "zsh"), p2],
@@ -803,6 +812,7 @@ mod tests {
                         title: "logs".into(),
                         group: None,
                         zoomed: None,
+                        sync_panes: false,
                         layout: Layout::Leaf {
                             pane: PaneId("p3".into()),
                         },
@@ -817,6 +827,9 @@ mod tests {
             theme: Theme::default(),
             clipboard: None,
             clipboard_seq: 0,
+            buffers: Vec::new(),
+            popup: None,
+            pending_approvals: Vec::new(),
         }
     }
 

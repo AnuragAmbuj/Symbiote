@@ -34,8 +34,11 @@ use sym_protocol::{
     SpaceSnapshot, SplitDir, TabGroupId, TabId, TabSnapshot, Theme, WorkspaceSnapshot,
 };
 
-use client::{DaemonHandle, DaemonState};
-use grid::{Selection, SharedMetrics, extract_selected_text, hash_pane_id, terminal_canvas};
+use client::{DaemonHandle, DaemonState, SearchHit, SearchResult};
+use grid::{
+    SearchHighlight, Selection, SharedMetrics, extract_selected_text, find_visible_matches,
+    hash_pane_id, line_bounds_at, link_at, terminal_canvas, word_bounds_at,
+};
 use icons::{
     AGENT_ANTIGRAVITY, AGENT_CLAUDE, AGENT_CODEX, AGENT_DONE, AGENT_FAILED, AGENT_GEMINI,
     AGENT_NEEDS_INPUT, AGENT_OPENCODE, AGENT_WORKING, BELL, CHEVRON_RIGHT, CLOSE, HISTORY, MENU,
@@ -50,6 +53,7 @@ actions!(
         Quit,
         NewTab,
         NewSpace,
+        NewWindow,
         NewTabGroup,
         SplitLeft,
         SplitRight,
@@ -75,6 +79,7 @@ actions!(
         ClearPane,
         OpenSettings,
         TogglePalette,
+        ToggleSearch,
         FocusWorkspaceControls,
         SelectTab1,
         SelectTab2,
@@ -398,6 +403,35 @@ impl RemoteBoxDialogState {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+struct ImeState {
+    marked_text: String,
+    marked_selection: Option<std::ops::Range<usize>>,
+}
+
+#[derive(Clone, Debug)]
+struct SearchState {
+    pane_id: PaneId,
+    query: String,
+    case_sensitive: bool,
+    active_index: usize,
+    hits: Vec<SearchHit>,
+    rows: usize,
+}
+
+impl SearchState {
+    fn new(pane_id: PaneId) -> Self {
+        Self {
+            pane_id,
+            query: String::new(),
+            case_sensitive: false,
+            active_index: 0,
+            hits: Vec::new(),
+            rows: 24,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct PaletteState {
     query: String,
@@ -606,6 +640,9 @@ pub struct Shell {
     metrics: SharedMetrics,
     last_sent_sizes: String,
     last_clipboard_seq: u64,
+    last_bell_counts: HashMap<PaneId, u64>,
+    last_agent_states: HashMap<PaneId, AgentState>,
+    bell_flash_until: Option<std::time::Instant>,
     selection: Option<Selection>,
     selecting_pane: Option<PaneId>,
     mouse_reported_down: Option<(PaneId, mouse::MouseButton)>,
@@ -626,6 +663,8 @@ pub struct Shell {
     crash_dialog: Option<CrashDialogState>,
     prompt: Option<PromptState>,
     palette: Option<PaletteState>,
+    search: Option<SearchState>,
+    ime: ImeState,
     context_menu: Option<menus::ContextMenuState>,
 }
 
@@ -685,6 +724,9 @@ impl Shell {
             metrics: Arc::new(Mutex::new(HashMap::new())),
             last_sent_sizes: String::new(),
             last_clipboard_seq: 0,
+            last_bell_counts: HashMap::new(),
+            last_agent_states: HashMap::new(),
+            bell_flash_until: None,
             selection: None,
             selecting_pane: None,
             mouse_reported_down: None,
@@ -703,6 +745,8 @@ impl Shell {
             crash_dialog: initial_crash,
             prompt: None,
             palette: None,
+            search: None,
+            ime: ImeState::default(),
             context_menu: None,
         }
     }
@@ -737,6 +781,7 @@ impl Shell {
             snapshot,
             themes,
             agent_history,
+            search_result,
             status,
             status_is_error,
         }) = self.daemon.read_if_newer(self.daemon_seq)
@@ -753,6 +798,10 @@ impl Shell {
         self.snapshot = snapshot;
         self.themes = themes;
         self.agent_history = agent_history;
+        if let Some(res) = search_result {
+            self.apply_search_result(res);
+        }
+        self.observe_bells_and_notifications();
         self.status_is_error = status_is_error;
         self.status = if status == "connected" {
             String::new()
@@ -998,10 +1047,28 @@ impl Shell {
         self.run_cmd("pane.focus", &[("pane", pane_id.0)]);
     }
 
+    fn scroll_to_bottom_if_needed(&mut self, pane: &PaneId) {
+        let scrolled_up = self
+            .snapshot
+            .find_pane(pane)
+            .map(|(_, _, p)| p.scrolled_up)
+            .unwrap_or(0);
+        if scrolled_up > 0 {
+            self.run_cmd(
+                "pane.scroll",
+                &[
+                    ("pane", pane.0.clone()),
+                    ("lines", format!("-{scrolled_up}")),
+                ],
+            );
+        }
+    }
+
     fn send_text(&mut self, text: &str) {
         let Some(pane) = self.ui_pane.clone() else {
             return;
         };
+        self.scroll_to_bottom_if_needed(&pane);
         self.run_cmd("pane.send", &[("pane", pane.0), ("text", text.to_string())]);
     }
 
@@ -1009,6 +1076,7 @@ impl Shell {
         let Some(pane) = self.ui_pane.clone() else {
             return;
         };
+        self.scroll_to_bottom_if_needed(&pane);
         self.run_cmd(
             "pane.send_keys",
             &[("pane", pane.0), ("keys", key.to_string())],
@@ -1256,6 +1324,10 @@ impl Shell {
             return true;
         }
         if self.context_menu.take().is_some() {
+            return true;
+        }
+        if self.snapshot.popup.is_some() {
+            self.run_cmd("popup.close", &[]);
             return true;
         }
         if self.attention_open {
@@ -1615,6 +1687,59 @@ impl Shell {
                     }
                 }
             }
+            settings::SettingsAction::ProvisionEndpoint(name) => {
+                let target = sym_protocol::list_remote_endpoints()
+                    .ok()
+                    .and_then(|profiles| profiles.into_iter().find(|p| p.name == name));
+                if let Some(ep) = target {
+                    let host = ep.target.host.clone();
+                    let sym_bin = std::env::current_exe()
+                        .ok()
+                        .and_then(|exe| exe.parent().map(|d| d.join("sym")))
+                        .filter(|p| p.is_file())
+                        .unwrap_or_else(|| std::path::PathBuf::from("sym"));
+                    self.settings
+                        .set_status(format!("Provisioning agent toolchain on {host}…"), false);
+                    let mut cmd = std::process::Command::new(sym_bin);
+                    cmd.args(["remote", "setup", "--with-agent", &host]);
+                    if let Some(port) = ep.target.port {
+                        cmd.args(["--port", &port.to_string()]);
+                    }
+                    if let Some(id_file) = ep
+                        .target
+                        .identity_file
+                        .as_deref()
+                        .filter(|p| !p.as_os_str().is_empty())
+                    {
+                        cmd.arg("--identity").arg(id_file);
+                    }
+                    if let Some(cfg_file) = ep
+                        .target
+                        .ssh_config
+                        .as_deref()
+                        .filter(|p| !p.as_os_str().is_empty())
+                    {
+                        cmd.arg("--ssh-config").arg(cfg_file);
+                    }
+                    match cmd.spawn() {
+                        Ok(_) => {
+                            self.settings.set_status(
+                                format!("Started `sym remote setup --with-agent {host}`."),
+                                false,
+                            );
+                        }
+                        Err(err) => {
+                            self.settings.set_status(
+                                format!("Failed to start provisioning on {host}: {err}"),
+                                true,
+                            );
+                        }
+                    }
+                } else {
+                    self.settings
+                        .set_status(format!("No saved server named {name}."), true);
+                }
+            }
             settings::SettingsAction::RefreshEndpoints => {
                 self.settings.reload_endpoints();
             }
@@ -1827,6 +1952,377 @@ impl Shell {
         Some(mouse::to_one_based(col, row))
     }
 
+    fn toggle_search(&mut self) {
+        if let Some(pane) = self.ui_pane.clone() {
+            if self.search.as_ref().is_some_and(|s| s.pane_id == pane) {
+                self.search = None;
+            } else {
+                self.search = Some(SearchState::new(pane));
+            }
+        } else {
+            self.search = None;
+        }
+    }
+
+    fn apply_search_result(&mut self, res: SearchResult) {
+        let Some(search) = self.search.as_mut() else {
+            return;
+        };
+        if search.pane_id != res.pane
+            || search.query != res.query
+            || search.case_sensitive != res.case_sensitive
+        {
+            return;
+        }
+        let changed = search.hits != res.hits;
+        search.rows = res.rows.max(1);
+        search.hits = res.hits;
+        if search.hits.is_empty() {
+            search.active_index = 0;
+        } else if changed || search.active_index >= search.hits.len() {
+            search.active_index = search.hits.len() - 1;
+        }
+    }
+
+    fn request_search(&mut self) {
+        let Some(search) = self.search.as_mut() else {
+            return;
+        };
+        search.hits.clear();
+        search.active_index = 0;
+        if !search.query.is_empty() {
+            self.daemon.search_pane(
+                search.pane_id.clone(),
+                search.query.clone(),
+                search.case_sensitive,
+            );
+        }
+    }
+
+    fn jump_to_search_hit(&mut self) {
+        let Some(search) = self.search.as_ref() else {
+            return;
+        };
+        let Some(hit) = search.hits.get(search.active_index) else {
+            return;
+        };
+        let pane_id = search.pane_id.clone();
+        let rows = search.rows.max(1);
+        let desired_scrolled_up = hit.lines_from_bottom.saturating_sub(rows / 2);
+        let current_scrolled_up = self
+            .snapshot
+            .find_pane(&pane_id)
+            .map(|(_, _, p)| p.scrolled_up)
+            .unwrap_or(0);
+        let delta = desired_scrolled_up as i64 - current_scrolled_up as i64;
+        if delta != 0 {
+            self.run_cmd(
+                "pane.scroll",
+                &[("pane", pane_id.0), ("lines", delta.to_string())],
+            );
+        }
+    }
+
+    fn step_search(&mut self, forward: bool) {
+        let len = self.search.as_ref().map(|s| s.hits.len()).unwrap_or(0);
+        if len == 0 {
+            return;
+        }
+        if let Some(search) = self.search.as_mut() {
+            search.active_index = if forward {
+                (search.active_index + 1) % len
+            } else {
+                (search.active_index + len - 1) % len
+            };
+        }
+        self.jump_to_search_hit();
+    }
+
+    fn search_highlight_for(&self, pane: &PaneSnapshot) -> Option<SearchHighlight> {
+        let search = self.search.as_ref()?;
+        if search.pane_id != pane.id || search.query.is_empty() {
+            return None;
+        }
+        let active_hit = search.hits.get(search.active_index);
+        let spans = find_visible_matches(pane, &search.query, search.case_sensitive)
+            .into_iter()
+            .map(|(row, c0, c1)| {
+                let row_from_bottom =
+                    pane.scrolled_up + pane.rows.saturating_sub(1).saturating_sub(row);
+                let is_active = active_hit.is_some_and(|h| {
+                    h.lines_from_bottom == row_from_bottom && h.start_col == c0 && h.end_col == c1
+                });
+                (row, c0, c1, is_active)
+            })
+            .collect::<Vec<_>>();
+        if spans.is_empty() {
+            None
+        } else {
+            Some(SearchHighlight {
+                pane_id_hash: hash_pane_id(&pane.id),
+                spans,
+            })
+        }
+    }
+
+    fn handle_search_key(&mut self, event: &KeyDownEvent) -> bool {
+        if self.search.is_none() {
+            return false;
+        }
+        let key = event.keystroke.key.as_str();
+        let mods = event.keystroke.modifiers;
+        // Let command chords (like Cmd+F to toggle/close, Cmd+V, etc.) pass through.
+        if mods.platform || mods.control {
+            return false;
+        }
+        match key {
+            "escape" => {
+                self.search = None;
+                true
+            }
+            "enter" => {
+                if mods.shift {
+                    self.step_search(false);
+                } else {
+                    self.step_search(true);
+                }
+                true
+            }
+            "backspace" => {
+                if let Some(search) = self.search.as_mut() {
+                    search.query.pop();
+                }
+                self.request_search();
+                true
+            }
+            _ => {
+                let ch = if key == "space" {
+                    Some(" ")
+                } else {
+                    event.keystroke.key_char.as_deref()
+                };
+                if let Some(text) = ch
+                    && !text.is_empty()
+                    && text.chars().all(|c| !c.is_control())
+                {
+                    if let Some(search) = self.search.as_mut() {
+                        search.query.push_str(text);
+                    }
+                    self.request_search();
+                    return true;
+                }
+                false
+            }
+        }
+    }
+
+    fn render_search_bar(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let Some(search) = self.search.as_ref() else {
+            return div().into_any_element();
+        };
+        let p = UiPalette::from_theme(&self.snapshot.theme);
+        let count_text = if search.query.is_empty() {
+            String::new()
+        } else if search.hits.is_empty() {
+            "No matches".to_string()
+        } else {
+            format!("{} / {}", search.active_index + 1, search.hits.len())
+        };
+        let case_active = search.case_sensitive;
+        let query_display = if search.query.is_empty() {
+            "Find in scrollback…"
+        } else {
+            search.query.as_str()
+        };
+        let query_color = if search.query.is_empty() {
+            p.muted
+        } else {
+            p.foreground
+        };
+
+        div()
+            .id("pane-search-bar")
+            .absolute()
+            .top(px(40.0))
+            .right(px(16.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .px(px(10.0))
+            .py(px(6.0))
+            .bg(rgb(p.chrome))
+            .border_1()
+            .border_color(rgb(p.border))
+            .rounded(px(8.0))
+            .shadow_md()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .w(px(180.0))
+                    .px(px(6.0))
+                    .py(px(3.0))
+                    .bg(rgb(p.term_bg))
+                    .border_1()
+                    .border_color(rgb(p.border))
+                    .rounded(px(5.0))
+                    .text_size(px(12.0))
+                    .text_color(rgb(query_color))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(shared(query_display.to_string())),
+            )
+            .when(!count_text.is_empty(), |el| {
+                el.child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(rgb(p.muted))
+                        .child(shared(count_text)),
+                )
+            })
+            .child(
+                div()
+                    .id("search-case-toggle")
+                    .px(px(5.0))
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .bg(if case_active {
+                        hsla_u32(p.accent, 0.25)
+                    } else {
+                        hsla_u32(p.hover, 0.0)
+                    })
+                    .border_1()
+                    .border_color(if case_active {
+                        rgb(p.accent)
+                    } else {
+                        rgb(p.border)
+                    })
+                    .text_size(px(11.0))
+                    .text_color(rgb(if case_active { p.accent } else { p.muted }))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(s) = this.search.as_mut() {
+                            s.case_sensitive = !s.case_sensitive;
+                        }
+                        this.request_search();
+                        cx.notify();
+                    }))
+                    .child(shared("Aa")),
+            )
+            .child(
+                div()
+                    .id("search-prev-btn")
+                    .px(px(5.0))
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .text_size(px(11.5))
+                    .text_color(rgb(p.muted))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(p.hover)).text_color(rgb(p.foreground)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.step_search(false);
+                        cx.notify();
+                    }))
+                    .child(shared("↑")),
+            )
+            .child(
+                div()
+                    .id("search-next-btn")
+                    .px(px(5.0))
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .text_size(px(11.5))
+                    .text_color(rgb(p.muted))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(p.hover)).text_color(rgb(p.foreground)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.step_search(true);
+                        cx.notify();
+                    }))
+                    .child(shared("↓")),
+            )
+            .child(
+                div()
+                    .id("search-close-btn")
+                    .px(px(5.0))
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .text_size(px(11.5))
+                    .text_color(rgb(p.muted))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(p.hover)).text_color(rgb(p.foreground)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.search = None;
+                        cx.notify();
+                    }))
+                    .child(shared("×")),
+            )
+            .into_any_element()
+    }
+
+    fn observe_bells_and_notifications(&mut self) {
+        let bell_mode = self.snapshot.theme.terminal.bell_mode.to_ascii_lowercase();
+        let want_visual = matches!(bell_mode.as_str(), "visual" | "flash" | "both");
+        let want_audio = matches!(bell_mode.as_str(), "audio" | "sound" | "both");
+        let mut saw_bell = false;
+        let mut notify_msgs: Vec<String> = Vec::new();
+        let mut seen_panes = std::collections::HashSet::new();
+
+        for space in &self.snapshot.spaces {
+            for tab in &space.tabs {
+                for pane in &tab.panes {
+                    seen_panes.insert(pane.id.clone());
+                    let prev_bell = self
+                        .last_bell_counts
+                        .insert(pane.id.clone(), pane.bell_count);
+                    if let Some(prev) = prev_bell
+                        && pane.bell_count > prev
+                    {
+                        saw_bell = true;
+                    }
+                    let prev_state = self.last_agent_states.insert(pane.id.clone(), pane.agent);
+                    if let Some(prev) = prev_state
+                        && prev != pane.agent
+                        && matches!(
+                            pane.agent,
+                            AgentState::NeedsInput | AgentState::Done | AgentState::Failed
+                        )
+                    {
+                        let state_label = match pane.agent {
+                            AgentState::NeedsInput => "needs input",
+                            AgentState::Done => "done",
+                            AgentState::Failed => "failed",
+                            _ => continue,
+                        };
+                        let detail = if pane.agent_detail.is_empty() {
+                            pane.title.clone()
+                        } else {
+                            pane.agent_detail.clone()
+                        };
+                        notify_msgs.push(format!("{}: {state_label} ({detail})", space.name));
+                    }
+                }
+            }
+        }
+        self.last_bell_counts.retain(|k, _| seen_panes.contains(k));
+        self.last_agent_states.retain(|k, _| seen_panes.contains(k));
+
+        if saw_bell {
+            if want_visual {
+                self.bell_flash_until =
+                    Some(std::time::Instant::now() + Duration::from_millis(180));
+            }
+            if want_audio && cfg!(not(test)) {
+                play_system_bell();
+            }
+        }
+        if cfg!(not(test)) {
+            for msg in notify_msgs {
+                send_os_notification("Symbiote", &msg);
+            }
+        }
+    }
+
     fn send_mouse_report(&mut self, pane_id: &PaneId, seq: String) {
         self.run_cmd("pane.send", &[("pane", pane_id.0.clone()), ("text", seq)]);
     }
@@ -1870,16 +2366,56 @@ impl Shell {
         match button {
             MouseButton::Left => {
                 self.select_pane(pane_id.clone());
+                let open_mod = if cfg!(target_os = "macos") {
+                    event.modifiers.platform
+                } else {
+                    event.modifiers.control
+                };
                 if let Ok(guard) = self.metrics.lock()
                     && let Some(m) = guard.get(pane_id)
                 {
                     let cell = m.cell_at(event.position);
-                    self.selection = Some(Selection {
-                        pane_id_hash: hash_pane_id(pane_id),
-                        anchor: cell,
-                        focus: cell,
-                    });
-                    self.selecting_pane = Some(pane_id.clone());
+                    if open_mod
+                        && let Some((_, _, pane)) = self.snapshot.find_pane(pane_id)
+                        && let Some(target) = link_at(pane, cell.0, cell.1)
+                    {
+                        let opener = if cfg!(target_os = "macos") {
+                            "open"
+                        } else {
+                            "xdg-open"
+                        };
+                        let _ = std::process::Command::new(opener).arg(target).spawn();
+                        return true;
+                    }
+                    let pane_hash = hash_pane_id(pane_id);
+                    if event.click_count >= 3
+                        && let Some((_, _, pane)) = self.snapshot.find_pane(pane_id)
+                    {
+                        let (anchor, focus) = line_bounds_at(pane, cell.1);
+                        self.selection = Some(Selection {
+                            pane_id_hash: pane_hash,
+                            anchor,
+                            focus,
+                        });
+                        self.selecting_pane = None;
+                    } else if event.click_count == 2
+                        && let Some((_, _, pane)) = self.snapshot.find_pane(pane_id)
+                    {
+                        let (anchor, focus) = word_bounds_at(pane, cell.0, cell.1);
+                        self.selection = Some(Selection {
+                            pane_id_hash: pane_hash,
+                            anchor,
+                            focus,
+                        });
+                        self.selecting_pane = None;
+                    } else {
+                        self.selection = Some(Selection {
+                            pane_id_hash: pane_hash,
+                            anchor: cell,
+                            focus: cell,
+                        });
+                        self.selecting_pane = Some(pane_id.clone());
+                    }
                 }
                 true
             }
@@ -5201,21 +5737,97 @@ impl Shell {
         let pane_title_init = pane.title.clone();
 
         let agent_c = agent_color(pane, theme);
+        let search_highlight = self.search_highlight_for(pane);
         let canvas_el = terminal_canvas(
             pane.clone(),
             theme.clone(),
             focused,
             self.selection,
+            search_highlight,
             Arc::clone(&self.metrics),
         );
 
+        let pid_drop = pane.id.clone();
+        let ime_focus = self.focus_handle.clone();
+        let ime_entity = cx.entity();
+        let ime_active_text = if focused && !self.ime.marked_text.is_empty() {
+            Some(self.ime.marked_text.clone())
+        } else {
+            None
+        };
+        let ime_cursor_pos = if focused && !self.ime.marked_text.is_empty() {
+            self.metrics.lock().ok().and_then(|g| {
+                g.get(&pane.id).map(|m| {
+                    (
+                        m.padding + pane.cursor_col as f32 * m.cell_w,
+                        m.padding + pane.cursor_row as f32 * m.cell_h,
+                    )
+                })
+            })
+        } else {
+            None
+        };
         let grid_wrap = div()
             .id(SharedString::from(format!("grid-{}", pane.id.0)))
+            .relative()
             .flex_grow(1.0)
             .size_full()
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
+            .when(focused, |el| {
+                el.child(
+                    gpui_kit::canvas(
+                        |_, _, _| (),
+                        move |bounds, (), window, cx| {
+                            window.handle_input(
+                                &ime_focus,
+                                gpui_kit::ElementInputHandler::new(bounds, ime_entity.clone()),
+                                cx,
+                            );
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+            })
+            .when_some(
+                ime_active_text.zip(ime_cursor_pos),
+                |el, (preedit, (x, y))| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .left(px(x))
+                            .top(px(y))
+                            .px(px(3.0))
+                            .py(px(1.0))
+                            .bg(rgb(p.chrome))
+                            .border_b_1()
+                            .border_color(rgb(p.accent))
+                            .text_size(px(theme.fonts.mono_size))
+                            .text_color(rgb(p.foreground))
+                            .child(shared(preedit)),
+                    )
+                },
+            )
+            .on_drop::<gpui_kit::ExternalPaths>(cx.listener(
+                move |this, paths: &gpui_kit::ExternalPaths, _, cx| {
+                    let joined = paths
+                        .paths()
+                        .iter()
+                        .map(|p| shell_escape_path(&p.to_string_lossy()))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    if !joined.is_empty() {
+                        this.scroll_to_bottom_if_needed(&pid_drop);
+                        this.run_cmd(
+                            "pane.send",
+                            &[("pane", pid_drop.0.clone()), ("text", joined)],
+                        );
+                        cx.notify();
+                    }
+                },
+            ))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -5636,6 +6248,51 @@ impl Shell {
                 )
             })
             .child(grid_wrap)
+            .when(!pane.running && pane.remain_on_exit, |el| {
+                let pid_respawn = pane.id.clone();
+                let exit_label = match pane.exit_code {
+                    Some(code) => format!("Process exited ({code})"),
+                    None => "Process exited".to_string(),
+                };
+                el.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .px(px(12.0))
+                        .py(px(6.0))
+                        .bg(rgb(p.chrome))
+                        .border_t_1()
+                        .border_color(rgb(p.border))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(rgb(p.muted))
+                                .child(shared(exit_label)),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("respawn-btn-{}", pane.id.0)))
+                                .px(px(10.0))
+                                .py(px(3.0))
+                                .rounded(px(5.0))
+                                .bg(rgb(p.accent))
+                                .text_size(px(11.0))
+                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                .text_color(rgb(icons::contrast_text(p.accent)))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.run_cmd(
+                                        "pane.respawn",
+                                        &[("pane", pid_respawn.0.clone())],
+                                    );
+                                    cx.notify();
+                                }))
+                                .child(shared("Respawn")),
+                        ),
+                )
+            })
             .into_any_element()
     }
 
@@ -5757,7 +6414,7 @@ impl Shell {
             .min_h_0()
             .overflow_y_scroll()
             .gap(px(8.0));
-        if items.is_empty() {
+        if items.is_empty() && self.snapshot.pending_approvals.is_empty() {
             list = list.child(
                 div()
                     .py(px(12.0))
@@ -5766,6 +6423,84 @@ impl Shell {
                     .child(shared("No panes waiting for input.")),
             );
         } else {
+            for apr in &self.snapshot.pending_approvals {
+                let id_approve = apr.id.clone();
+                let id_deny = apr.id.clone();
+                let detail = if apr.reason.is_empty() {
+                    apr.command.clone()
+                } else {
+                    format!("{} · {}", apr.command, apr.reason)
+                };
+                list = list.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_shrink_0()
+                        .gap(px(6.0))
+                        .p(px(10.0))
+                        .rounded(px(8.0))
+                        .bg(rgb(p.raised))
+                        .border_1()
+                        .border_color(rgb(p.blocked))
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                .text_color(rgb(p.blocked))
+                                .child(shared(format!("Approval Required · {}", apr.id))),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(rgb(p.foreground))
+                                .child(shared(detail)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("apr-ok-{}", apr.id)))
+                                        .px(px(10.0))
+                                        .py(px(4.0))
+                                        .rounded(px(5.0))
+                                        .bg(rgb(p.accent))
+                                        .text_size(px(11.0))
+                                        .text_color(rgb(icons::contrast_text(p.accent)))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.run_cmd(
+                                                "approval.approve",
+                                                &[("id", id_approve.clone())],
+                                            );
+                                            cx.notify();
+                                        }))
+                                        .child(shared("Approve")),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("apr-deny-{}", apr.id)))
+                                        .px(px(10.0))
+                                        .py(px(4.0))
+                                        .rounded(px(5.0))
+                                        .bg(rgb(p.hover))
+                                        .text_size(px(11.0))
+                                        .text_color(rgb(p.muted))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.run_cmd(
+                                                "approval.deny",
+                                                &[("id", id_deny.clone())],
+                                            );
+                                            cx.notify();
+                                        }))
+                                        .child(shared("Deny")),
+                                ),
+                        ),
+                );
+            }
             for (space_name, tab_title, pane) in items {
                 let pid_yes = pane.id.clone();
                 let pid_no = pane.id.clone();
@@ -5782,6 +6517,16 @@ impl Shell {
                     pane.agent_detail.clone()
                 } else {
                     "waiting for input".to_string()
+                };
+                let detail = if let Some(last_cmd) = pane.commands.last() {
+                    let cmd_name = last_cmd.command.split_whitespace().next().unwrap_or("cmd");
+                    if last_cmd.summary.is_empty() {
+                        format!("{detail} · ran {cmd_name}")
+                    } else {
+                        format!("{detail} · ran {cmd_name} ({})", last_cmd.summary)
+                    }
+                } else {
+                    detail
                 };
 
                 list = list.child(
@@ -6331,9 +7076,10 @@ impl Shell {
 
     fn render_app_menu_popover(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let p = UiPalette::from_theme(&self.snapshot.theme);
-        let items: [(&'static str, &'static str); 9] = [
+        let items: [(&'static str, &'static str); 10] = [
             ("New Tab", "tab.new"),
             ("New Space", "space.new"),
+            ("New Window", "ui.window"),
             ("Split Right", "pane.split.right"),
             ("Split Down", "pane.split.down"),
             ("Toggle Zoom", "pane.zoom"),
@@ -6379,6 +7125,7 @@ impl Shell {
                             "space.new" => {
                                 this.open_prompt(PromptKind::NewSpace, "New space name", "")
                             }
+                            "ui.window" => open_workspace_window(cx),
                             "pane.split.right" => this.split_pane(None, "right"),
                             "pane.split.down" => this.split_pane(None, "down"),
                             "pane.zoom" => this.run_cmd("pane.zoom", &[]),
@@ -6441,6 +7188,84 @@ impl Shell {
                     });
                 },
             ));
+        }
+
+        if let Some(popup) = self.snapshot.popup.clone() {
+            let p = UiPalette::from_theme(&self.snapshot.theme);
+            return Some(
+                div()
+                    .id("popup-overlay-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .bg(hsla_u32(0x000000, 0.45))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.run_cmd("popup.close", &[]);
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .id("popup-overlay-card")
+                            .w(px(520.0))
+                            .max_h(px(420.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.0))
+                            .p(px(16.0))
+                            .bg(rgb(p.chrome))
+                            .border_1()
+                            .border_color(rgb(p.border))
+                            .rounded(px(10.0))
+                            .shadow_lg()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_size(px(13.0))
+                                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                            .text_color(rgb(p.foreground))
+                                            .child(shared(popup.title)),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("popup-close-btn")
+                                            .px(px(6.0))
+                                            .py(px(2.0))
+                                            .rounded(px(4.0))
+                                            .text_size(px(12.0))
+                                            .text_color(rgb(p.muted))
+                                            .cursor_pointer()
+                                            .hover(|s| {
+                                                s.bg(rgb(p.hover)).text_color(rgb(p.foreground))
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.run_cmd("popup.close", &[]);
+                                                cx.notify();
+                                            }))
+                                            .child(shared("×")),
+                                    ),
+                            )
+                            .when(!popup.body.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(rgb(p.foreground))
+                                        .child(shared(popup.body)),
+                                )
+                            }),
+                    )
+                    .into_any_element(),
+            );
         }
 
         if self.attention_open {
@@ -7389,6 +8214,21 @@ impl Shell {
             .and_then(|pid| self.snapshot.find_pane(pid))
             .map(|(_, _, pane)| pane.scrolled_up)
             .unwrap_or(0);
+        let focused_pane_snap = self
+            .ui_pane
+            .as_ref()
+            .and_then(|pid| self.snapshot.find_pane(pid))
+            .map(|(_, _, pane)| pane);
+        let git_dirty = focused_pane_snap.map(|p| p.git_dirty_count).unwrap_or(0);
+        let last_cmd_summary = focused_pane_snap.and_then(|p| p.commands.last()).map(|c| {
+            let name = c.command.split_whitespace().next().unwrap_or("cmd");
+            if c.summary.is_empty() {
+                name.to_string()
+            } else {
+                format!("{name} · {}", c.summary)
+            }
+        });
+        let active_tab_sync = self.active_tab().map(|t| (t.id.clone(), t.sync_panes));
         let space_name = self
             .active_space()
             .map(|s| s.name.as_str())
@@ -7443,6 +8283,45 @@ impl Shell {
                             "· {needs} {} you",
                             if needs == 1 { "needs" } else { "need" }
                         ))))
+                    })
+                    .when(git_dirty > 0, |el| {
+                        el.child(div().text_color(rgb(p.accent)).child(shared(format!(
+                            "· ±{git_dirty} {}",
+                            if git_dirty == 1 { "file" } else { "files" }
+                        ))))
+                    })
+                    .when_some(last_cmd_summary, |el, summary| {
+                        el.child(
+                            div()
+                                .text_color(rgb(p.dim))
+                                .child(shared(format!("· {summary}"))),
+                        )
+                    })
+                    .when_some(active_tab_sync, |el, (tid, is_sync)| {
+                        let next = if is_sync { "false" } else { "true" };
+                        el.child(
+                            div()
+                                .id("status-sync-panes-toggle")
+                                .px(px(6.0))
+                                .py(px(1.0))
+                                .rounded(px(4.0))
+                                .bg(if is_sync {
+                                    hsla_u32(p.accent, 0.25)
+                                } else {
+                                    hsla_u32(p.hover, 0.0)
+                                })
+                                .text_color(rgb(if is_sync { p.accent } else { p.dim }))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(rgb(p.hover)).text_color(rgb(p.foreground)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.run_cmd(
+                                        "tab.sync_panes",
+                                        &[("tab", tid.0.clone()), ("enabled", next.to_string())],
+                                    );
+                                    cx.notify();
+                                }))
+                                .child(shared(if is_sync { "SYNC ON" } else { "sync" })),
+                        )
                     })
                     .when(working_count > 0, |el| {
                         let label = if working_count == 1 && !working_detail.is_empty() {
@@ -7681,6 +8560,9 @@ impl Render for Shell {
                 }),
             )
             .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
+            .on_action(cx.listener(|_, _: &NewWindow, _, cx| {
+                open_workspace_window(cx);
+            }))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| {
                 this.daemon.refresh_now();
                 cx.notify();
@@ -7814,6 +8696,10 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|this, _: &TogglePalette, _, cx| {
                 this.toggle_palette();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleSearch, _, cx| {
+                this.toggle_search();
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &SelectTab1, _, cx| {
@@ -7960,6 +8846,10 @@ impl Render for Shell {
                     cx.notify();
                     return;
                 }
+                if this.handle_search_key(event) {
+                    cx.notify();
+                    return;
+                }
                 let settings_key = this.settings.handle_key(event);
                 if settings_key.consumed {
                     if let Some(action) = settings_key.action {
@@ -7981,6 +8871,11 @@ impl Render for Shell {
                         }
                         _ => {}
                     }
+                    return;
+                }
+                if this.snapshot.popup.is_some() && event.keystroke.key.as_str() == "escape" {
+                    this.run_cmd("popup.close", &[]);
+                    cx.notify();
                     return;
                 }
                 if this.attention_open && event.keystroke.key.as_str() == "escape" {
@@ -8020,6 +8915,9 @@ impl Render for Shell {
                         this.close_pane(None);
                         cx.notify();
                     }
+                    return;
+                }
+                if !this.ime.marked_text.is_empty() {
                     return;
                 }
                 match encode_pty_key_chord(
@@ -8115,6 +9013,22 @@ impl Render for Shell {
                     })
                     .child(work_body)
                     .child(status_bar),
+            )
+            .when(self.search.is_some(), |root| {
+                root.child(self.render_search_bar(cx))
+            })
+            .when(
+                self.bell_flash_until
+                    .is_some_and(|until| until > std::time::Instant::now()),
+                |root| {
+                    root.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .border_2()
+                            .border_color(hsla_u32(p.accent, 0.75)),
+                    )
+                },
             )
             .children(overlay)
     }
@@ -8345,6 +9259,9 @@ fn encode_pty_key_chord(
             && matches!(
                 n,
                 "tab"
+                    | "enter"
+                    | "backspace"
+                    | "space"
                     | "up"
                     | "down"
                     | "left"
@@ -8368,6 +9285,210 @@ fn encode_pty_key_chord(
     PtyKeyDispatch::Ignore
 }
 
+fn shell_escape_path(path: &str) -> String {
+    if path.is_empty() {
+        return "''".to_string();
+    }
+    if path
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | '+' | '@' | ':'))
+    {
+        return path.to_string();
+    }
+    format!("'{}'", path.replace('\'', "'\\''"))
+}
+
+fn play_system_bell() {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("afplay")
+            .arg("/System/Library/Sounds/Tink.aiff")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = std::process::Command::new("canberra-gtk-play")
+            .args(["-i", "bell"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+}
+
+fn send_os_notification(title: &str, body: &str) {
+    #[cfg(target_os = "macos")]
+    {
+        let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+        let script = format!(
+            "display notification \"{}\" with title \"{}\"",
+            esc(body),
+            esc(title)
+        );
+        let _ = std::process::Command::new("osascript")
+            .args(["-e", &script])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = std::process::Command::new("notify-send")
+            .args([title, body])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+}
+
+fn open_workspace_window(cx: &mut gpui_kit::App) {
+    let bounds = Bounds::centered(None, size(px(1280.0), px(820.0)), cx);
+    let _ = cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Symbiote".into()),
+                appears_transparent: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        |window, cx| cx.new(|cx| Shell::new(window, cx)),
+    );
+}
+
+fn utf16_offset_to_byte(text: &str, utf16_offset: usize) -> usize {
+    let mut u16_count = 0usize;
+    for (byte_idx, ch) in text.char_indices() {
+        if u16_count >= utf16_offset {
+            return byte_idx;
+        }
+        u16_count += ch.len_utf16();
+    }
+    text.len()
+}
+
+impl gpui_kit::EntityInputHandler for Shell {
+    fn text_for_range(
+        &mut self,
+        range: std::ops::Range<usize>,
+        adjusted_range: &mut Option<std::ops::Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let len_u16 = self.ime.marked_text.encode_utf16().count();
+        let start = range.start.min(len_u16);
+        let end = range.end.min(len_u16).max(start);
+        *adjusted_range = Some(start..end);
+        let b0 = utf16_offset_to_byte(&self.ime.marked_text, start);
+        let b1 = utf16_offset_to_byte(&self.ime.marked_text, end);
+        Some(self.ime.marked_text[b0..b1].to_string())
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<gpui_kit::UTF16Selection> {
+        let range = self.ime.marked_selection.clone().unwrap_or(0..0);
+        Some(gpui_kit::UTF16Selection {
+            range,
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<std::ops::Range<usize>> {
+        if self.ime.marked_text.is_empty() {
+            None
+        } else {
+            Some(0..self.ime.marked_text.encode_utf16().count())
+        }
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if !self.ime.marked_text.is_empty() || self.ime.marked_selection.is_some() {
+            self.ime.marked_text.clear();
+            self.ime.marked_selection = None;
+            cx.notify();
+        }
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        _range: Option<std::ops::Range<usize>>,
+        text: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ime.marked_text.clear();
+        self.ime.marked_selection = None;
+        if !text.is_empty() {
+            self.send_text(text);
+        }
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range: Option<std::ops::Range<usize>>,
+        new_text: &str,
+        new_selected_range: Option<std::ops::Range<usize>>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(r) = range {
+            let b0 = utf16_offset_to_byte(&self.ime.marked_text, r.start);
+            let b1 = utf16_offset_to_byte(&self.ime.marked_text, r.end);
+            self.ime.marked_text.replace_range(b0..b1, new_text);
+        } else {
+            self.ime.marked_text = new_text.to_string();
+        }
+        let len_u16 = self.ime.marked_text.encode_utf16().count();
+        self.ime.marked_selection = Some(
+            new_selected_range
+                .map(|r| r.start.min(len_u16)..r.end.min(len_u16).max(r.start.min(len_u16)))
+                .unwrap_or(len_u16..len_u16),
+        );
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range_utf16: std::ops::Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let pane_id = self.ui_pane.clone()?;
+        let (_, _, pane) = self.snapshot.find_pane(&pane_id)?;
+        let metrics = self.metrics.lock().ok()?.get(&pane_id).copied()?;
+        let ox: f32 = metrics.bounds.origin.x.into();
+        let oy: f32 = metrics.bounds.origin.y.into();
+        let x = ox + metrics.padding + pane.cursor_col as f32 * metrics.cell_w;
+        let y = oy + metrics.padding + pane.cursor_row as f32 * metrics.cell_h;
+        let _ = element_bounds;
+        Some(Bounds {
+            origin: point(px(x), px(y)),
+            size: size(px(metrics.cell_w.max(8.0)), px(metrics.cell_h.max(16.0))),
+        })
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+}
+
 pub fn bindings() -> Vec<KeyBinding> {
     #[cfg(target_os = "macos")]
     let quit = "cmd-q";
@@ -8389,6 +9510,15 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-f6", FocusWorkspaceControls, ws),
         KeyBinding::new(mod_chord!("t"), NewTab, ws),
         KeyBinding::new(mod_chord!("n"), NewSpace, ws),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-shift-n"
+            } else {
+                "ctrl-shift-n"
+            },
+            NewWindow,
+            ws,
+        ),
         KeyBinding::new(mod_chord!("g"), NewTabGroup, ws),
         // 4-way directional pane splitting: Cmd+Arrow (macOS) / Ctrl+Shift+Arrow (Linux)
         KeyBinding::new(mod_chord!("left"), SplitLeft, ws),
@@ -8416,6 +9546,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-ctrl-shift-g", PrevTabGroup, ws),
         KeyBinding::new(mod_chord!("k"), TogglePalette, ws),
+        KeyBinding::new(mod_chord!("f"), ToggleSearch, ws),
         KeyBinding::new(mod_chord!("="), FontIncrease, ws),
         KeyBinding::new(mod_chord!("+"), FontIncrease, ws),
         #[cfg(target_os = "macos")]
@@ -8486,6 +9617,9 @@ impl Render for SettingsWindow {
             .h_full()
             .bg(rgb(UiPalette::from_theme(&theme).canvas))
             .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
+            .on_action(cx.listener(|_, _: &NewWindow, _, cx| {
+                open_workspace_window(cx);
+            }))
             .on_action(cx.listener(|_, _: &CloseSettingsWindow, window, _| {
                 window.remove_window();
             }))
@@ -8710,6 +9844,14 @@ mod tests {
             agent_session: None,
             running: true,
             bell_count: 0,
+            hyperlinks: Vec::new(),
+            exit_code: None,
+            remain_on_exit: false,
+            monitor_activity: false,
+            monitor_silence_ms: None,
+            has_activity: false,
+            commands: Vec::new(),
+            git_dirty_count: 0,
         }
     }
 
@@ -8735,6 +9877,9 @@ mod tests {
             clipboard: None,
             clipboard_seq: 0,
             boxes: Vec::new(),
+            buffers: Vec::new(),
+            popup: None,
+            pending_approvals: Vec::new(),
             spaces: vec![SpaceSnapshot {
                 id: SpaceId("s1".into()),
                 name: "main".into(),
@@ -8751,6 +9896,7 @@ mod tests {
                         },
                         focused: PaneId("p1".into()),
                         zoomed: None,
+                        sync_panes: false,
                         panes: vec![p1],
                     },
                     TabSnapshot {
@@ -8762,6 +9908,7 @@ mod tests {
                         },
                         focused: PaneId("p2".into()),
                         zoomed: None,
+                        sync_panes: false,
                         panes: vec![p2],
                     },
                 ],
@@ -9166,6 +10313,7 @@ mod tests {
                 },
                 focused: PaneId("p3".into()),
                 zoomed: None,
+                sync_panes: false,
                 panes: vec![test_pane("p3", "nvim")],
             }],
         });

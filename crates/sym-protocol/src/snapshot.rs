@@ -121,6 +121,152 @@ impl Layout {
         self.len() == 0
     }
 
+    /// Rebalance split ratios recursively so sibling subtrees share space proportionally.
+    pub fn equalize(&mut self) {
+        if let Layout::Split {
+            ratio,
+            first,
+            second,
+            ..
+        } = self
+        {
+            first.equalize();
+            second.equalize();
+            let left = first.len() as f32;
+            let right = second.len() as f32;
+            if left + right > 0.0 {
+                *ratio = left / (left + right);
+            }
+        }
+    }
+
+    /// Build a balanced chain of splits along `dir`.
+    pub fn chain(panes: &[PaneId], dir: SplitDir) -> Option<Self> {
+        match panes {
+            [] => None,
+            [only] => Some(Layout::Leaf { pane: only.clone() }),
+            [first, rest @ ..] => {
+                let total = panes.len() as f32;
+                let second = Box::new(Self::chain(rest, dir)?);
+                Some(Layout::Split {
+                    dir,
+                    ratio: 1.0 / total,
+                    first: Box::new(Layout::Leaf {
+                        pane: first.clone(),
+                    }),
+                    second,
+                })
+            }
+        }
+    }
+
+    /// Build a tiled layout from a list of panes.
+    pub fn tiled(panes: &[PaneId]) -> Option<Self> {
+        match panes.len() {
+            0 => None,
+            1 => Some(Layout::Leaf {
+                pane: panes[0].clone(),
+            }),
+            2 => Self::chain(panes, SplitDir::Right),
+            n => {
+                let cols = (n as f32).sqrt().ceil() as usize;
+                let mut col_trees = Vec::new();
+                for chunk in panes.chunks((n + cols - 1) / cols) {
+                    if let Some(col) = Self::chain(chunk, SplitDir::Down) {
+                        col_trees.push(col);
+                    }
+                }
+                Self::combine_trees(&col_trees, SplitDir::Right)
+            }
+        }
+    }
+
+    fn combine_trees(trees: &[Layout], dir: SplitDir) -> Option<Self> {
+        match trees {
+            [] => None,
+            [only] => Some(only.clone()),
+            [first, rest @ ..] => {
+                let total = trees.len() as f32;
+                Some(Layout::Split {
+                    dir,
+                    ratio: 1.0 / total,
+                    first: Box::new(first.clone()),
+                    second: Box::new(Self::combine_trees(rest, dir)?),
+                })
+            }
+        }
+    }
+
+    /// Arrange `panes` into a named preset (`tiled`, `even-h`, `even-v`, `main-left`, `equalize`).
+    pub fn arrange(&self, preset: &str) -> Result<Self, String> {
+        let panes = self.panes();
+        match preset {
+            "tiled" => Self::tiled(&panes).ok_or_else(|| "no panes to tile".to_string()),
+            "even-h" => Self::chain(&panes, SplitDir::Right)
+                .ok_or_else(|| "no panes to arrange".to_string()),
+            "even-v" => {
+                Self::chain(&panes, SplitDir::Down).ok_or_else(|| "no panes to arrange".to_string())
+            }
+            "main-left" => {
+                if panes.len() <= 1 {
+                    return Ok(self.clone());
+                }
+                let stack = Self::chain(&panes[1..], SplitDir::Down)
+                    .ok_or_else(|| "no panes to arrange".to_string())?;
+                Ok(Layout::Split {
+                    dir: SplitDir::Right,
+                    ratio: 0.6,
+                    first: Box::new(Layout::Leaf {
+                        pane: panes[0].clone(),
+                    }),
+                    second: Box::new(stack),
+                })
+            }
+            "equalize" => {
+                let mut next = self.clone();
+                next.equalize();
+                Ok(next)
+            }
+            other => Err(format!(
+                "unknown layout `{other}`; expected tiled, even-h, even-v, main-left, or equalize"
+            )),
+        }
+    }
+
+    /// Rotate pane positions through the existing tree shape.
+    pub fn rotate_panes(&self, forward: bool) -> Self {
+        let mut panes = self.panes();
+        if panes.len() <= 1 {
+            return self.clone();
+        }
+        if forward {
+            panes.rotate_right(1);
+        } else {
+            panes.rotate_left(1);
+        }
+        let mut iter = panes.into_iter();
+        self.fill_leaves(&mut iter)
+    }
+
+    fn fill_leaves(&self, iter: &mut impl Iterator<Item = PaneId>) -> Self {
+        match self {
+            Layout::Leaf { pane } => Layout::Leaf {
+                pane: iter.next().unwrap_or_else(|| pane.clone()),
+            },
+            Layout::Split {
+                dir,
+                ratio,
+                first,
+                second,
+            } => Layout::Split {
+                dir: *dir,
+                ratio: *ratio,
+                first: Box::new(first.fill_leaves(iter)),
+                second: Box::new(second.fill_leaves(iter)),
+            },
+        }
+    }
+
     /// Replace `target` with a split that keeps it in `first` and adds `new` in
     /// `second`. Returns `false` when `target` is not in the tree.
     pub fn split(&mut self, target: &PaneId, dir: SplitDir, new: PaneId) -> bool {
@@ -565,6 +711,88 @@ pub enum MouseMode {
     Motion,
 }
 
+/// A semantic command span recorded from OSC 133 prompt/command/output markers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandBlock {
+    /// Command text when captured.
+    #[serde(default)]
+    pub command: String,
+    /// Exit status reported by OSC 133;D, if finished.
+    #[serde(default)]
+    pub exit_code: Option<i32>,
+    /// Unix timestamp (seconds) when the command started.
+    #[serde(default)]
+    pub started_at: u64,
+    /// Unix timestamp (seconds) when the command finished.
+    #[serde(default)]
+    pub finished_at: Option<u64>,
+    /// Brief summary of output or status.
+    #[serde(default)]
+    pub summary: String,
+}
+
+/// A named text buffer in the daemon's snippet stack (separate from the OS clipboard).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NamedBuffer {
+    /// Unique buffer name.
+    pub name: String,
+    /// Buffer contents.
+    pub text: String,
+    /// Unix timestamp (seconds) when the buffer was created or updated.
+    #[serde(default)]
+    pub updated_at: u64,
+}
+
+/// An ephemeral floating overlay shown above the workspace without altering splits.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PopupSnapshot {
+    /// Overlay title.
+    pub title: String,
+    /// Text body displayed inside the popup.
+    #[serde(default)]
+    pub body: String,
+    /// Optional pane id backing an interactive popup.
+    #[serde(default)]
+    pub pane_id: Option<PaneId>,
+    /// Unix timestamp (seconds) when the popup opened.
+    #[serde(default)]
+    pub opened_at: u64,
+}
+
+/// A pending agent action awaiting human approval in the Attention Inbox.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalRequest {
+    /// Unique approval id.
+    pub id: String,
+    /// Manifest command waiting for approval (e.g. `pane.send`, `pane.close`).
+    pub command: String,
+    /// Command arguments as key/value pairs.
+    #[serde(default)]
+    pub args: Vec<(String, String)>,
+    /// Target pane id when applicable.
+    #[serde(default)]
+    pub pane_id: Option<PaneId>,
+    /// Short human-readable reason the policy gated this action.
+    #[serde(default)]
+    pub reason: String,
+    /// Unix timestamp (seconds) when the request was queued.
+    #[serde(default)]
+    pub created_at: u64,
+}
+
+/// An OSC 8 hyperlink span inside the visible viewport.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HyperlinkSpan {
+    /// Viewport row index.
+    pub row: usize,
+    /// Inclusive starting column.
+    pub start_col: usize,
+    /// Inclusive ending column.
+    pub end_col: usize,
+    /// Target URI (e.g. `https://...` or `file://...`).
+    pub uri: String,
+}
+
 /// The visible screen of one pane.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PaneSnapshot {
@@ -614,6 +842,30 @@ pub struct PaneSnapshot {
     /// Number of terminal bell (`\x07`) events seen in this pane.
     #[serde(default)]
     pub bell_count: u64,
+    /// OSC 8 hyperlinks visible in the current viewport.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hyperlinks: Vec<HyperlinkSpan>,
+    /// Exit code of the foreground process once exited (when known).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    /// Whether this pane stays open after its process exits.
+    #[serde(default)]
+    pub remain_on_exit: bool,
+    /// Whether background output marks this pane as having unseen activity.
+    #[serde(default)]
+    pub monitor_activity: bool,
+    /// Silence threshold (ms) for activity monitoring, if enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monitor_silence_ms: Option<u64>,
+    /// Set when monitored activity or silence triggered since the last focus.
+    #[serde(default)]
+    pub has_activity: bool,
+    /// Recent OSC 133 semantic command blocks for this pane.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<CommandBlock>,
+    /// Number of modified/untracked files in this pane's git repo (when known).
+    #[serde(default)]
+    pub git_dirty_count: usize,
 }
 
 impl PaneSnapshot {
@@ -682,6 +934,9 @@ pub struct TabSnapshot {
     pub focused: PaneId,
     /// The panes themselves, in layout order.
     pub panes: Vec<PaneSnapshot>,
+    /// When true, keystrokes typed into the focused pane broadcast to all panes in this tab.
+    #[serde(default)]
+    pub sync_panes: bool,
 }
 
 impl TabSnapshot {
@@ -801,6 +1056,15 @@ pub struct WorkspaceSnapshot {
     /// Configured remote SSH boxes.
     #[serde(default)]
     pub boxes: Vec<RemoteBoxSnapshot>,
+    /// Named human/agent snippet stack (separate from OS clipboard).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub buffers: Vec<NamedBuffer>,
+    /// Ephemeral floating overlay above the workspace, if open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub popup: Option<PopupSnapshot>,
+    /// Pending agent actions gated by the daemon approval policy.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_approvals: Vec<ApprovalRequest>,
 }
 
 impl WorkspaceSnapshot {
@@ -815,6 +1079,9 @@ impl WorkspaceSnapshot {
             clipboard: None,
             clipboard_seq: 0,
             boxes: Vec::new(),
+            buffers: Vec::new(),
+            popup: None,
+            pending_approvals: Vec::new(),
         }
     }
 
@@ -980,6 +1247,14 @@ mod tests {
             agent_session: None,
             running: true,
             bell_count: 0,
+            hyperlinks: Vec::new(),
+            exit_code: None,
+            remain_on_exit: false,
+            monitor_activity: false,
+            monitor_silence_ms: None,
+            has_activity: false,
+            commands: Vec::new(),
+            git_dirty_count: 0,
         }
     }
 
@@ -1032,6 +1307,7 @@ mod tests {
                 title: "zsh".into(),
                 group: Some(TabGroupId("group-1".into())),
                 zoomed: None,
+                sync_panes: false,
                 layout,
                 focused: pane("pane-2"),
                 panes: vec![first, second],

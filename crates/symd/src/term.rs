@@ -270,6 +270,90 @@ fn percent_decode(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Events emitted by shell integration via OSC 133 (`\x1b]133;A|B|C|D...`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Osc133Event {
+    /// Prompt start (`A`).
+    PromptStart,
+    /// Prompt end / command input start (`B`).
+    CommandInputStart,
+    /// Command execution start (`C`).
+    CommandStart,
+    /// Command finished (`D;<exit_code>`).
+    CommandFinished(Option<i32>),
+}
+
+/// Lightweight incremental scanner for OSC 133 semantic command markers.
+#[derive(Clone, Debug, Default)]
+pub struct Osc133Scanner {
+    buf: Vec<u8>,
+}
+
+impl Osc133Scanner {
+    /// Feed a chunk of PTY output and return any complete OSC 133 events found.
+    pub fn scan(&mut self, bytes: &[u8]) -> Vec<Osc133Event> {
+        let mut events = Vec::new();
+        self.buf.extend_from_slice(bytes);
+        // Keep buffer bounded so pathological streams never grow memory.
+        if self.buf.len() > 8192 {
+            let drain = self.buf.len() - 4096;
+            self.buf.drain(..drain);
+        }
+        let mut i = 0;
+        while i + 6 < self.buf.len() {
+            if &self.buf[i..i + 6] == b"\x1b]133;" {
+                let start = i + 6;
+                let mut end = None;
+                let mut consume = 0;
+                for j in start..self.buf.len() {
+                    if self.buf[j] == 0x07 {
+                        end = Some(j);
+                        consume = j + 1;
+                        break;
+                    }
+                    if self.buf[j] == 0x1b && j + 1 < self.buf.len() && self.buf[j + 1] == b'\\' {
+                        end = Some(j);
+                        consume = j + 2;
+                        break;
+                    }
+                }
+                if let Some(end_idx) = end {
+                    let payload = &self.buf[start..end_idx];
+                    if let Ok(text) = std::str::from_utf8(payload) {
+                        if let Some(first) = text.as_bytes().first().copied() {
+                            match first {
+                                b'A' => events.push(Osc133Event::PromptStart),
+                                b'B' => events.push(Osc133Event::CommandInputStart),
+                                b'C' => events.push(Osc133Event::CommandStart),
+                                b'D' => {
+                                    let code = text
+                                        .split(';')
+                                        .nth(1)
+                                        .and_then(|s| s.trim().parse::<i32>().ok());
+                                    events.push(Osc133Event::CommandFinished(code));
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    i = consume;
+                    continue;
+                } else {
+                    // Incomplete sequence at tail of buffer; wait for more bytes.
+                    let kept = self.buf[i..].to_vec();
+                    self.buf = kept;
+                    return events;
+                }
+            }
+            i += 1;
+        }
+        // Retain at most the last 6 bytes in case an `\x1b]133;` spans chunks.
+        let keep_from = self.buf.len().saturating_sub(6);
+        self.buf.drain(..keep_from);
+        events
+    }
+}
+
 fn hex_val(b: u8) -> Option<u8> {
     match b {
         b'0'..=b'9' => Some(b - b'0'),
@@ -433,11 +517,12 @@ impl Term {
         self.parser.advance(&mut self.inner, bytes);
     }
 
-    /// The visible screen, honouring `scrolled_up`, as a row-major vector.
-    pub fn viewport(&self) -> Vec<Cell> {
+    /// The visible screen, honouring `scrolled_up`, as a row-major vector plus OSC 8 spans.
+    pub fn viewport_with_hyperlinks(&self) -> (Vec<Cell>, Vec<sym_protocol::HyperlinkSpan>) {
         let content = self.inner.renderable_content();
         let display_offset = content.display_offset as i32;
         let mut cells = vec![Cell::default(); self.cols * self.rows];
+        let mut hyperlinks: Vec<sym_protocol::HyperlinkSpan> = Vec::new();
 
         for indexed in content.display_iter {
             let row_i = indexed.point.line.0 + display_offset;
@@ -465,8 +550,33 @@ impl Term {
                 acell.c
             };
             cells[row * self.cols + col] = Cell { ch, fg, bg, attrs };
+
+            if let Some(link) = acell.hyperlink() {
+                let uri = link.uri();
+                if !uri.is_empty() {
+                    if let Some(last) = hyperlinks.last_mut()
+                        && last.row == row
+                        && last.end_col + 1 == col
+                        && last.uri == uri
+                    {
+                        last.end_col = col;
+                    } else {
+                        hyperlinks.push(sym_protocol::HyperlinkSpan {
+                            row,
+                            start_col: col,
+                            end_col: col,
+                            uri: uri.to_string(),
+                        });
+                    }
+                }
+            }
         }
-        cells
+        (cells, hyperlinks)
+    }
+
+    /// The visible screen, honouring `scrolled_up`, as a row-major vector.
+    pub fn viewport(&self) -> Vec<Cell> {
+        self.viewport_with_hyperlinks().0
     }
 
     /// Build the snapshot clients paint, with the pane's live state folded in.
@@ -500,6 +610,7 @@ impl Term {
             && (cursor_line as usize) < self.rows;
 
         let (mouse_mode, mouse_sgr) = self.mouse_reporting();
+        let (cells, hyperlinks) = self.viewport_with_hyperlinks();
 
         PaneSnapshot {
             id,
@@ -508,7 +619,7 @@ impl Term {
             git_branch: None,
             cols: self.cols,
             rows: self.rows,
-            cells: self.viewport(),
+            cells,
             cursor_col,
             cursor_row,
             cursor_visible,
@@ -522,6 +633,14 @@ impl Term {
             agent_session: None,
             running,
             bell_count: self.listener.bell_count.load(Ordering::Relaxed),
+            hyperlinks,
+            exit_code: None,
+            remain_on_exit: false,
+            monitor_activity: false,
+            monitor_silence_ms: None,
+            has_activity: false,
+            commands: Vec::new(),
+            git_dirty_count: 0,
         }
     }
 
@@ -563,6 +682,76 @@ impl Term {
         let mut out = lines.join("\n");
         out.push('\n');
         out
+    }
+
+    /// Search across scrollback and the active screen for `query`.
+    ///
+    /// Returns matches ordered from oldest (largest `lines_from_bottom`) to newest,
+    /// where `lines_from_bottom == 0` is the bottom row of the live screen.
+    pub fn search_scrollback(
+        &self,
+        query: &str,
+        case_sensitive: bool,
+        limit: usize,
+    ) -> Vec<(usize, usize, usize, String)> {
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let needle = if case_sensitive {
+            query.to_string()
+        } else {
+            query.to_lowercase()
+        };
+        let grid = self.inner.grid();
+        let top = grid.topmost_line().0;
+        let bottom = grid.bottommost_line().0;
+        let mut matches = Vec::new();
+
+        for line_idx in top..=bottom {
+            let line = Line(line_idx);
+            let mut text = String::with_capacity(self.cols);
+            for col_idx in 0..self.cols {
+                let cell = &grid[line][Column(col_idx)];
+                let is_spacer = cell
+                    .flags
+                    .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER);
+                let ch = if is_spacer || cell.c == '\0' {
+                    ' '
+                } else {
+                    cell.c
+                };
+                text.push(ch);
+            }
+            while text.ends_with(' ') {
+                text.pop();
+            }
+            if text.is_empty() {
+                continue;
+            }
+            let hay = if case_sensitive {
+                text.clone()
+            } else {
+                text.to_lowercase()
+            };
+            let mut search_from = 0;
+            while let Some(rel_idx) = hay[search_from..].find(&needle) {
+                let byte_start = search_from + rel_idx;
+                let byte_end = byte_start + needle.len();
+                let start_col = hay[..byte_start].chars().count();
+                let match_chars = hay[byte_start..byte_end].chars().count().max(1);
+                let end_col = start_col + match_chars - 1;
+                let lines_from_bottom = (bottom - line_idx).max(0) as usize;
+                matches.push((lines_from_bottom, start_col, end_col, text.clone()));
+                if limit > 0 && matches.len() >= limit {
+                    return matches;
+                }
+                search_from = byte_start + needle.len();
+                if search_from >= hay.len() {
+                    break;
+                }
+            }
+        }
+        matches
     }
 
     /// Clear the screen and scrollback, as a shell does on start.
@@ -957,6 +1146,25 @@ mod tests {
             true,
         );
         assert_eq!(snap.cursor_shape, CursorShape::Bar);
+    }
+
+    #[test]
+    fn osc133_scanner_parses_command_lifecycle_and_exit_code() {
+        let mut s = Osc133Scanner::default();
+        assert_eq!(
+            s.scan(b"\x1b]133;A\x07$ ls\r\n\x1b]133;C\x1b\\out\r\n\x1b]133;D;0\x07"),
+            vec![
+                Osc133Event::PromptStart,
+                Osc133Event::CommandStart,
+                Osc133Event::CommandFinished(Some(0)),
+            ]
+        );
+        // Split across chunks
+        assert!(s.scan(b"\x1b]13").is_empty());
+        assert_eq!(
+            s.scan(b"3;D;42\x07"),
+            vec![Osc133Event::CommandFinished(Some(42))]
+        );
     }
 
     #[test]
