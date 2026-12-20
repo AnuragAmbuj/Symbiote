@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="description" content="{{ page.description | default: site.description | escape }}">
-    <meta name="theme-color" content="#0c0e14">
+    <meta name="theme-color" content="#080a0d">
     <meta property="og:type" content="website">
     <meta property="og:title" content="{% if page.title %}{{ page.title | escape }} · {% endif %}{{ site.title | escape }}">
     <meta property="og:description" content="{{ page.description | default: site.description | escape }}">
@@ -20,7 +20,7 @@
           if (saved === 'light' || saved === 'dark') {
             document.documentElement.dataset.theme = saved;
             var meta = document.querySelector('meta[name="theme-color"]');
-            if (meta) meta.setAttribute('content', saved === 'light' ? '#f7f8fc' : '#0c0e14');
+            if (meta) meta.setAttribute('content', saved === 'light' ? '#f6f8f7' : '#080a0d');
           }
         } catch (error) {}
       })();
@@ -36,13 +36,13 @@
         <a class="brand" href="{{ '/' | relative_url }}" aria-label="Symbiote home">
           <img src="{{ '/assets/symbiote.svg' | relative_url }}" width="28" height="28" alt="">
           <span class="brand-word">Symbiote</span>
-          <span class="brand-badge">v0.2.1</span>
+          <span class="brand-badge">v0.3.0</span>
         </a>
 
         <nav class="top-links" aria-label="Primary">
-          <a href="{{ '/' | relative_url }}#product"{% if page.url == '/' %} class="is-active"{% endif %}>Overview</a>
-          <a href="{{ '/first-session/' | relative_url }}"{% if page.url == '/first-session/' %} class="is-active"{% endif %}>Guides</a>
-          <a href="{{ '/settings/' | relative_url }}"{% if page.url == '/settings/' %} class="is-active"{% endif %}>Settings &amp; TOML</a>
+          <a href="{{ '/' | relative_url }}#features"{% if page.url == '/' %} class="is-active"{% endif %}>Features</a>
+          <a href="{{ '/workspaces/' | relative_url }}"{% if page.url == '/workspaces/' %} class="is-active"{% endif %}>Recipes &amp; Layouts</a>
+          <a href="{{ '/agents/' | relative_url }}"{% if page.url == '/agents/' %} class="is-active"{% endif %}>Agents &amp; Policy</a>
           <a href="{{ '/remote-daemon/' | relative_url }}"{% if page.url == '/remote-daemon/' %} class="is-active"{% endif %}>Remote</a>
           <a href="{{ '/commands/' | relative_url }}"{% if page.url == '/commands/' %} class="is-active"{% endif %}>CLI Reference</a>
         </nav>
