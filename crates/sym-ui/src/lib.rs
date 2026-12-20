@@ -6182,6 +6182,51 @@ impl Shell {
                 )
             })
             .child(grid_wrap)
+            .when(!pane.running && pane.remain_on_exit, |el| {
+                let pid_respawn = pane.id.clone();
+                let exit_label = match pane.exit_code {
+                    Some(code) => format!("Process exited ({code})"),
+                    None => "Process exited".to_string(),
+                };
+                el.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .px(px(12.0))
+                        .py(px(6.0))
+                        .bg(rgb(p.chrome))
+                        .border_t_1()
+                        .border_color(rgb(p.border))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(rgb(p.muted))
+                                .child(shared(exit_label)),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("respawn-btn-{}", pane.id.0)))
+                                .px(px(10.0))
+                                .py(px(3.0))
+                                .rounded(px(5.0))
+                                .bg(rgb(p.accent))
+                                .text_size(px(11.0))
+                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                .text_color(rgb(icons::contrast_text(p.accent)))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.run_cmd(
+                                        "pane.respawn",
+                                        &[("pane", pid_respawn.0.clone())],
+                                    );
+                                    cx.notify();
+                                }))
+                                .child(shared("Respawn")),
+                        ),
+                )
+            })
             .into_any_element()
     }
 
@@ -6955,9 +7000,10 @@ impl Shell {
 
     fn render_app_menu_popover(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let p = UiPalette::from_theme(&self.snapshot.theme);
-        let items: [(&'static str, &'static str); 9] = [
+        let items: [(&'static str, &'static str); 10] = [
             ("New Tab", "tab.new"),
             ("New Space", "space.new"),
+            ("New Window", "ui.window"),
             ("Split Right", "pane.split.right"),
             ("Split Down", "pane.split.down"),
             ("Toggle Zoom", "pane.zoom"),
@@ -7003,6 +7049,7 @@ impl Shell {
                             "space.new" => {
                                 this.open_prompt(PromptKind::NewSpace, "New space name", "")
                             }
+                            "ui.window" => open_workspace_window(cx),
                             "pane.split.right" => this.split_pane(None, "right"),
                             "pane.split.down" => this.split_pane(None, "down"),
                             "pane.zoom" => this.run_cmd("pane.zoom", &[]),

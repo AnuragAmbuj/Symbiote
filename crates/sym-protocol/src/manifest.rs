@@ -224,6 +224,17 @@ pub const COMMANDS: &[CommandSpec] = &[
         mutates: false,
     },
     CommandSpec {
+        name: "approval.policy",
+        category: "approval",
+        summary: "Enable or disable daemon-level approval gating for destructive actions",
+        args: &[ArgSpec::required(
+            "enabled",
+            ArgKind::Enum(&["true", "false"]),
+            "Whether approval policy gating is enabled",
+        )],
+        mutates: true,
+    },
+    CommandSpec {
         name: "box.add",
         category: "box",
         summary: "Add a remote SSH box configuration",
@@ -661,6 +672,12 @@ pub const COMMANDS: &[CommandSpec] = &[
                 ArgKind::Number,
                 "500",
                 "Maximum number of matches to return",
+            ),
+            ArgSpec::optional(
+                "context",
+                ArgKind::Number,
+                "0",
+                "Context lines before/after each match",
             ),
         ],
         mutates: false,

@@ -2815,21 +2815,42 @@ impl Workspace {
                     "1" | "true" | "yes"
                 );
                 let limit = arg("limit").parse::<usize>().unwrap_or(500);
+                let context = arg("context").parse::<usize>().unwrap_or(0);
                 let pane = self
                     .pane_mut(&target)
                     .ok_or_else(|| format!("no pane `{target}`"))?;
                 let rows = pane.grid.rows();
                 let scrollback = pane.grid.scrollback_len();
                 let matches = pane.grid.search_scrollback(&query, case_sensitive, limit);
+                let all_lines: Vec<String> = if context > 0 {
+                    pane.grid
+                        .tail_text(0)
+                        .lines()
+                        .map(str::to_string)
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let total_lines = all_lines.len();
                 let json_matches: Vec<serde_json::Value> = matches
                     .into_iter()
                     .map(|(lines_from_bottom, start_col, end_col, text)| {
-                        serde_json::json!({
+                        let mut obj = serde_json::json!({
                             "lines_from_bottom": lines_from_bottom,
                             "start_col": start_col,
                             "end_col": end_col,
                             "text": text,
-                        })
+                        });
+                        if context > 0 && total_lines > lines_from_bottom {
+                            let idx = total_lines - 1 - lines_from_bottom;
+                            let lo = idx.saturating_sub(context);
+                            let hi = (idx + context + 1).min(total_lines);
+                            obj.as_object_mut().unwrap().insert(
+                                "context".to_string(),
+                                serde_json::json!(&all_lines[lo..hi]),
+                            );
+                        }
+                        obj
                     })
                     .collect();
                 Ok(Outcome::Json(serde_json::json!({
@@ -3054,6 +3075,11 @@ impl Workspace {
             "approval.list" => Ok(Outcome::Json(
                 serde_json::to_value(&self.pending_approvals).map_err(|e| e.to_string())?,
             )),
+            "approval.policy" => {
+                let enabled = arg("enabled") == "true";
+                self.approval_policy_enabled = enabled;
+                Ok(Outcome::Text(format!("approval policy enabled={enabled}")))
+            }
             "approval.approve" => {
                 let id = arg("id");
                 let pos = self
