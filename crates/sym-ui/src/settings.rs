@@ -323,6 +323,8 @@ pub enum SettingsAction {
     },
     /// Delete a saved remote server profile.
     RemoveEndpoint(String),
+    /// Provision `symd`, `sym`, and agent hooks on a saved remote server via SSH.
+    ProvisionEndpoint(String),
     /// Re-read the local profile list.
     RefreshEndpoints,
     /// One-click install hook script, `SKILL.md`, and MCP config for detected agents.
@@ -2969,6 +2971,23 @@ fn render_servers_tab<V: 'static>(
                                             on_state(this).open_endpoint_draft(Some(&edit_name));
                                         },
                                     ))
+                                    .child({
+                                        let prov_name = remove_name.clone();
+                                        render_server_action_button(
+                                            SharedString::from(format!("server-setup-{remove_name}")),
+                                            "Setup Agent",
+                                            false,
+                                            p,
+                                            cx,
+                                            move |this, cx| {
+                                                on_action(
+                                                    this,
+                                                    SettingsAction::ProvisionEndpoint(prov_name.clone()),
+                                                    cx,
+                                                );
+                                            },
+                                        )
+                                    })
                                     .child(render_server_action_button(
                                         SharedString::from(format!("server-remove-{remove_name}")),
                                         "Remove",

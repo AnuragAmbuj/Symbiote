@@ -203,6 +203,27 @@ pub const COMMANDS: &[CommandSpec] = &[
         mutates: true,
     },
     CommandSpec {
+        name: "approval.approve",
+        category: "approval",
+        summary: "Approve and execute a policy-gated agent action",
+        args: &[ArgSpec::required("id", ArgKind::Id, "Approval request id")],
+        mutates: true,
+    },
+    CommandSpec {
+        name: "approval.deny",
+        category: "approval",
+        summary: "Deny and discard a policy-gated agent action",
+        args: &[ArgSpec::required("id", ArgKind::Id, "Approval request id")],
+        mutates: true,
+    },
+    CommandSpec {
+        name: "approval.list",
+        category: "approval",
+        summary: "List pending policy-gated agent actions",
+        args: &[],
+        mutates: false,
+    },
+    CommandSpec {
         name: "box.add",
         category: "box",
         summary: "Add a remote SSH box configuration",
@@ -282,6 +303,61 @@ pub const COMMANDS: &[CommandSpec] = &[
         mutates: true,
     },
     CommandSpec {
+        name: "buffer.delete",
+        category: "buffer",
+        summary: "Delete a named buffer from the snippet stack",
+        args: &[ArgSpec::required("name", ArgKind::Text, "Buffer name")],
+        mutates: true,
+    },
+    CommandSpec {
+        name: "buffer.get",
+        category: "buffer",
+        summary: "Read a named buffer from the snippet stack",
+        args: &[ArgSpec::required("name", ArgKind::Text, "Buffer name")],
+        mutates: false,
+    },
+    CommandSpec {
+        name: "buffer.list",
+        category: "buffer",
+        summary: "List named buffers in the snippet stack",
+        args: &[],
+        mutates: false,
+    },
+    CommandSpec {
+        name: "buffer.paste",
+        category: "buffer",
+        summary: "Paste a named buffer into a pane",
+        args: &[
+            ArgSpec::required("name", ArgKind::Text, "Buffer name"),
+            ArgSpec::optional("pane", ArgKind::Id, "", "Target pane, default the focused one"),
+        ],
+        mutates: true,
+    },
+    CommandSpec {
+        name: "buffer.set",
+        category: "buffer",
+        summary: "Store text in a named buffer without overwriting the OS clipboard",
+        args: &[
+            ArgSpec::required("name", ArgKind::Text, "Buffer name"),
+            ArgSpec::required("text", ArgKind::Text, "Buffer text"),
+        ],
+        mutates: true,
+    },
+    CommandSpec {
+        name: "client.detach",
+        category: "client",
+        summary: "Revoke/detach a connected client session by id",
+        args: &[ArgSpec::required("id", ArgKind::Id, "Client session id")],
+        mutates: true,
+    },
+    CommandSpec {
+        name: "client.list",
+        category: "client",
+        summary: "List connected CLI, MCP, and UI clients",
+        args: &[],
+        mutates: false,
+    },
+    CommandSpec {
         name: "clipboard.get",
         category: "system",
         summary: "Read the workspace clipboard buffer",
@@ -310,11 +386,64 @@ pub const COMMANDS: &[CommandSpec] = &[
         mutates: true,
     },
     CommandSpec {
+        name: "hook.add",
+        category: "hook",
+        summary: "Register a command hook for a daemon lifecycle event",
+        args: &[
+            ArgSpec::required(
+                "event",
+                ArgKind::Enum(&["on-pane-exited", "on-agent-needs-input", "on-pane-activity"]),
+                "Lifecycle event name",
+            ),
+            ArgSpec::required("command", ArgKind::Text, "Shell command to run on trigger"),
+        ],
+        mutates: true,
+    },
+    CommandSpec {
+        name: "hook.list",
+        category: "hook",
+        summary: "List registered lifecycle hooks",
+        args: &[],
+        mutates: false,
+    },
+    CommandSpec {
+        name: "hook.remove",
+        category: "hook",
+        summary: "Remove a registered lifecycle hook by id",
+        args: &[ArgSpec::required("id", ArgKind::Id, "Hook id")],
+        mutates: true,
+    },
+    CommandSpec {
         name: "list",
         category: "workspace",
         summary: "Print the workspace as text: spaces, tabs, panes and agent state",
         args: &[],
         mutates: false,
+    },
+    CommandSpec {
+        name: "pane.break",
+        category: "pane",
+        summary: "Promote a split pane into its own tab",
+        args: &[
+            ArgSpec::required("pane", ArgKind::Id, "Pane to break out"),
+            ArgSpec::optional("title", ArgKind::Text, "", "Optional title for the new tab"),
+        ],
+        mutates: true,
+    },
+    CommandSpec {
+        name: "pane.broadcast",
+        category: "pane",
+        summary: "Send text to multiple panes simultaneously (comma-separated ids, or tab panes)",
+        args: &[
+            ArgSpec::required("text", ArgKind::Text, "Text to broadcast"),
+            ArgSpec::optional(
+                "panes",
+                ArgKind::Text,
+                "",
+                "Comma-separated pane ids (defaults to all panes in the active tab)",
+            ),
+        ],
+        mutates: true,
     },
     CommandSpec {
         name: "pane.clear",
@@ -381,6 +510,55 @@ pub const COMMANDS: &[CommandSpec] = &[
         mutates: true,
     },
     CommandSpec {
+        name: "pane.handoff",
+        category: "pane",
+        summary: "Copy tail output from one pane into another pane for agent handoff",
+        args: &[
+            ArgSpec::required("from", ArgKind::Id, "Source pane id"),
+            ArgSpec::required("to", ArgKind::Id, "Destination pane id"),
+            ArgSpec::optional("lines", ArgKind::Number, "40", "Tail lines to hand off"),
+            ArgSpec::optional("prefix", ArgKind::Text, "", "Optional header text before output"),
+        ],
+        mutates: true,
+    },
+    CommandSpec {
+        name: "pane.join",
+        category: "pane",
+        summary: "Join a pane into another tab beside a target pane",
+        args: &[
+            ArgSpec::required("pane", ArgKind::Id, "Pane to move"),
+            ArgSpec::required("target", ArgKind::Id, "Pane to split beside"),
+            ArgSpec::optional(
+                "dir",
+                ArgKind::Enum(&["left", "right", "up", "down"]),
+                "right",
+                "Split direction",
+            ),
+        ],
+        mutates: true,
+    },
+    CommandSpec {
+        name: "pane.monitor",
+        category: "pane",
+        summary: "Configure activity and silence monitoring on a pane",
+        args: &[
+            ArgSpec::required("pane", ArgKind::Id, "Pane to monitor"),
+            ArgSpec::optional(
+                "activity",
+                ArgKind::Enum(&["true", "false"]),
+                "false",
+                "Flag unseen output activity",
+            ),
+            ArgSpec::optional(
+                "silence_ms",
+                ArgKind::Number,
+                "0",
+                "Silence threshold in milliseconds (0 disables)",
+            ),
+        ],
+        mutates: true,
+    },
+    CommandSpec {
         name: "pane.move",
         category: "pane",
         summary: "Move a pane into another tab, splitting its focused pane",
@@ -393,6 +571,16 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "right",
                 "Split direction in destination tab",
             ),
+        ],
+        mutates: true,
+    },
+    CommandSpec {
+        name: "pane.pipe",
+        category: "pane",
+        summary: "Stream live PTY output from a pane to a file path",
+        args: &[
+            ArgSpec::required("pane", ArgKind::Id, "Pane to pipe"),
+            ArgSpec::required("path", ArgKind::Text, "Destination file path"),
         ],
         mutates: true,
     },
@@ -432,6 +620,16 @@ pub const COMMANDS: &[CommandSpec] = &[
         mutates: true,
     },
     CommandSpec {
+        name: "pane.respawn",
+        category: "pane",
+        summary: "Restart the process inside a pane (optionally with a new command)",
+        args: &[
+            ArgSpec::required("pane", ArgKind::Id, "Pane to respawn"),
+            ArgSpec::optional("cmd", ArgKind::Text, "", "Optional command line to execute"),
+        ],
+        mutates: true,
+    },
+    CommandSpec {
         name: "pane.scroll",
         category: "pane",
         summary: "Scroll a pane's scrollback by a signed line count",
@@ -444,6 +642,28 @@ pub const COMMANDS: &[CommandSpec] = &[
             ),
         ],
         mutates: true,
+    },
+    CommandSpec {
+        name: "pane.search",
+        category: "pane",
+        summary: "Search a pane's scrollback and visible screen for a query",
+        args: &[
+            ArgSpec::required("pane", ArgKind::Id, "Pane to search, or the focused pane"),
+            ArgSpec::required("query", ArgKind::Text, "Text to search for"),
+            ArgSpec::optional(
+                "case_sensitive",
+                ArgKind::Enum(&["false", "true"]),
+                "false",
+                "Match case exactly",
+            ),
+            ArgSpec::optional(
+                "limit",
+                ArgKind::Number,
+                "500",
+                "Maximum number of matches to return",
+            ),
+        ],
+        mutates: false,
     },
     CommandSpec {
         name: "pane.send",
@@ -472,7 +692,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "pane.split",
         category: "pane",
-        summary: "Split a pane in any direction and start a shell in the new pane",
+        summary: "Split a pane in any direction and start a shell or command in the new pane",
         args: &[
             ArgSpec::required("pane", ArgKind::Id, "Pane to split, or the focused pane"),
             ArgSpec::required(
@@ -486,6 +706,14 @@ pub const COMMANDS: &[CommandSpec] = &[
                 "",
                 "Working directory for the new shell",
             ),
+            ArgSpec::optional("cmd", ArgKind::Text, "", "Optional command line to exec directly"),
+            ArgSpec::optional("env", ArgKind::Text, "", "Extra env vars (KEY=VAL,KEY2=VAL2)"),
+            ArgSpec::optional(
+                "remain_on_exit",
+                ArgKind::Enum(&["false", "true"]),
+                "false",
+                "Keep pane open with exit code after process exits",
+            ),
         ],
         mutates: true,
     },
@@ -497,6 +725,13 @@ pub const COMMANDS: &[CommandSpec] = &[
             ArgSpec::required("pane", ArgKind::Id, "First pane"),
             ArgSpec::required("other", ArgKind::Id, "Second pane"),
         ],
+        mutates: true,
+    },
+    CommandSpec {
+        name: "pane.unpipe",
+        category: "pane",
+        summary: "Stop streaming PTY output for a pane",
+        args: &[ArgSpec::required("pane", ArgKind::Id, "Pane to unpipe")],
         mutates: true,
     },
     CommandSpec {
@@ -535,6 +770,23 @@ pub const COMMANDS: &[CommandSpec] = &[
             ArgKind::Id,
             "Pane to zoom, or the focused pane",
         )],
+        mutates: true,
+    },
+    CommandSpec {
+        name: "popup.close",
+        category: "popup",
+        summary: "Close the currently open ephemeral floating popup overlay",
+        args: &[],
+        mutates: true,
+    },
+    CommandSpec {
+        name: "popup.open",
+        category: "popup",
+        summary: "Open an ephemeral floating popup overlay without altering split layouts",
+        args: &[
+            ArgSpec::required("title", ArgKind::Text, "Popup title"),
+            ArgSpec::optional("body", ArgKind::Text, "", "Text body to display"),
+        ],
         mutates: true,
     },
     CommandSpec {
@@ -586,7 +838,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "space.new",
         category: "space",
-        summary: "Create a space with one shell tab, or an empty space when shell=false",
+        summary: "Create a space with one shell tab, optional git worktree, or empty when shell=false",
         args: &[
             ArgSpec::required("name", ArgKind::Text, "Space name shown in the sidebar"),
             ArgSpec::optional(
@@ -594,6 +846,13 @@ pub const COMMANDS: &[CommandSpec] = &[
                 ArgKind::Enum(&["true", "false"]),
                 "true",
                 "Start a shell",
+            ),
+            ArgSpec::optional("cwd", ArgKind::Text, "", "Starting working directory"),
+            ArgSpec::optional(
+                "worktree",
+                ArgKind::Text,
+                "",
+                "Create and enter an isolated git worktree branch for this space",
             ),
         ],
         mutates: true,
@@ -605,6 +864,20 @@ pub const COMMANDS: &[CommandSpec] = &[
         args: &[
             ArgSpec::required("space", ArgKind::Id, "Space to rename"),
             ArgSpec::required("name", ArgKind::Text, "New name"),
+        ],
+        mutates: true,
+    },
+    CommandSpec {
+        name: "space.up",
+        category: "space",
+        summary: "Reconstruct a space layout from a declarative .symbiote.toml recipe file",
+        args: &[
+            ArgSpec::optional(
+                "path",
+                ArgKind::Text,
+                ".symbiote.toml",
+                "Path to recipe file or directory containing .symbiote.toml",
+            ),
         ],
         mutates: true,
     },
@@ -654,6 +927,20 @@ pub const COMMANDS: &[CommandSpec] = &[
         mutates: true,
     },
     CommandSpec {
+        name: "tab.layout",
+        category: "tab",
+        summary: "Rearrange panes in a tab using a layout preset",
+        args: &[
+            ArgSpec::required(
+                "preset",
+                ArgKind::Enum(&["tiled", "even-h", "even-v", "main-left", "equalize"]),
+                "Layout preset",
+            ),
+            ArgSpec::optional("tab", ArgKind::Id, "", "Tab id, default the active tab"),
+        ],
+        mutates: true,
+    },
+    CommandSpec {
         name: "tab.layout_resize",
         category: "tab",
         summary: "Batch-resize panes from UI viewport measurements (`pane-1:100x30,...`)",
@@ -688,7 +975,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "tab.new",
         category: "tab",
-        summary: "Add a tab running a shell to the focused space",
+        summary: "Add a tab running a shell or command to the focused space",
         args: &[
             ArgSpec::optional(
                 "space",
@@ -698,6 +985,14 @@ pub const COMMANDS: &[CommandSpec] = &[
             ),
             ArgSpec::optional("cwd", ArgKind::Text, "", "Working directory for the shell"),
             ArgSpec::optional("group", ArgKind::Id, "", "Optional tab group id"),
+            ArgSpec::optional("cmd", ArgKind::Text, "", "Optional command line to exec directly"),
+            ArgSpec::optional("env", ArgKind::Text, "", "Extra env vars (KEY=VAL,KEY2=VAL2)"),
+            ArgSpec::optional(
+                "remain_on_exit",
+                ArgKind::Enum(&["false", "true"]),
+                "false",
+                "Keep pane open with exit code after process exits",
+            ),
         ],
         mutates: true,
     },
@@ -708,6 +1003,35 @@ pub const COMMANDS: &[CommandSpec] = &[
         args: &[
             ArgSpec::required("tab", ArgKind::Id, "Tab to rename"),
             ArgSpec::required("title", ArgKind::Text, "New title"),
+        ],
+        mutates: true,
+    },
+    CommandSpec {
+        name: "tab.rotate",
+        category: "tab",
+        summary: "Rotate pane positions inside a tab layout",
+        args: &[
+            ArgSpec::optional("tab", ArgKind::Id, "", "Tab id, default the active tab"),
+            ArgSpec::optional(
+                "dir",
+                ArgKind::Enum(&["forward", "backward"]),
+                "forward",
+                "Rotation direction",
+            ),
+        ],
+        mutates: true,
+    },
+    CommandSpec {
+        name: "tab.sync_panes",
+        category: "tab",
+        summary: "Enable or disable synchronized/broadcast typing across all panes in a tab",
+        args: &[
+            ArgSpec::required(
+                "enabled",
+                ArgKind::Enum(&["true", "false"]),
+                "Whether sync panes is enabled",
+            ),
+            ArgSpec::optional("tab", ArgKind::Id, "", "Tab id, default the active tab"),
         ],
         mutates: true,
     },

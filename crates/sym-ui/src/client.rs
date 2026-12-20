@@ -22,6 +22,24 @@ const IDLE_POLL: Duration = Duration::from_millis(24);
 const SUB_HEALTH_POLL: Duration = Duration::from_millis(200);
 const RECONNECT_INTERVAL: Duration = Duration::from_millis(800);
 
+/// One scrollback search hit returned by `pane.search`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchHit {
+    pub lines_from_bottom: usize,
+    pub start_col: usize,
+    pub end_col: usize,
+}
+
+/// Latest scrollback search response published by the daemon worker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchResult {
+    pub pane: sym_protocol::PaneId,
+    pub query: String,
+    pub case_sensitive: bool,
+    pub rows: usize,
+    pub hits: Vec<SearchHit>,
+}
+
 /// Messages sent from the GPUI thread to the daemon worker.
 #[derive(Debug)]
 pub enum WorkerMsg {
@@ -34,6 +52,11 @@ pub enum WorkerMsg {
     RefreshAgentHistory {
         agent: String,
         limit: usize,
+    },
+    SearchPane {
+        pane: sym_protocol::PaneId,
+        query: String,
+        case_sensitive: bool,
     },
     RefreshNow,
     /// Drop the current daemon/tunnel and resolve the target again.
@@ -48,6 +71,7 @@ pub struct DaemonState {
     pub snapshot: WorkspaceSnapshot,
     pub themes: Vec<String>,
     pub agent_history: Vec<AgentSessionSummary>,
+    pub search_result: Option<SearchResult>,
     pub status: String,
     pub status_is_error: bool,
 }
@@ -60,6 +84,7 @@ impl Default for DaemonState {
             snapshot: WorkspaceSnapshot::empty(Theme::default()),
             themes: vec!["symbiote-night".into(), "symbiote-day".into()],
             agent_history: Vec::new(),
+            search_result: None,
             status: "connecting…".into(),
             status_is_error: false,
         }
@@ -92,6 +117,7 @@ impl DaemonHandle {
             snapshot,
             themes: vec!["symbiote-night".into(), "symbiote-day".into()],
             agent_history: Vec::new(),
+            search_result: None,
             status: "connected".into(),
             status_is_error: false,
         }));
@@ -117,6 +143,14 @@ impl DaemonHandle {
         let _ = self.tx.send(WorkerMsg::RefreshAgentHistory {
             agent: agent.to_string(),
             limit,
+        });
+    }
+
+    pub fn search_pane(&self, pane: sym_protocol::PaneId, query: String, case_sensitive: bool) {
+        let _ = self.tx.send(WorkerMsg::SearchPane {
+            pane,
+            query,
+            case_sensitive,
         });
     }
 
@@ -566,6 +600,62 @@ fn run_worker(rx: Receiver<WorkerMsg>, state: Arc<Mutex<DaemonState>>) {
                             if let Some(c) = client.as_mut() {
                                 let history = fetch_agent_history(c, &agent, limit);
                                 publish(&state, |s| s.agent_history = history);
+                            }
+                        }
+                        WorkerMsg::SearchPane {
+                            pane,
+                            query,
+                            case_sensitive,
+                        } => {
+                            if let Some(c) = client.as_mut() {
+                                let args = vec![
+                                    ("pane".to_string(), pane.0.clone()),
+                                    ("query".to_string(), query.clone()),
+                                    (
+                                        "case_sensitive".to_string(),
+                                        if case_sensitive { "true" } else { "false" }.to_string(),
+                                    ),
+                                ];
+                                if let Ok(Response::Json { value }) = c.invoke("pane.search", args) {
+                                    let rows = value
+                                        .get("rows")
+                                        .and_then(|v| v.as_u64())
+                                        .unwrap_or(24)
+                                        as usize;
+                                    let hits = value
+                                        .get("matches")
+                                        .and_then(|v| v.as_array())
+                                        .map(|arr| {
+                                            arr.iter()
+                                                .filter_map(|item| {
+                                                    Some(SearchHit {
+                                                        lines_from_bottom: item
+                                                            .get("lines_from_bottom")?
+                                                            .as_u64()?
+                                                            as usize,
+                                                        start_col: item
+                                                            .get("start_col")?
+                                                            .as_u64()?
+                                                            as usize,
+                                                        end_col: item
+                                                            .get("end_col")?
+                                                            .as_u64()?
+                                                            as usize,
+                                                    })
+                                                })
+                                                .collect()
+                                        })
+                                        .unwrap_or_default();
+                                    publish(&state, |s| {
+                                        s.search_result = Some(SearchResult {
+                                            pane,
+                                            query,
+                                            case_sensitive,
+                                            rows,
+                                            hits,
+                                        });
+                                    });
+                                }
                             }
                         }
                         WorkerMsg::Invoke { command, args } => {

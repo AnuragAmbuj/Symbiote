@@ -14,14 +14,14 @@ use std::time::{Duration, Instant, SystemTime};
 
 use portable_pty::ChildKiller;
 use sym_protocol::{
-    AgentState, Invocation, Layout, Palette, PaneId, PaneSnapshot, RemoteBoxSnapshot,
-    RemoteBoxStatus, Request, Response, SpaceId, SplitDir, TabGroupId, TabGroupSnapshot, TabId,
-    Theme, UserConfig, WorkspaceSnapshot,
+    AgentState, ApprovalRequest, CommandBlock, Invocation, Layout, NamedBuffer, Palette, PaneId,
+    PaneSnapshot, PopupSnapshot, RemoteBoxSnapshot, RemoteBoxStatus, Request, Response, SpaceId,
+    SplitDir, TabGroupId, TabGroupSnapshot, TabId, Theme, UserConfig, WorkspaceSnapshot,
 };
 
 use crate::keys;
 use crate::pty::{PtySpawn, SpawnSpec, SystemSpawner};
-use crate::term::{Osc7Scanner, Term};
+use crate::term::{Osc133Event, Osc133Scanner, Osc7Scanner, Term};
 use crate::themes::{load_theme, save_user_theme, theme_names, themes_dir};
 
 /// What the daemon's thread has to react to.
@@ -152,6 +152,17 @@ pub struct Pane {
     git_branch: Option<String>,
     git_cache: Option<GitCacheEntry>,
     osc7: Osc7Scanner,
+    osc133: Osc133Scanner,
+    commands: Vec<CommandBlock>,
+    exit_code: Option<i32>,
+    remain_on_exit: bool,
+    monitor_activity: bool,
+    monitor_silence_ms: Option<u64>,
+    has_activity: bool,
+    pipe_path: Option<PathBuf>,
+    last_cmd: Option<String>,
+    last_env: Vec<(String, String)>,
+    git_dirty_count: usize,
     last_cwd_poll: Option<Instant>,
     writer: Option<Box<dyn Write + Send>>,
     killer: Option<Box<dyn ChildKiller + Send + Sync>>,
@@ -187,6 +198,17 @@ impl Pane {
             git_branch: None,
             git_cache: None,
             osc7: Osc7Scanner::default(),
+            osc133: Osc133Scanner::default(),
+            commands: Vec::new(),
+            exit_code: None,
+            remain_on_exit: false,
+            monitor_activity: false,
+            monitor_silence_ms: None,
+            has_activity: false,
+            pipe_path: None,
+            last_cmd: None,
+            last_env: Vec::new(),
+            git_dirty_count: 0,
             last_cwd_poll: None,
             writer: spawned.writer,
             killer: spawned.killer,
@@ -259,6 +281,11 @@ impl Pane {
         }
         let (head_path, head_mtime, branch) = resolve_git_head(cwd);
         self.git_branch = branch;
+        self.git_dirty_count = if self.git_branch.is_some() {
+            count_git_dirty_files(cwd)
+        } else {
+            0
+        };
         self.git_cache = Some(GitCacheEntry {
             cwd: cwd.clone(),
             head_path,
@@ -279,6 +306,13 @@ impl Pane {
         snap.cwd = self.cwd.as_ref().map(|p| p.display().to_string());
         snap.git_branch = self.git_branch.clone();
         snap.agent_session = self.agent_session.clone();
+        snap.exit_code = self.exit_code;
+        snap.remain_on_exit = self.remain_on_exit;
+        snap.monitor_activity = self.monitor_activity;
+        snap.monitor_silence_ms = self.monitor_silence_ms;
+        snap.has_activity = self.has_activity;
+        snap.commands = self.commands.clone();
+        snap.git_dirty_count = self.git_dirty_count;
         snap
     }
 
@@ -306,6 +340,14 @@ impl Pane {
             agent_session: self.agent_session.clone(),
             running: self.running,
             bell_count: 0,
+            hyperlinks: Vec::new(),
+            exit_code: self.exit_code,
+            remain_on_exit: self.remain_on_exit,
+            monitor_activity: self.monitor_activity,
+            monitor_silence_ms: self.monitor_silence_ms,
+            has_activity: self.has_activity,
+            commands: self.commands.clone(),
+            git_dirty_count: self.git_dirty_count,
         }
     }
 
@@ -348,6 +390,8 @@ pub struct Tab {
     pub focused: PaneId,
     /// The panes, by id.
     pub panes: BTreeMap<PaneId, Pane>,
+    /// When true, keystrokes broadcast to all panes in this tab.
+    pub sync_panes: bool,
 }
 
 impl Tab {
@@ -370,6 +414,7 @@ impl Tab {
             layout: self.layout.clone(),
             focused: self.focused.clone(),
             panes,
+            sync_panes: self.sync_panes,
         }
     }
 
@@ -464,6 +509,13 @@ struct Waiter {
     reply: Sender<Response>,
 }
 
+#[derive(Clone, Debug)]
+struct HookEntry {
+    id: String,
+    event: String,
+    command: String,
+}
+
 /// The whole workspace, owned by one thread.
 pub struct Workspace {
     spaces: Vec<Space>,
@@ -474,6 +526,11 @@ pub struct Workspace {
     clipboard: Option<String>,
     clipboard_seq: u64,
     boxes: Vec<RemoteBoxSnapshot>,
+    buffers: Vec<NamedBuffer>,
+    popup: Option<PopupSnapshot>,
+    pending_approvals: Vec<ApprovalRequest>,
+    hooks: Vec<HookEntry>,
+    approval_policy_enabled: bool,
     shared_palette: Arc<Mutex<Palette>>,
     shared_clipboard: Arc<Mutex<Option<String>>>,
     subscribers: Vec<Subscriber>,
@@ -510,6 +567,11 @@ impl Workspace {
             clipboard: None,
             clipboard_seq: 0,
             boxes: Vec::new(),
+            buffers: Vec::new(),
+            popup: None,
+            pending_approvals: Vec::new(),
+            hooks: Vec::new(),
+            approval_policy_enabled: false,
             shared_palette,
             shared_clipboard,
             subscribers: Vec::new(),
@@ -699,6 +761,7 @@ impl Workspace {
                     layout: p_tab.layout,
                     focused,
                     panes,
+                    sync_panes: false,
                 });
             }
             if tabs.is_empty() {
@@ -760,6 +823,7 @@ impl Workspace {
     /// started for by one event.
     pub fn feed(&mut self, pane_id: &PaneId, bytes: &[u8]) {
         let mut clipboard_update = None;
+        let is_focused = self.focused_pane.as_ref() == Some(pane_id);
         let found = if let Some(pane) = self.pane_mut(pane_id) {
             if let Some(new_cwd) = pane.osc7.scan(bytes) {
                 if pane.cwd.as_ref() != Some(&new_cwd) {
@@ -790,6 +854,51 @@ impl Workspace {
             }
 
             pane.grid.advance(bytes);
+            if let Some(pipe_path) = pane.pipe_path.clone()
+                && let Ok(mut file) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&pipe_path)
+            {
+                let _ = file.write_all(bytes);
+            }
+            let now_secs = unix_now_secs();
+            for ev in pane.osc133.scan(bytes) {
+                match ev {
+                    Osc133Event::CommandStart => {
+                        let cmd_line = pane.grid.tail_text(1).trim().to_string();
+                        pane.commands.push(CommandBlock {
+                            command: cmd_line,
+                            exit_code: None,
+                            started_at: now_secs,
+                            finished_at: None,
+                            summary: "running".to_string(),
+                        });
+                        if pane.commands.len() > 20 {
+                            pane.commands.remove(0);
+                        }
+                    }
+                    Osc133Event::CommandFinished(code) => {
+                        if let Some(last) = pane.commands.last_mut()
+                            && last.finished_at.is_none()
+                        {
+                            last.exit_code = code;
+                            last.finished_at = Some(now_secs);
+                            last.summary = match code {
+                                Some(0) => "ok".to_string(),
+                                Some(c) => format!("exit {c}"),
+                                None => "done".to_string(),
+                            };
+                        }
+                    }
+                    Osc133Event::PromptStart | Osc133Event::CommandInputStart => {}
+                }
+            }
+            let mut fired_activity = false;
+            if pane.monitor_activity && !is_focused && !pane.has_activity {
+                pane.has_activity = true;
+                fired_activity = true;
+            }
             let osc_title = pane.grid.title();
             if !osc_title.trim().is_empty() {
                 pane.title = osc_title.trim().to_string();
@@ -804,10 +913,14 @@ impl Workspace {
                 }
                 let _ = writer.flush();
             }
-            true
+            fired_activity
         } else {
             false
         };
+        if found {
+            self.fire_hooks("on-pane-activity", Some(pane_id));
+        }
+        let found = self.pane_mut(pane_id).is_some();
         if found {
             if !bytes.is_empty()
                 && let Some((s, _)) = self.locate(pane_id)
@@ -1111,12 +1224,29 @@ impl Workspace {
         self.waiters = remaining;
     }
 
-    /// The child in `pane` exited. Close the pane (and its tab if empty) just
-    /// like a normal terminal when the user types `exit`.
+    /// The child in `pane` exited. Keep it open when `remain_on_exit` is set;
+    /// otherwise close the pane (and its tab if empty).
     pub fn mark_exited(&mut self, pane_id: &PaneId) {
+        self.fire_hooks("on-pane-exited", Some(pane_id));
         let Some((s, t)) = self.locate(pane_id) else {
             return;
         };
+        if self.spaces[s].tabs[t]
+            .panes
+            .get(pane_id)
+            .is_some_and(|p| p.remain_on_exit)
+        {
+            if let Some(pane) = self.spaces[s].tabs[t].panes.get_mut(pane_id) {
+                pane.running = false;
+                pane.writer = None;
+                pane.killer = None;
+                if pane.exit_code.is_none() {
+                    pane.exit_code = Some(0);
+                }
+            }
+            self.touch();
+            return;
+        }
         let space_id = self.spaces[s].id.clone();
         let remote_box = self.spaces[s].remote_box.clone();
         let tab = &mut self.spaces[s].tabs[t];
@@ -1206,6 +1336,9 @@ impl Workspace {
             clipboard: self.clipboard.clone(),
             clipboard_seq: self.clipboard_seq,
             boxes: self.boxes.clone(),
+            buffers: self.buffers.clone(),
+            popup: self.popup.clone(),
+            pending_approvals: self.pending_approvals.clone(),
         }
     }
 
@@ -1232,6 +1365,9 @@ impl Workspace {
             clipboard: self.clipboard.clone(),
             clipboard_seq: self.clipboard_seq,
             boxes: self.boxes.clone(),
+            buffers: self.buffers.clone(),
+            popup: self.popup.clone(),
+            pending_approvals: self.pending_approvals.clone(),
         }
     }
 
@@ -1315,7 +1451,19 @@ impl Workspace {
         cwd: Option<PathBuf>,
         remote_box: Option<&str>,
     ) -> Result<Pane, String> {
-        let (program, args, env) = match remote_box {
+        self.spawn_shell_with_options(id, cwd, remote_box, None, Vec::new(), false)
+    }
+
+    fn spawn_shell_with_options(
+        &mut self,
+        id: &PaneId,
+        cwd: Option<PathBuf>,
+        remote_box: Option<&str>,
+        cmd: Option<String>,
+        extra_env: Vec<(String, String)>,
+        remain_on_exit: bool,
+    ) -> Result<Pane, String> {
+        let (mut program, mut args, mut env) = match remote_box {
             Some(box_id) => {
                 let b = self
                     .boxes
@@ -1396,6 +1544,13 @@ impl Workspace {
                 (program, args, env)
             }
         };
+        if let Some(cmd_line) = cmd.as_deref().filter(|s| !s.trim().is_empty())
+            && remote_box.is_none()
+        {
+            program = Some("/bin/sh".to_string());
+            args = vec!["-lc".to_string(), cmd_line.to_string()];
+        }
+        env.extend(extra_env.clone());
         let cwd = cwd.or_else(|| {
             self.user_config
                 .cwd
@@ -1422,7 +1577,16 @@ impl Workspace {
             Arc::clone(&self.shared_palette),
             Arc::clone(&self.shared_clipboard),
         );
-        let pane = Pane::new(String::from("shell"), grid, cwd, spawned);
+        let title = cmd
+            .as_deref()
+            .and_then(|c| c.split_whitespace().next())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("shell")
+            .to_string();
+        let mut pane = Pane::new(title, grid, cwd, spawned);
+        pane.remain_on_exit = remain_on_exit;
+        pane.last_cmd = cmd.filter(|s| !s.trim().is_empty());
+        pane.last_env = extra_env;
         if let Some(reader) = reader {
             self.attach_reader(id.clone(), reader);
         }
@@ -1464,10 +1628,29 @@ impl Workspace {
         cwd: Option<PathBuf>,
         group: Option<TabGroupId>,
     ) -> Result<TabId, String> {
+        self.new_tab_with_options(space, cwd, group, None, Vec::new(), false)
+    }
+
+    fn new_tab_with_options(
+        &mut self,
+        space: usize,
+        cwd: Option<PathBuf>,
+        group: Option<TabGroupId>,
+        cmd: Option<String>,
+        extra_env: Vec<(String, String)>,
+        remain_on_exit: bool,
+    ) -> Result<TabId, String> {
         let pane_id = PaneId(self.id("pane"));
         let tab_id = TabId(self.id("tab"));
         let remote_box = self.spaces.get(space).and_then(|s| s.remote_box.clone());
-        let pane = self.spawn_shell_for_box(&pane_id, cwd, remote_box.as_deref())?;
+        let pane = self.spawn_shell_with_options(
+            &pane_id,
+            cwd,
+            remote_box.as_deref(),
+            cmd,
+            extra_env,
+            remain_on_exit,
+        )?;
         let mut panes = BTreeMap::new();
         panes.insert(pane_id.clone(), pane);
         let tab = Tab {
@@ -1476,6 +1659,7 @@ impl Workspace {
             auto_title: true,
             group,
             zoomed: None,
+            sync_panes: false,
             layout: Layout::Leaf {
                 pane: pane_id.clone(),
             },
@@ -1774,6 +1958,15 @@ impl Workspace {
             }
             "space.new" => {
                 let name = arg("name");
+                let requested_cwd = arg("cwd");
+                let worktree_branch = arg("worktree");
+                let mut start_cwd = (!requested_cwd.is_empty()).then(|| PathBuf::from(&requested_cwd));
+                if !worktree_branch.is_empty() {
+                    let base = start_cwd
+                        .clone()
+                        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+                    start_cwd = Some(create_git_worktree(&base, &worktree_branch)?);
+                }
                 let id = SpaceId(self.id("space"));
                 let index = self.spaces.len();
                 self.spaces.push(Space {
@@ -1790,7 +1983,7 @@ impl Workspace {
                 });
                 self.active_space = Some(id.clone());
                 if arg("shell") != "false" {
-                    self.new_tab(index, None, None)?;
+                    self.new_tab(index, start_cwd, None)?;
                 }
                 self.touch();
                 Ok(Outcome::Text(format!("created {}", id.0)))
@@ -1909,7 +2102,14 @@ impl Workspace {
                         Some(gid)
                     }
                 };
-                let id = self.new_tab(index, cwd, group)?;
+                let id = self.new_tab_with_options(
+                    index,
+                    cwd,
+                    group,
+                    (!arg("cmd").is_empty()).then(|| arg("cmd")),
+                    parse_env_list(&arg("env")),
+                    arg("remain_on_exit") == "true",
+                )?;
                 self.touch();
                 Ok(Outcome::Text(format!("created {}", id.0)))
             }
@@ -2252,9 +2452,19 @@ impl Workspace {
                         .and_then(|pane| pane.cwd.clone()),
                     cwd => Some(PathBuf::from(cwd)),
                 };
+                let cmd = (!arg("cmd").is_empty()).then(|| arg("cmd"));
+                let extra_env = parse_env_list(&arg("env"));
+                let remain_on_exit = arg("remain_on_exit") == "true";
                 let id = PaneId(self.id("pane"));
                 let remote_box = self.spaces[s].remote_box.clone();
-                let mut pane = self.spawn_shell_for_box(&id, cwd, remote_box.as_deref())?;
+                let mut pane = self.spawn_shell_with_options(
+                    &id,
+                    cwd,
+                    remote_box.as_deref(),
+                    cmd,
+                    extra_env,
+                    remain_on_exit,
+                )?;
                 let tab = &mut self.spaces[s].tabs[t];
                 if !tab
                     .layout
@@ -2419,6 +2629,9 @@ impl Workspace {
                     .ok_or_else(|| format!("no pane `{target}`"))?;
                 let tab = &mut self.spaces[s].tabs[t];
                 tab.focused = target.clone();
+                if let Some(p) = tab.panes.get_mut(&target) {
+                    p.has_activity = false;
+                }
                 let tab_id = tab.id.clone();
                 let space_id = self.spaces[s].id.clone();
                 self.spaces[s].active_tab = Some(tab_id);
@@ -2439,6 +2652,9 @@ impl Workspace {
                     .ok_or_else(|| format!("no pane {dir} of {origin}"))?;
                 let tab = &mut self.spaces[s].tabs[t];
                 tab.focused = target.clone();
+                if let Some(p) = tab.panes.get_mut(&target) {
+                    p.has_activity = false;
+                }
                 let tab_id = tab.id.clone();
                 let space_id = self.spaces[s].id.clone();
                 self.spaces[s].active_tab = Some(tab_id);
@@ -2503,17 +2719,43 @@ impl Workspace {
             "pane.send" => {
                 let target = self.resolve_pane(&arg("pane"))?;
                 let text = arg("text");
-                let pane = self
-                    .pane_mut(&target)
-                    .ok_or_else(|| format!("no pane `{target}`"))?;
-                match &mut pane.writer {
-                    Some(writer) => {
+                if self.approval_policy_enabled && is_destructive_command(&text) {
+                    let req_id = self.id("apr");
+                    self.pending_approvals.push(ApprovalRequest {
+                        id: req_id.clone(),
+                        command: "pane.send".to_string(),
+                        args: vec![
+                            ("pane".to_string(), target.0.clone()),
+                            ("text".to_string(), text.clone()),
+                        ],
+                        pane_id: Some(target.clone()),
+                        reason: "destructive command gated by policy".to_string(),
+                        created_at: unix_now_secs(),
+                    });
+                    self.touch();
+                    return Ok(Outcome::Text(format!(
+                        "queued approval {req_id} for {target}"
+                    )));
+                }
+                let broadcast_targets = self
+                    .locate(&target)
+                    .filter(|&(s, t)| self.spaces[s].tabs[t].sync_panes)
+                    .map(|(s, t)| self.spaces[s].tabs[t].layout.panes())
+                    .unwrap_or_else(|| vec![target.clone()]);
+                let mut wrote_any = false;
+                for pid in &broadcast_targets {
+                    if let Some(pane) = self.pane_mut(pid)
+                        && let Some(writer) = &mut pane.writer
+                    {
                         writer
                             .write_all(text.as_bytes())
                             .and_then(|()| writer.flush())
-                            .map_err(|err| format!("cannot write to {target}: {err}"))?;
+                            .map_err(|err| format!("cannot write to {pid}: {err}"))?;
+                        wrote_any = true;
                     }
-                    None => return Err(format!("the shell in {target} has exited")),
+                }
+                if !wrote_any {
+                    return Err(format!("the shell in {target} has exited"));
                 }
                 Ok(Outcome::Text(format!(
                     "sent {} bytes to {target}",
@@ -2565,6 +2807,39 @@ impl Workspace {
                     _ => Ok(Outcome::Text(snapshot.text())),
                 }
             }
+            "pane.search" => {
+                let target = self.resolve_pane(&arg("pane"))?;
+                let query = arg("query");
+                let case_sensitive = matches!(
+                    arg("case_sensitive").to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes"
+                );
+                let limit = arg("limit").parse::<usize>().unwrap_or(500);
+                let pane = self
+                    .pane_mut(&target)
+                    .ok_or_else(|| format!("no pane `{target}`"))?;
+                let rows = pane.grid.rows();
+                let scrollback = pane.grid.scrollback_len();
+                let matches = pane.grid.search_scrollback(&query, case_sensitive, limit);
+                let json_matches: Vec<serde_json::Value> = matches
+                    .into_iter()
+                    .map(|(lines_from_bottom, start_col, end_col, text)| {
+                        serde_json::json!({
+                            "lines_from_bottom": lines_from_bottom,
+                            "start_col": start_col,
+                            "end_col": end_col,
+                            "text": text,
+                        })
+                    })
+                    .collect();
+                Ok(Outcome::Json(serde_json::json!({
+                    "pane": target.0,
+                    "query": query,
+                    "rows": rows,
+                    "scrollback": scrollback,
+                    "matches": json_matches,
+                })))
+            }
             "agent.status" => {
                 let target = self.resolve_pane(&arg("pane"))?;
                 let state = match arg("state").as_str() {
@@ -2581,6 +2856,7 @@ impl Workspace {
                     .pane_mut(&target)
                     .ok_or_else(|| format!("no pane `{target}`"))?;
                 pane.agent = state;
+                let needs_input = state == AgentState::NeedsInput;
                 pane.agent_detail = detail.clone();
                 pane.agent_source = if state == AgentState::Idle {
                     AgentSource::Unset
@@ -2600,6 +2876,9 @@ impl Workspace {
                     tab.auto_title = false;
                 }
                 self.touch();
+                if needs_input {
+                    self.fire_hooks("on-agent-needs-input", Some(&target));
+                }
                 Ok(Outcome::Text(if detail.is_empty() {
                     format!("{target} is {state:?}")
                 } else {
@@ -2771,6 +3050,491 @@ impl Workspace {
                 save_user_theme(&theme)?;
                 self.apply_theme(theme);
                 Ok(Outcome::Text(format!("terminal {key} is now {value}")))
+            }
+            "approval.list" => Ok(Outcome::Json(
+                serde_json::to_value(&self.pending_approvals).map_err(|e| e.to_string())?,
+            )),
+            "approval.approve" => {
+                let id = arg("id");
+                let pos = self
+                    .pending_approvals
+                    .iter()
+                    .position(|a| a.id == id)
+                    .ok_or_else(|| format!("no pending approval `{id}`"))?;
+                let req = self.pending_approvals.remove(pos);
+                self.touch();
+                self.dispatch_builtin(&req.command, &req.args)
+            }
+            "approval.deny" => {
+                let id = arg("id");
+                let before = self.pending_approvals.len();
+                self.pending_approvals.retain(|a| a.id != id);
+                if self.pending_approvals.len() == before {
+                    return Err(format!("no pending approval `{id}`"));
+                }
+                self.touch();
+                Ok(Outcome::Text(format!("denied {id}")))
+            }
+            "buffer.set" => {
+                let name = arg("name");
+                let text = arg("text");
+                if name.trim().is_empty() {
+                    return Err("buffer name cannot be empty".to_string());
+                }
+                let updated_at = unix_now_secs();
+                if let Some(existing) = self.buffers.iter_mut().find(|b| b.name == name) {
+                    existing.text = text;
+                    existing.updated_at = updated_at;
+                } else {
+                    self.buffers.push(NamedBuffer {
+                        name: name.clone(),
+                        text,
+                        updated_at,
+                    });
+                }
+                self.touch();
+                Ok(Outcome::Text(format!("saved buffer `{name}`")))
+            }
+            "buffer.get" => {
+                let name = arg("name");
+                let buf = self
+                    .buffers
+                    .iter()
+                    .find(|b| b.name == name)
+                    .ok_or_else(|| format!("no buffer `{name}`"))?;
+                Ok(Outcome::Text(buf.text.clone()))
+            }
+            "buffer.list" => Ok(Outcome::Json(
+                serde_json::to_value(&self.buffers).map_err(|e| e.to_string())?,
+            )),
+            "buffer.paste" => {
+                let name = arg("name");
+                let text = self
+                    .buffers
+                    .iter()
+                    .find(|b| b.name == name)
+                    .ok_or_else(|| format!("no buffer `{name}`"))?
+                    .text
+                    .clone();
+                let target = self.resolve_pane(&arg("pane"))?;
+                let pane = self
+                    .pane_mut(&target)
+                    .ok_or_else(|| format!("no pane `{target}`"))?;
+                match &mut pane.writer {
+                    Some(writer) => {
+                        writer
+                            .write_all(text.as_bytes())
+                            .and_then(|()| writer.flush())
+                            .map_err(|err| format!("cannot write to {target}: {err}"))?;
+                    }
+                    None => return Err(format!("the shell in {target} has exited")),
+                }
+                Ok(Outcome::Text(format!(
+                    "pasted buffer `{name}` ({} bytes) into {target}",
+                    text.len()
+                )))
+            }
+            "buffer.delete" => {
+                let name = arg("name");
+                let before = self.buffers.len();
+                self.buffers.retain(|b| b.name != name);
+                if self.buffers.len() == before {
+                    return Err(format!("no buffer `{name}`"));
+                }
+                self.touch();
+                Ok(Outcome::Text(format!("deleted buffer `{name}`")))
+            }
+            "client.list" => {
+                let clients: Vec<serde_json::Value> = self
+                    .subscribers
+                    .iter()
+                    .map(|s| {
+                        serde_json::json!({
+                            "id": format!("sub-{}", s.id),
+                            "kind": "subscriber",
+                            "active_tab": s.active_tab.as_ref().map(|t| t.0.as_str()),
+                        })
+                    })
+                    .collect();
+                Ok(Outcome::Json(serde_json::Value::Array(clients)))
+            }
+            "client.detach" => {
+                let id = arg("id");
+                let before = self.subscribers.len();
+                self.subscribers.retain(|s| format!("sub-{}", s.id) != id);
+                if self.subscribers.len() == before {
+                    return Err(format!("no client `{id}`"));
+                }
+                Ok(Outcome::Text(format!("detached {id}")))
+            }
+            "hook.add" => {
+                let event = arg("event");
+                let command = arg("command");
+                if command.trim().is_empty() {
+                    return Err("hook command cannot be empty".to_string());
+                }
+                let id = self.id("hook");
+                self.hooks.push(HookEntry {
+                    id: id.clone(),
+                    event: event.clone(),
+                    command,
+                });
+                Ok(Outcome::Text(format!("added hook {id} for {event}")))
+            }
+            "hook.list" => {
+                let items: Vec<serde_json::Value> = self
+                    .hooks
+                    .iter()
+                    .map(|h| {
+                        serde_json::json!({
+                            "id": h.id,
+                            "event": h.event,
+                            "command": h.command,
+                        })
+                    })
+                    .collect();
+                Ok(Outcome::Json(serde_json::Value::Array(items)))
+            }
+            "hook.remove" => {
+                let id = arg("id");
+                let before = self.hooks.len();
+                self.hooks.retain(|h| h.id != id);
+                if self.hooks.len() == before {
+                    return Err(format!("no hook `{id}`"));
+                }
+                Ok(Outcome::Text(format!("removed hook {id}")))
+            }
+            "pane.break" => {
+                let target = self.resolve_pane(&arg("pane"))?;
+                let (s, t) = self
+                    .locate(&target)
+                    .ok_or_else(|| format!("no pane `{target}`"))?;
+                if self.spaces[s].tabs[t].panes.len() <= 1 {
+                    return Err(format!("pane `{target}` is already the only pane in its tab"));
+                }
+                let pane = self.spaces[s].tabs[t]
+                    .panes
+                    .remove(&target)
+                    .ok_or_else(|| format!("no pane `{target}`"))?;
+                self.spaces[s].tabs[t].layout.remove(&target);
+                if self.spaces[s].tabs[t].zoomed.as_ref() == Some(&target) {
+                    self.spaces[s].tabs[t].zoomed = None;
+                }
+                if self.spaces[s].tabs[t].focused == target
+                    && let Some(next) = self.spaces[s].tabs[t].layout.panes().into_iter().next()
+                {
+                    self.spaces[s].tabs[t].focused = next;
+                }
+                let tab_id = TabId(self.id("tab"));
+                let title = if arg("title").is_empty() {
+                    pane.title.clone()
+                } else {
+                    arg("title")
+                };
+                let mut panes = BTreeMap::new();
+                panes.insert(target.clone(), pane);
+                self.spaces[s].tabs.push(Tab {
+                    id: tab_id.clone(),
+                    title,
+                    auto_title: false,
+                    group: None,
+                    zoomed: None,
+                    sync_panes: false,
+                    layout: Layout::Leaf {
+                        pane: target.clone(),
+                    },
+                    focused: target.clone(),
+                    panes,
+                });
+                self.spaces[s].active_tab = Some(tab_id.clone());
+                self.focused_pane = Some(target.clone());
+                self.touch();
+                Ok(Outcome::Text(format!("broke {target} into {}", tab_id.0)))
+            }
+            "pane.handoff" => {
+                let from_id = self.resolve_pane(&arg("from"))?;
+                let to_id = self.resolve_pane(&arg("to"))?;
+                let lines = arg("lines").parse::<usize>().unwrap_or(40).max(1);
+                let prefix = arg("prefix");
+                let text = self
+                    .pane_mut(&from_id)
+                    .ok_or_else(|| format!("no pane `{from_id}`"))?
+                    .grid
+                    .tail_text(lines);
+                let payload = if prefix.is_empty() {
+                    text
+                } else {
+                    format!("{prefix}\n{text}")
+                };
+                let dst = self
+                    .pane_mut(&to_id)
+                    .ok_or_else(|| format!("no pane `{to_id}`"))?;
+                match &mut dst.writer {
+                    Some(writer) => {
+                        writer
+                            .write_all(payload.as_bytes())
+                            .and_then(|()| writer.flush())
+                            .map_err(|err| format!("cannot write to {to_id}: {err}"))?;
+                    }
+                    None => return Err(format!("the shell in {to_id} has exited")),
+                }
+                Ok(Outcome::Text(format!(
+                    "handed off {} bytes from {from_id} to {to_id}",
+                    payload.len()
+                )))
+            }
+            "pane.join" => {
+                let pane_id = self.resolve_pane(&arg("pane"))?;
+                let target_id = self.resolve_pane(&arg("target"))?;
+                if pane_id == target_id {
+                    return Err("cannot join a pane with itself".to_string());
+                }
+                let (src_s, src_t) = self
+                    .locate(&pane_id)
+                    .ok_or_else(|| format!("no pane `{pane_id}`"))?;
+                let (dst_s, dst_t) = self
+                    .locate(&target_id)
+                    .ok_or_else(|| format!("no pane `{target_id}`"))?;
+                let (dir, new_first) = match arg("dir").as_str() {
+                    "left" => (SplitDir::Right, true),
+                    "up" => (SplitDir::Down, true),
+                    "down" => (SplitDir::Down, false),
+                    _ => (SplitDir::Right, false),
+                };
+                let pane = self.spaces[src_s].tabs[src_t]
+                    .panes
+                    .remove(&pane_id)
+                    .ok_or_else(|| format!("no pane `{pane_id}`"))?;
+                if self.spaces[src_s].tabs[src_t].panes.is_empty() {
+                    self.spaces[src_s].tabs.remove(src_t);
+                } else {
+                    self.spaces[src_s].tabs[src_t].layout.remove(&pane_id);
+                    if self.spaces[src_s].tabs[src_t].focused == pane_id
+                        && let Some(next) = self.spaces[src_s].tabs[src_t]
+                            .layout
+                            .panes()
+                            .into_iter()
+                            .next()
+                    {
+                        self.spaces[src_s].tabs[src_t].focused = next;
+                    }
+                }
+                // Re-locate destination in case removing an empty source tab shifted indices.
+                let (_dst_s, _dst_t) = self
+                    .locate(&target_id)
+                    .ok_or_else(|| format!("no target pane `{target_id}`"))?;
+                let _ = dst_s;
+                let dst_tab = &mut self.spaces[dst_s].tabs[dst_t];
+                dst_tab
+                    .layout
+                    .split_oriented(&target_id, dir, new_first, pane_id.clone());
+                dst_tab.panes.insert(pane_id.clone(), pane);
+                dst_tab.focused = pane_id.clone();
+                dst_tab.zoomed = None;
+                self.spaces[dst_s].active_tab = Some(dst_tab.id.clone());
+                self.active_space = Some(self.spaces[dst_s].id.clone());
+                self.focused_pane = Some(pane_id.clone());
+                self.touch();
+                Ok(Outcome::Text(format!("joined {pane_id} beside {target_id}")))
+            }
+            "pane.broadcast" => {
+                let text = arg("text");
+                let raw_panes = arg("panes");
+                let targets: Vec<PaneId> = if raw_panes.trim().is_empty() {
+                    self.active_space
+                        .as_ref()
+                        .and_then(|sid| self.spaces.iter().find(|s| &s.id == sid))
+                        .and_then(|s| s.active_tab.as_ref().and_then(|tid| s.find_tab(tid)))
+                        .map(|t| t.layout.panes())
+                        .unwrap_or_default()
+                } else {
+                    raw_panes
+                        .split(',')
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .map(|s| PaneId(s.to_string()))
+                        .collect()
+                };
+                if targets.is_empty() {
+                    return Err("no target panes for broadcast".to_string());
+                }
+                let mut sent = 0usize;
+                for pid in &targets {
+                    if let Some(pane) = self.pane_mut(pid)
+                        && let Some(writer) = pane.writer.as_mut()
+                        && writer.write_all(text.as_bytes()).is_ok()
+                        && writer.flush().is_ok()
+                    {
+                        sent += 1;
+                    }
+                }
+                Ok(Outcome::Text(format!(
+                    "broadcast {} bytes to {sent} pane(s)",
+                    text.len()
+                )))
+            }
+            "pane.monitor" => {
+                let target = self.resolve_pane(&arg("pane"))?;
+                let activity = arg("activity") == "true";
+                let silence_ms = arg("silence_ms")
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|&v| v > 0);
+                let pane = self
+                    .pane_mut(&target)
+                    .ok_or_else(|| format!("no pane `{target}`"))?;
+                pane.monitor_activity = activity;
+                pane.monitor_silence_ms = silence_ms;
+                if !activity && silence_ms.is_none() {
+                    pane.has_activity = false;
+                }
+                self.touch();
+                Ok(Outcome::Text(format!("updated monitor on {target}")))
+            }
+            "pane.pipe" => {
+                let target = self.resolve_pane(&arg("pane"))?;
+                let path = arg("path");
+                if path.trim().is_empty() {
+                    return Err("pipe path cannot be empty".to_string());
+                }
+                let pane = self
+                    .pane_mut(&target)
+                    .ok_or_else(|| format!("no pane `{target}`"))?;
+                pane.pipe_path = Some(PathBuf::from(expand_tilde(&path)));
+                Ok(Outcome::Text(format!("piping {target} to {path}")))
+            }
+            "pane.unpipe" => {
+                let target = self.resolve_pane(&arg("pane"))?;
+                let pane = self
+                    .pane_mut(&target)
+                    .ok_or_else(|| format!("no pane `{target}`"))?;
+                pane.pipe_path = None;
+                Ok(Outcome::Text(format!("stopped piping {target}")))
+            }
+            "pane.respawn" => {
+                let target = self.resolve_pane(&arg("pane"))?;
+                let (s, t) = self
+                    .locate(&target)
+                    .ok_or_else(|| format!("no pane `{target}`"))?;
+                let remote_box = self.spaces[s].remote_box.clone();
+                let (cwd, prev_cmd, prev_env, remain) = {
+                    let old = self.spaces[s].tabs[t]
+                        .panes
+                        .get(&target)
+                        .ok_or_else(|| format!("no pane `{target}`"))?;
+                    (
+                        old.cwd.clone(),
+                        old.last_cmd.clone(),
+                        old.last_env.clone(),
+                        old.remain_on_exit,
+                    )
+                };
+                let cmd = if arg("cmd").is_empty() {
+                    prev_cmd
+                } else {
+                    Some(arg("cmd"))
+                };
+                if let Some(old) = self.spaces[s].tabs[t].panes.get_mut(&target) {
+                    old.kill();
+                }
+                let fresh = self.spawn_shell_with_options(
+                    &target,
+                    cwd,
+                    remote_box.as_deref(),
+                    cmd,
+                    prev_env,
+                    remain,
+                )?;
+                self.spaces[s].tabs[t].panes.insert(target.clone(), fresh);
+                self.touch();
+                Ok(Outcome::Text(format!("respawned {target}")))
+            }
+            "popup.open" => {
+                let title = arg("title");
+                let body = arg("body");
+                self.popup = Some(PopupSnapshot {
+                    title: title.clone(),
+                    body,
+                    pane_id: None,
+                    opened_at: unix_now_secs(),
+                });
+                self.touch();
+                Ok(Outcome::Text(format!("opened popup `{title}`")))
+            }
+            "popup.close" => {
+                self.popup = None;
+                self.touch();
+                Ok(Outcome::Text("closed popup".to_string()))
+            }
+            "tab.layout" => {
+                let (space_id, tab_id) = self.resolve_tab(&arg("tab"))?;
+                let preset = arg("preset");
+                let s = self
+                    .space_index(&space_id.0)
+                    .ok_or_else(|| format!("no space `{space_id}`"))?;
+                let tab = self.spaces[s]
+                    .tabs
+                    .iter_mut()
+                    .find(|t| t.id == tab_id)
+                    .ok_or_else(|| format!("no tab `{tab_id}`"))?;
+                tab.layout = tab.layout.arrange(&preset)?;
+                tab.zoomed = None;
+                self.touch();
+                Ok(Outcome::Text(format!("applied layout `{preset}` to {tab_id}")))
+            }
+            "tab.rotate" => {
+                let (space_id, tab_id) = self.resolve_tab(&arg("tab"))?;
+                let forward = arg("dir") != "backward";
+                let s = self
+                    .space_index(&space_id.0)
+                    .ok_or_else(|| format!("no space `{space_id}`"))?;
+                let tab = self.spaces[s]
+                    .tabs
+                    .iter_mut()
+                    .find(|t| t.id == tab_id)
+                    .ok_or_else(|| format!("no tab `{tab_id}`"))?;
+                tab.layout = tab.layout.rotate_panes(forward);
+                self.touch();
+                Ok(Outcome::Text(format!("rotated panes in {tab_id}")))
+            }
+            "tab.sync_panes" => {
+                let (space_id, tab_id) = self.resolve_tab(&arg("tab"))?;
+                let enabled = arg("enabled") == "true";
+                let s = self
+                    .space_index(&space_id.0)
+                    .ok_or_else(|| format!("no space `{space_id}`"))?;
+                let tab = self.spaces[s]
+                    .tabs
+                    .iter_mut()
+                    .find(|t| t.id == tab_id)
+                    .ok_or_else(|| format!("no tab `{tab_id}`"))?;
+                tab.sync_panes = enabled;
+                self.touch();
+                Ok(Outcome::Text(format!(
+                    "sync_panes for {tab_id} is now {enabled}"
+                )))
+            }
+            "space.up" => {
+                let raw_path = arg("path");
+                let candidate = if raw_path.trim().is_empty() {
+                    PathBuf::from(".symbiote.toml")
+                } else {
+                    PathBuf::from(expand_tilde(&raw_path))
+                };
+                let recipe_path = if candidate.is_dir() {
+                    candidate.join(".symbiote.toml")
+                } else {
+                    candidate
+                };
+                let contents = std::fs::read_to_string(&recipe_path)
+                    .map_err(|err| format!("cannot read {}: {err}", recipe_path.display()))?;
+                let base_dir = recipe_path
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| PathBuf::from("."));
+                let space_id = self.apply_recipe_toml(&contents, &base_dir)?;
+                self.touch();
+                Ok(Outcome::Text(format!("started recipe space {}", space_id.0)))
             }
             other => Err(format!(
                 "`{other}` is in the manifest but not implemented yet: {other}"
@@ -3355,6 +4119,296 @@ fn close_ssh_control_master(host: &str, port: Option<u16>, identity_file: Option
     .stdout(std::process::Stdio::null())
     .stderr(std::process::Stdio::null());
     let _ = cmd.status();
+}
+
+fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn parse_env_list(raw: &str) -> Vec<(String, String)> {
+    raw.split(',')
+        .filter_map(|pair| {
+            let trimmed = pair.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let (k, v) = trimmed.split_once('=')?;
+            let k = k.trim();
+            if k.is_empty() {
+                return None;
+            }
+            Some((k.to_string(), v.to_string()))
+        })
+        .collect()
+}
+
+fn is_destructive_command(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("rm -rf")
+        || lower.contains("git push --force")
+        || lower.contains("git reset --hard")
+        || lower.contains("drop table")
+}
+
+fn count_git_dirty_files(cwd: &Path) -> usize {
+    std::process::Command::new("git")
+        .args(["-C", &cwd.to_string_lossy(), "status", "--porcelain"])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| {
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .count()
+        })
+        .unwrap_or(0)
+}
+
+fn create_git_worktree(base_dir: &Path, branch: &str) -> Result<PathBuf, String> {
+    let sanitized: String = branch
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, '-' | '_') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let parent = base_dir
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| base_dir.to_path_buf());
+    let base_name = base_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("repo");
+    let wt_path = parent.join(format!("{base_name}-{sanitized}"));
+    if wt_path.exists() {
+        return Ok(wt_path);
+    }
+    let output = std::process::Command::new("git")
+        .args([
+            "-C",
+            &base_dir.to_string_lossy(),
+            "worktree",
+            "add",
+            "-B",
+            branch,
+            &wt_path.to_string_lossy(),
+        ])
+        .output()
+        .map_err(|err| format!("failed to run git worktree: {err}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("git worktree failed: {}", stderr.trim()));
+    }
+    Ok(wt_path)
+}
+
+impl Workspace {
+    fn fire_hooks(&self, event: &str, pane: Option<&PaneId>) {
+        for hook in &self.hooks {
+            if hook.event != event {
+                continue;
+            }
+            let mut cmd = std::process::Command::new("/bin/sh");
+            cmd.arg("-lc").arg(&hook.command);
+            cmd.env("SYMBIOTE_EVENT", event);
+            if let Some(pid) = pane {
+                cmd.env("SYMBIOTE_PANE_ID", &pid.0);
+            }
+            let _ = cmd.spawn();
+        }
+    }
+
+    /// Parse a minimal declarative `.symbiote.toml` workspace recipe and spawn its space/tabs/panes.
+    fn apply_recipe_toml(&mut self, raw: &str, base_dir: &Path) -> Result<SpaceId, String> {
+        let recipe = parse_recipe_toml(raw)?;
+        let name = recipe.name.unwrap_or_else(|| {
+            base_dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("recipe")
+                .to_string()
+        });
+        let space_id = SpaceId(self.id("space"));
+        let space_idx = self.spaces.len();
+        self.spaces.push(Space {
+            id: space_id.clone(),
+            name,
+            groups: Vec::new(),
+            tabs: Vec::new(),
+            active_tab: None,
+            remote_box: None,
+        });
+        self.active_space = Some(space_id.clone());
+
+        if recipe.tabs.is_empty() {
+            self.new_tab(space_idx, Some(base_dir.to_path_buf()), None)?;
+            return Ok(space_id);
+        }
+
+        for (i, rtab) in recipe.tabs.iter().enumerate() {
+            let tab_title = rtab
+                .title
+                .clone()
+                .unwrap_or_else(|| format!("tab {}", i + 1));
+            let tab_cwd = rtab
+                .cwd
+                .as_deref()
+                .map(|p| {
+                    let pb = PathBuf::from(expand_tilde(p));
+                    if pb.is_absolute() {
+                        pb
+                    } else {
+                        base_dir.join(pb)
+                    }
+                })
+                .unwrap_or_else(|| base_dir.to_path_buf());
+            let first_cmd = rtab.panes.first().and_then(|p| p.cmd.clone());
+            let tab_id = self.new_tab_with_options(
+                space_idx,
+                Some(tab_cwd.clone()),
+                None,
+                first_cmd,
+                Vec::new(),
+                false,
+            )?;
+            if let Some(t) = self.spaces[space_idx]
+                .tabs
+                .iter_mut()
+                .find(|t| t.id == tab_id)
+            {
+                t.title = tab_title;
+                t.auto_title = false;
+            }
+            for rpane in rtab.panes.iter().skip(1) {
+                let (dir, new_first) = match rpane.dir.as_deref().unwrap_or("right") {
+                    "left" => (SplitDir::Right, true),
+                    "up" => (SplitDir::Down, true),
+                    "down" => (SplitDir::Down, false),
+                    _ => (SplitDir::Right, false),
+                };
+                let new_pid = PaneId(self.id("pane"));
+                let new_pane = self.spawn_shell_with_options(
+                    &new_pid,
+                    Some(tab_cwd.clone()),
+                    None,
+                    rpane.cmd.clone(),
+                    Vec::new(),
+                    false,
+                )?;
+                if let Some(t) = self.spaces[space_idx]
+                    .tabs
+                    .iter_mut()
+                    .find(|t| t.id == tab_id)
+                {
+                    let target = t.focused.clone();
+                    t.layout
+                        .split_oriented(&target, dir, new_first, new_pid.clone());
+                    t.panes.insert(new_pid.clone(), new_pane);
+                    t.focused = new_pid.clone();
+                    self.focused_pane = Some(new_pid);
+                }
+            }
+            if let Some(layout_preset) = rtab.layout.as_deref()
+                && let Some(t) = self.spaces[space_idx]
+                    .tabs
+                    .iter_mut()
+                    .find(|t| t.id == tab_id)
+                && let Ok(next_layout) = t.layout.arrange(layout_preset)
+            {
+                t.layout = next_layout;
+            }
+        }
+        Ok(space_id)
+    }
+}
+
+#[derive(Default)]
+struct RecipeDoc {
+    name: Option<String>,
+    tabs: Vec<RecipeTab>,
+}
+
+#[derive(Default)]
+struct RecipeTab {
+    title: Option<String>,
+    cwd: Option<String>,
+    layout: Option<String>,
+    panes: Vec<RecipePane>,
+}
+
+#[derive(Default)]
+struct RecipePane {
+    cmd: Option<String>,
+    dir: Option<String>,
+}
+
+fn parse_recipe_toml(raw: &str) -> Result<RecipeDoc, String> {
+    let mut doc = RecipeDoc::default();
+    let mut section = "";
+    for line in raw.lines() {
+        let trimmed = line.split('#').next().unwrap_or("").trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed == "[[tabs]]" {
+            doc.tabs.push(RecipeTab::default());
+            section = "tab";
+            continue;
+        }
+        if trimmed == "[[tabs.panes]]" {
+            if doc.tabs.is_empty() {
+                doc.tabs.push(RecipeTab::default());
+            }
+            if let Some(tab) = doc.tabs.last_mut() {
+                tab.panes.push(RecipePane::default());
+            }
+            section = "pane";
+            continue;
+        }
+        let Some((k, v)) = trimmed.split_once('=') else {
+            return Err(format!("invalid recipe line: `{trimmed}`"));
+        };
+        let key = k.trim();
+        let val = v.trim().trim_matches('"').trim_matches('\'').to_string();
+        match (section, key) {
+            ("", "name") => doc.name = Some(val),
+            ("tab", "title") => {
+                if let Some(tab) = doc.tabs.last_mut() {
+                    tab.title = Some(val);
+                }
+            }
+            ("tab", "cwd") => {
+                if let Some(tab) = doc.tabs.last_mut() {
+                    tab.cwd = Some(val);
+                }
+            }
+            ("tab", "layout") => {
+                if let Some(tab) = doc.tabs.last_mut() {
+                    tab.layout = Some(val);
+                }
+            }
+            ("pane", "cmd") => {
+                if let Some(pane) = doc.tabs.last_mut().and_then(|t| t.panes.last_mut()) {
+                    pane.cmd = Some(val);
+                }
+            }
+            ("pane", "dir") => {
+                if let Some(pane) = doc.tabs.last_mut().and_then(|t| t.panes.last_mut()) {
+                    pane.dir = Some(val);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(doc)
 }
 
 #[cfg(test)]

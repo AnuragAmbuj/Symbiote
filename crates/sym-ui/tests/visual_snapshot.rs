@@ -45,6 +45,14 @@ fn main() {
             agent_session: None,
             running: true,
             bell_count: 0,
+            hyperlinks: Vec::new(),
+            exit_code: None,
+            remain_on_exit: false,
+            monitor_activity: false,
+            monitor_silence_ms: None,
+            has_activity: false,
+            commands: Vec::new(),
+            git_dirty_count: 0,
         }
     }
 
@@ -153,6 +161,9 @@ fn main() {
         focused_pane: Some(PaneId("p1".into())),
         clipboard: None,
         clipboard_seq: 0,
+        buffers: Vec::new(),
+        popup: None,
+        pending_approvals: Vec::new(),
         boxes: vec![
             sym_protocol::RemoteBoxSnapshot {
                 id: "b1".into(),
@@ -201,6 +212,7 @@ fn main() {
                         },
                         focused: PaneId("p1".into()),
                         zoomed: None,
+                    sync_panes: false,
                         panes: vec![p1],
                     },
                     TabSnapshot {
@@ -212,6 +224,7 @@ fn main() {
                         },
                         focused: PaneId("p2".into()),
                         zoomed: None,
+                    sync_panes: false,
                         panes: vec![p2],
                     },
                 ],
@@ -231,6 +244,7 @@ fn main() {
                     },
                     focused: PaneId("p3".into()),
                     zoomed: None,
+                    sync_panes: false,
                     panes: vec![make_pane("p3", "nvim")],
                 }],
             },

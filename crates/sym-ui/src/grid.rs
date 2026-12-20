@@ -47,6 +47,215 @@ pub struct Selection {
     pub focus: (usize, usize),
 }
 
+/// Viewport search-match highlight state for one pane.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchHighlight {
+    pub pane_id_hash: u64,
+    /// `(row, start_col, end_col_inclusive, is_active)`
+    pub spans: Vec<(usize, usize, usize, bool)>,
+}
+
+impl SearchHighlight {
+    fn match_at(&self, col: usize, row: usize) -> Option<bool> {
+        let mut found = None;
+        for &(r, c0, c1, active) in &self.spans {
+            if r == row && col >= c0 && col <= c1 {
+                if active {
+                    return Some(true);
+                }
+                found = Some(false);
+            }
+        }
+        found
+    }
+}
+
+/// Character classification for double-click word selection.
+fn char_class(ch: char) -> u8 {
+    if ch.is_whitespace() {
+        0
+    } else if ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.' | '/' | '~') {
+        1
+    } else {
+        2
+    }
+}
+
+/// Compute inclusive `(start, end)` cell bounds for a double-click word selection.
+pub fn word_bounds_at(pane: &PaneSnapshot, col: usize, row: usize) -> ((usize, usize), (usize, usize)) {
+    if pane.rows == 0 || pane.cols == 0 {
+        return ((0, 0), (0, 0));
+    }
+    let row = row.min(pane.rows - 1);
+    let col = col.min(pane.cols - 1);
+    let row_start = row * pane.cols;
+    let Some(cell) = pane.cells.get(row_start + col) else {
+        return ((col, row), (col, row));
+    };
+    let target_class = char_class(cell.ch);
+    let mut start = col;
+    while start > 0 {
+        if let Some(c) = pane.cells.get(row_start + start - 1)
+            && char_class(c.ch) == target_class
+        {
+            start -= 1;
+        } else {
+            break;
+        }
+    }
+    let mut end = col;
+    while end + 1 < pane.cols {
+        if let Some(c) = pane.cells.get(row_start + end + 1)
+            && char_class(c.ch) == target_class
+        {
+            end += 1;
+        } else {
+            break;
+        }
+    }
+    ((start, row), (end, row))
+}
+
+/// Compute inclusive `(start, end)` cell bounds for a triple-click line selection.
+pub fn line_bounds_at(pane: &PaneSnapshot, row: usize) -> ((usize, usize), (usize, usize)) {
+    if pane.rows == 0 || pane.cols == 0 {
+        return ((0, 0), (0, 0));
+    }
+    let row = row.min(pane.rows - 1);
+    ((0, row), (pane.cols - 1, row))
+}
+
+/// Detect an OSC 8 hyperlink, URL, or file path at `(col, row)`.
+pub fn link_at(pane: &PaneSnapshot, col: usize, row: usize) -> Option<String> {
+    if row >= pane.rows || col >= pane.cols {
+        return None;
+    }
+    // 1. Explicit OSC 8 hyperlinks win.
+    for span in &pane.hyperlinks {
+        if span.row == row && col >= span.start_col && col <= span.end_col && !span.uri.is_empty() {
+            return Some(span.uri.clone());
+        }
+    }
+    // 2. Scan whitespace-delimited token around `col` in the visible row.
+    let row_start = row * pane.cols;
+    let row_end = (row_start + pane.cols).min(pane.cells.len());
+    let chars: Vec<char> = pane.cells[row_start..row_end].iter().map(|c| c.ch).collect();
+    if col >= chars.len() || chars[col].is_whitespace() {
+        return None;
+    }
+    let mut start = col;
+    while start > 0 && !chars[start - 1].is_whitespace() {
+        start -= 1;
+    }
+    let mut end = col + 1;
+    while end < chars.len() && !chars[end].is_whitespace() {
+        end += 1;
+    }
+    let raw: String = chars[start..end].iter().collect();
+    let trimmed = raw
+        .trim_start_matches(|c: char| matches!(c, '(' | '[' | '{' | '<' | '\'' | '"'))
+        .trim_end_matches(|c: char| {
+            matches!(
+                c,
+                '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}' | '>' | '\'' | '"'
+            )
+        });
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
+        || trimmed.starts_with("file://")
+    {
+        return Some(trimmed.to_string());
+    }
+    // 3. Heuristic file path (strip trailing :line or :line:col when opening).
+    let path_part = strip_line_col_suffix(trimmed);
+    let looks_like_path = path_part.starts_with('/')
+        || path_part.starts_with("~/")
+        || path_part.starts_with("./")
+        || path_part.starts_with("../")
+        || (path_part.contains('/') && path_part.contains('.'));
+    if looks_like_path {
+        let resolved = if let Some(rest) = path_part.strip_prefix("~/") {
+            std::env::var("HOME")
+                .map(|home| std::path::PathBuf::from(home).join(rest))
+                .unwrap_or_else(|_| std::path::PathBuf::from(path_part))
+        } else {
+            let p = std::path::PathBuf::from(path_part);
+            if p.is_absolute() {
+                p
+            } else if let Some(cwd) = pane.cwd.as_deref() {
+                std::path::PathBuf::from(cwd).join(p)
+            } else {
+                p
+            }
+        };
+        if resolved.exists() || path_part.starts_with('/') {
+            return Some(resolved.to_string_lossy().to_string());
+        }
+    }
+    None
+}
+
+fn strip_line_col_suffix(token: &str) -> &str {
+    // Handles `path/to/file.rs:42` and `path/to/file.rs:42:10`
+    let mut parts = token.rsplitn(3, ':');
+    let last = parts.next().unwrap_or("");
+    if !last.is_empty() && last.bytes().all(|b| b.is_ascii_digit()) {
+        if let Some(prev) = parts.next() {
+            if !prev.is_empty() && prev.bytes().all(|b| b.is_ascii_digit()) {
+                if let Some(head) = parts.next() {
+                    return head;
+                }
+            } else {
+                return &token[..token.len() - last.len() - 1];
+            }
+        }
+    }
+    token
+}
+
+/// Find visible match spans `(row, start_col, end_col_inclusive)` for a query in `pane`.
+pub fn find_visible_matches(
+    pane: &PaneSnapshot,
+    query: &str,
+    case_sensitive: bool,
+) -> Vec<(usize, usize, usize)> {
+    if query.is_empty() || pane.rows == 0 || pane.cols == 0 {
+        return Vec::new();
+    }
+    let needle = if case_sensitive {
+        query.to_string()
+    } else {
+        query.to_lowercase()
+    };
+    let mut out = Vec::new();
+    for row in 0..pane.rows {
+        let start = row * pane.cols;
+        let end = (start + pane.cols).min(pane.cells.len());
+        let line: String = pane.cells[start..end].iter().map(|c| c.ch).collect();
+        let hay = if case_sensitive {
+            line
+        } else {
+            line.to_lowercase()
+        };
+        let mut from = 0;
+        while let Some(rel) = hay[from..].find(&needle) {
+            let b0 = from + rel;
+            let b1 = b0 + needle.len();
+            let c0 = hay[..b0].chars().count();
+            let len_c = hay[b0..b1].chars().count().max(1);
+            out.push((row, c0, c0 + len_c - 1));
+            from = b0 + needle.len();
+            if from >= hay.len() {
+                break;
+            }
+        }
+    }
+    out
+}
+
 impl Selection {
     pub fn ordered(&self) -> ((usize, usize), (usize, usize)) {
         let a = (self.anchor.1, self.anchor.0);
@@ -116,6 +325,7 @@ pub fn terminal_canvas(
     theme: Theme,
     focused: bool,
     selection: Option<Selection>,
+    search_highlight: Option<SearchHighlight>,
     metrics_map: SharedMetrics,
 ) -> impl gpui_kit::IntoElement {
     let prepaint_pane_id = pane.id.clone();
@@ -198,6 +408,7 @@ pub fn terminal_canvas(
 
             let pane_hash = hash_pane_id(&pane.id);
             let active_sel = selection.filter(|s| s.pane_id_hash == pane_hash);
+            let active_search = search_highlight.as_ref().filter(|s| s.pane_id_hash == pane_hash);
 
             let render_rows = pane.rows.min(metrics.rows);
             let render_cols = pane.cols.min(metrics.cols);
@@ -209,14 +420,17 @@ pub fn terminal_canvas(
                     break;
                 }
 
-                // Pass 1: paint non-default backgrounds, inverse cells, and selections.
+                // Pass 1: paint non-default backgrounds, inverse cells, selections, and search matches.
                 let mut bg_run: Option<(usize, usize, u32)> = None;
                 for col in 0..render_cols {
                     let cell = &pane.cells[row_offset + col];
                     let selected = active_sel.is_some_and(|s| s.contains(col, row));
+                    let search_hit = active_search.and_then(|sh| sh.match_at(col, row));
                     let inverse = cell.attrs.contains(Attrs::INVERSE);
                     let cell_bg = if selected {
                         Some(sel_bg)
+                    } else if let Some(is_active) = search_hit {
+                        Some(if is_active { 0xe5a93c } else { 0x6b5324 })
                     } else if inverse {
                         Some(resolve_color(&theme, cell.fg, default_fg))
                     } else {
@@ -537,7 +751,51 @@ mod tests {
             agent_session: None,
             running: true,
             bell_count: 0,
+            hyperlinks: Vec::new(),
+            exit_code: None,
+            remain_on_exit: false,
+            monitor_activity: false,
+            monitor_silence_ms: None,
+            has_activity: false,
+            commands: Vec::new(),
+            git_dirty_count: 0,
         }
+    }
+
+    #[test]
+    fn word_and_line_bounds_select_expected_spans() {
+        let pane = pane_of(&["foo_bar ok", "two  words"]);
+        assert_eq!(word_bounds_at(&pane, 2, 0), ((0, 0), (6, 0)));
+        assert_eq!(word_bounds_at(&pane, 8, 0), ((8, 0), (9, 0)));
+        assert_eq!(word_bounds_at(&pane, 3, 1), ((3, 1), (4, 1)));
+        assert_eq!(line_bounds_at(&pane, 1), ((0, 1), (9, 1)));
+    }
+
+    #[test]
+    fn link_at_detects_osc8_urls_and_paths() {
+        let mut pane = pane_of(&["https://a ", "click here"]);
+        assert_eq!(link_at(&pane, 0, 0), Some("https://a".into()));
+        pane.hyperlinks.push(sym_protocol::HyperlinkSpan {
+            row: 1,
+            start_col: 0,
+            end_col: 4,
+            uri: "https://example.com".into(),
+        });
+        assert_eq!(link_at(&pane, 2, 1), Some("https://example.com".into()));
+        assert_eq!(link_at(&pane, 7, 1), None);
+    }
+
+    #[test]
+    fn find_visible_matches_respects_case_flag() {
+        let pane = pane_of(&["Error err ", "ok Err    "]);
+        assert_eq!(
+            find_visible_matches(&pane, "err", false),
+            vec![(0, 0, 2), (0, 6, 8), (1, 3, 5)]
+        );
+        assert_eq!(
+            find_visible_matches(&pane, "Err", true),
+            vec![(0, 0, 2), (1, 3, 5)]
+        );
     }
 
     #[test]
