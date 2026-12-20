@@ -26,6 +26,7 @@ Shortcuts are designed to keep workspace navigation close to the keyboard. On ma
 | --- | --- | --- |
 | New tab | `⌘T` | `Ctrl+Shift+T` |
 | New space | `⌘N` | `Ctrl+Shift+N` |
+| New window | `⌘⇧N` | `Ctrl+Shift+N` |
 | New tab group | `⌘G` | `Ctrl+Shift+G` |
 | Next / previous tab | `Ctrl+Tab` / `Ctrl+Shift+Tab` | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
 | Close focused pane (or final pane's tab) | `⌘W` | `Ctrl+Shift+W` |
@@ -50,9 +51,14 @@ Drag split dividers to resize panes. The CLI also supports `pane.resize_split`, 
 | Action | macOS | Linux |
 | --- | --- | --- |
 | Copy selection / paste | `⌘C` / `⌘V` | `Ctrl+Shift+C` / `Ctrl+Shift+V` |
+| Find in scrollback | `⌘F` | `Ctrl+Shift+F` |
+| Open URL, file path, or OSC 8 link | `⌘Click` | `Ctrl+Click` |
+| Select word / select line | Double-click / triple-click | Double-click / triple-click |
 | Increase / decrease font | `⌘=` / `⌘-` | `Ctrl+Shift+=` / `Ctrl+Shift+-` |
 | Reset font size | `⌘0` | `Ctrl+Shift+0` |
 | Send shell completion | `Tab` | `Tab` |
+
+Typing into a scrolled-up pane automatically snaps the viewport back to the live prompt. Dragging files or folders from Finder or your Linux file manager onto a pane pastes their shell-escaped paths. Modified `Shift+Enter`, `Ctrl+Enter`, `Shift+Space`, and `Shift+Backspace` emit Kitty CSI u sequences so modern TUI agents (Claude Code, OpenCode, Neovim) distinguish newlines from submit. GPUI `EntityInputHandler` provides inline preedit composition for dead keys and CJK IMEs.
 
 Tab is forwarded to the focused shell through its PTY. Completion behavior comes from your shell and its plugins. When an application uses mouse reporting, hold **Shift** while selecting text to use the terminal's local selection behavior.
 

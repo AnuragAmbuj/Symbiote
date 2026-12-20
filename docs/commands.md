@@ -30,24 +30,47 @@ The explorer above loads `commands.json`, generated directly from `sym commands 
 | `sym list` | Print the workspace tree: spaces, tabs, panes, and agent attention badges. |
 | `sym session.snapshot` | Emit the workspace snapshot for scripts and automation. |
 | `sym pane.dump` | Read recent output from a pane's terminal buffer (`--format text\|json`). |
-| `sym pane.send` | Send raw text or commands to a pane's PTY. |
-| `sym pane.send_keys` | Send named keys or chords (e.g. `enter`, `ctrl-c`, `alt-x`, `tab`). |
+| `sym pane.search` | Search full scrollback and viewport text (`--query`, `--case_sensitive`, `--limit`, `--context`). |
+| `sym pane.send` | Send raw text or commands to a pane's PTY (broadcasts when `tab.sync_panes` is enabled). |
+| `sym pane.send_keys` | Send named keys or chords, including Kitty CSI u sequences (`shift-enter`, `ctrl-enter`, `shift-space`, `shift-backspace`). |
 | `sym pane.wait` | Block until pane output matches a regex pattern or timeout expires. |
-| `sym pane.split` | Split a pane `left`, `right`, `up`, or `down`. |
+| `sym pane.split` | Split a pane `left`, `right`, `up`, or `down` (supports `--cmd`, `--env`, `--remain_on_exit`). |
+| `sym pane.respawn` | Restart a pane's process in place (optionally with a new `--cmd`). |
+| `sym pane.break` / `pane.join` | Promote a split into its own tab or join a pane beside another target pane. |
+| `sym pane.broadcast` | Send text to multiple panes simultaneously (comma-separated ids or active tab panes). |
+| `sym pane.handoff` | Copy tail output (with optional `--prefix`) from one pane into another for cross-agent handoff. |
+| `sym pane.pipe` / `pane.unpipe` | Stream live PTY output from a pane to a file path, or stop streaming. |
+| `sym pane.monitor` | Configure `--activity` and `--silence_ms` monitoring on a pane. |
 | `sym pane.close` | Close a pane and stop its PTY. |
 
-## Workspaces, tabs, and groups
+## Workspaces, tabs, layouts, and recipes
 
 | Command | Purpose |
 | --- | --- |
-| `sym space.new` | Create a new space (optionally with an initial shell). |
+| `sym space.new` | Create a new space (supports `--cwd`, `--worktree <branch>`, `--shell false`). |
+| `sym space.up` | Reconstruct a space layout from a declarative `.symbiote.toml` recipe file. |
 | `sym space.rename` | Rename an existing space. |
-| `sym tab.new` | Create a tab inside a space (or attach to a tab group). |
+| `sym tab.new` | Create a tab inside a space (supports `--cwd`, `--group`, `--cmd`, `--env`, `--remain_on_exit`). |
 | `sym tab.close` | Close a tab and its panes. |
 | `sym tab.rename` | Set a persistent title on a tab. |
 | `sym tab.move` | Reorder or move a tab between spaces. |
+| `sym tab.layout` | Rearrange panes in a tab (`tiled`, `even-h`, `even-v`, `main-left`, `equalize`). |
+| `sym tab.rotate` | Rotate pane positions through the existing layout tree (`forward`/`backward`). |
+| `sym tab.sync_panes` | Toggle synchronized/broadcast typing across all panes in a tab. |
 | `sym tab_group.new` | Create a color-coded tab group (`blue`, `emerald`, `amber`, `rose`, `violet`, `cyan`, `#rrggbb`). |
 | `sym tab_group.color` | Change a tab group's accent color. |
+
+## Approval gates, buffers, popups, clients, and hooks
+
+| Command | Purpose |
+| --- | --- |
+| `sym approval.policy` | Enable or disable daemon-level approval gating (`--enabled true\|false`). |
+| `sym approval.list` | List pending policy-gated agent actions (`pane.send`, `pane.close`, `box.connect`). |
+| `sym approval.approve` / `approval.deny` | Approve (and execute) or deny a pending approval request by `--id`. |
+| `sym buffer.set` / `get` / `list` / `paste` / `delete` | Named human/agent snippet stack separate from the OS clipboard. |
+| `sym popup.open` / `popup.close` | Open or dismiss an ephemeral floating overlay without altering splits. |
+| `sym client.list` / `client.detach` | Audit or detach connected subscriber clients by id. |
+| `sym hook.add` / `list` / `remove` | Register shell hooks for `on-pane-exited`, `on-agent-needs-input`, and `on-pane-activity`. |
 
 ## Agents & MCP
 
