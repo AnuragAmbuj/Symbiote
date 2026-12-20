@@ -370,7 +370,7 @@ sym pane.handoff --from pane-1 --to pane-2 --lines 60</code></pre>
 
   <footer class="marketing-footer">
     <a class="brand" href="{{ '/' | relative_url }}"><img src="{{ '/assets/symbiote.svg' | relative_url }}" width="26" height="26" alt=""><span>Symbiote</span></a>
-    <span>v0.3.0 · Built by <a href="https://github.com/AnuragAmbuj" target="_blank" rel="noopener">Anurag Ambuj</a> &amp; <a href="https://chesster.in" target="_blank" rel="noopener">chesster.in</a> · MIT license.</span>
+    <span>v0.3.0 · Built by <a href="https://anuragambuj.com" target="_blank" rel="noopener">Anurag Ambuj</a> &amp; <a href="https://chesster.in" target="_blank" rel="noopener">chesster.in</a> · MIT license.</span>
     <a href="https://github.com/AnuragAmbuj/Symbiote" target="_blank" rel="noopener">GitHub ↗</a>
   </footer>
 </div>
