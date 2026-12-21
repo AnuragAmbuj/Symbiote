@@ -32,7 +32,17 @@
 
 ## Install
 
-Download [v0.3.0](https://github.com/AnuragAmbuj/Symbiote/releases/tag/v0.3.0) for **macOS** (Apple Silicon & Intel) or **Ubuntu** (`x86-64` & `ARM64`). See the [installation guide](docs/installation.md) for setup details and runtime libraries.
+**Homebrew (macOS & Linux):**
+
+```sh
+# macOS (Symbiote.app + sym & symd CLIs)
+brew install --cask anuragambuj/tap/symbiote
+
+# Linux (sym-ui, symd, & sym)
+brew install anuragambuj/tap/symbiote
+```
+
+Or download [v0.3.0](https://github.com/AnuragAmbuj/Symbiote/releases/tag/v0.3.0) directly for **macOS** (Apple Silicon & Intel) or **Ubuntu** (`x86-64` & `ARM64`). See the [installation guide](docs/installation.md) for setup details and runtime libraries.
 
 ## Quick Start
 
