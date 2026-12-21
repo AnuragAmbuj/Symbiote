@@ -22,6 +22,20 @@ uploaded to GitHub Releases manually; there is no automatic release workflow.
 
 Use the package matching both your operating system and processor. The app requires macOS 13 or newer. Linux builds target Ubuntu 22.04 and newer and require an X11 or Wayland desktop. Windows builds are not available yet: the daemon transport and PTY implementation use Unix-domain sockets.
 
+## Homebrew (macOS & Linux)
+
+Install via the [`AnuragAmbuj/homebrew-tap`](https://github.com/AnuragAmbuj/homebrew-tap) tap:
+
+```sh
+# macOS (Symbiote.app + sym and symd on PATH)
+brew install --cask anuragambuj/tap/symbiote
+
+# Linux (sym-ui, symd, and sym)
+brew install anuragambuj/tap/symbiote
+```
+
+On macOS, public bundles are currently unsigned and not notarized, so Gatekeeper may show a standard unidentified-developer warning on first launch. On Ubuntu/Debian, install the desktop runtime libraries listed below if launching `sym-ui`.
+
 ## macOS
 
 1. Download the matching `.zip` from the [releases page](https://github.com/AnuragAmbuj/Symbiote/releases) and unzip it.
