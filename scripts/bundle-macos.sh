@@ -43,6 +43,16 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
+CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
+CODESIGN_ARGS=(--force --sign "$CODESIGN_IDENTITY")
+if [[ "$CODESIGN_IDENTITY" != "-" ]]; then
+  CODESIGN_ARGS+=(--options runtime --timestamp)
+fi
+for bin in sym symd sym-ui; do
+  codesign "${CODESIGN_ARGS[@]}" "$APP_DIR/Contents/MacOS/$bin"
+done
+codesign "${CODESIGN_ARGS[@]}" "$APP_DIR"
+
 PROFILE_SUFFIX=""
 if [[ "$PROFILE" == "debug" ]]; then
   PROFILE_SUFFIX="-debug"
