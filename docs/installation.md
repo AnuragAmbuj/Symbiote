@@ -27,22 +27,32 @@ Use the package matching both your operating system and processor. The app requi
 Install via the [`AnuragAmbuj/homebrew-tap`](https://github.com/AnuragAmbuj/homebrew-tap) tap:
 
 ```sh
-# macOS (Symbiote.app + sym and symd on PATH)
-brew install --cask anuragambuj/tap/symbiote
+# macOS (Symbiote.app + sym and symd on PATH; app is not Apple-notarised)
+brew install --cask --no-quarantine anuragambuj/tap/symbiote
 
 # Linux (sym-ui, symd, and sym)
 brew install anuragambuj/tap/symbiote
 ```
 
-On macOS, public bundles are currently unsigned and not notarized, so Gatekeeper may show a standard unidentified-developer warning on first launch. On Ubuntu/Debian, install the desktop runtime libraries listed below if launching `sym-ui`.
+On macOS, public bundles are ad-hoc signed and **not notarised by Apple**. Passing `--no-quarantine` avoids the Gatekeeper block on first launch; if you install without it, either approve Symbiote once under **System Settings → Privacy & Security → Open Anyway** or run:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/Symbiote.app
+```
+
+On Ubuntu/Debian, install the desktop runtime libraries listed below if launching `sym-ui`.
 
 ## macOS
 
 1. Download the matching `.zip` from the [releases page](https://github.com/AnuragAmbuj/Symbiote/releases) and unzip it.
 2. Move `Symbiote.app` into `/Applications` or another trusted app folder.
-3. Open Symbiote from Finder or Spotlight.
+3. Because the app is **not notarised by Apple**, clear macOS's quarantine flag before launching (or open it once and approve it in **System Settings → Privacy & Security → Open Anyway**):
+   ```sh
+   xattr -dr com.apple.quarantine /Applications/Symbiote.app
+   ```
+4. Open Symbiote from Finder or Spotlight.
 
-The public macOS bundles are currently unsigned and not notarized. macOS may show its standard unidentified-developer warning. The release does not install a signing certificate or bypass Gatekeeper; review the source and release before deciding whether to allow the app to open. The zip contains `Symbiote.app` with `sym-ui`, `symd`, and `sym` in `Contents/MacOS`.
+The public macOS bundles are ad-hoc signed and not notarised. The release does not install a signing certificate or silently bypass Gatekeeper; review the source and release before deciding whether to allow the app to open. The zip contains `Symbiote.app` with `sym-ui`, `symd`, and `sym` in `Contents/MacOS`.
 
 ## Ubuntu
 
