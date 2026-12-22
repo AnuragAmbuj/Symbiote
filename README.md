@@ -34,12 +34,20 @@
 
 **Homebrew (macOS & Linux):**
 
+> **Note (macOS):** Symbiote is ad-hoc signed and **not notarised by Apple**. Pass `--no-quarantine` to avoid Gatekeeper blocking first launch, or approve it once under **System Settings → Privacy & Security → Open Anyway**.
+
 ```sh
 # macOS (Symbiote.app + sym & symd CLIs)
-brew install --cask anuragambuj/tap/symbiote
+brew install --cask --no-quarantine anuragambuj/tap/symbiote
 
 # Linux (sym-ui, symd, & sym)
 brew install anuragambuj/tap/symbiote
+```
+
+If you already installed without `--no-quarantine` (or via the `.zip` download), clear the quarantine attribute with:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/Symbiote.app
 ```
 
 Or download [v0.3.0](https://github.com/AnuragAmbuj/Symbiote/releases/tag/v0.3.0) directly for **macOS** (Apple Silicon & Intel) or **Ubuntu** (`x86-64` & `ARM64`). See the [installation guide](docs/installation.md) for setup details and runtime libraries.
