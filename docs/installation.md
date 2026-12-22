@@ -28,17 +28,13 @@ Install via the [`AnuragAmbuj/homebrew-tap`](https://github.com/AnuragAmbuj/home
 
 ```sh
 # macOS (Symbiote.app + sym and symd on PATH; app is not Apple-notarised)
-brew install --cask --no-quarantine anuragambuj/tap/symbiote
+brew install --cask anuragambuj/tap/symbiote
 
 # Linux (sym-ui, symd, and sym)
 brew install anuragambuj/tap/symbiote
 ```
 
-On macOS, public bundles are ad-hoc signed and **not notarised by Apple**. Passing `--no-quarantine` avoids the Gatekeeper block on first launch; if you install without it, either approve Symbiote once under **System Settings → Privacy & Security → Open Anyway** or run:
-
-```sh
-xattr -dr com.apple.quarantine /Applications/Symbiote.app
-```
+On macOS, public bundles are ad-hoc signed and **not notarised by Apple**. On first launch, approve Symbiote once under **System Settings → Privacy & Security → Open Anyway**.
 
 On Ubuntu/Debian, install the desktop runtime libraries listed below if launching `sym-ui`.
 
