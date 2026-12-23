@@ -3023,6 +3023,7 @@ fn agent_color(pane: &PaneSnapshot, theme: &Theme) -> u32 {
 
 /// The colour of a working pane's border glow, keyed to the agent running in
 /// it so different agents read apart at a glance.
+#[cfg_attr(not(test), allow(dead_code))]
 fn agent_accent_color(pane: &PaneSnapshot, theme: &Theme) -> u32 {
     let haystack = format!(
         "{} {} {}",
@@ -3982,9 +3983,7 @@ impl Shell {
                     .find(|pane| agent_brand_icon(pane).is_some())
             });
         let tab_icon = agent_pane.and_then(agent_brand_icon).unwrap_or(TERMINAL);
-        let tab_icon_color = agent_pane
-            .map(|pane| agent_accent_color(pane, theme))
-            .unwrap_or(if active { p.accent } else { p.dim });
+        let tab_icon_color = if active { p.foreground } else { p.dim };
 
         let drag_payload = DraggedTab {
             space_id: space.id.clone(),
@@ -4209,12 +4208,7 @@ impl Shell {
                     AgentKind::Antigravity => AGENT_ANTIGRAVITY,
                     AgentKind::Other => TERMINAL,
                 };
-                let agent_color = match session.agent {
-                    AgentKind::ClaudeCode => 0xd97757,
-                    AgentKind::OpenCode => 0x60a5fa,
-                    AgentKind::Antigravity => 0x34d399,
-                    AgentKind::Other => p.muted,
-                };
+                let agent_color = p.muted;
                 let age = format_relative_age(now_ms, session.updated_at_ms);
                 let dir_label = session
                     .cwd
@@ -4689,7 +4683,7 @@ impl Shell {
                 continue;
             }
 
-            let avatar_fill = space_avatar_color(idx);
+            let _ = space_avatar_color(idx);
             let avatar = space_avatar_char(&space.name);
             let mut row = div()
                 .id(SharedString::from(format!("space-{}", space.id.0)))
@@ -4789,13 +4783,15 @@ impl Shell {
                         .h(px(18.0))
                         .flex_shrink_0()
                         .rounded(px(5.0))
-                        .bg(rgb(avatar_fill))
+                        .bg(rgb(p.raised))
+                        .border_1()
+                        .border_color(rgb(p.border))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px(10.5))
-                        .font_weight(gpui_kit::FontWeight::BOLD)
-                        .text_color(rgb(0xffffff))
+                        .text_size(px(10.0))
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .text_color(rgb(if active { p.foreground } else { p.muted }))
                         .child(shared(avatar)),
                 )
                 .child(
@@ -4851,9 +4847,11 @@ impl Shell {
                     div()
                         .px(px(5.0))
                         .rounded(px(99.0))
-                        .bg(hsla_u32(p.blocked, 0.16))
-                        .text_size(px(10.5))
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .bg(hsla_u32(p.raised, 1.0))
+                        .border_1()
+                        .border_color(hsla_u32(p.blocked, 0.35))
+                        .text_size(px(10.0))
+                        .font_weight(gpui_kit::FontWeight::MEDIUM)
                         .text_color(rgb(p.blocked))
                         .child(shared(format!("{waiting}"))),
                 );
@@ -4937,7 +4935,9 @@ impl Shell {
                                         .px(px(5.0))
                                         .py(px(0.5))
                                         .rounded(px(4.0))
-                                        .bg(hsla_u32(p.blocked, 0.2))
+                                        .bg(hsla_u32(p.raised, 1.0))
+                                        .border_1()
+                                        .border_color(hsla_u32(p.blocked, 0.30))
                                         .text_size(px(9.5))
                                         .text_color(rgb(p.blocked))
                                         .child(shared("Needs")),
@@ -4949,19 +4949,19 @@ impl Shell {
                                         .px(px(5.0))
                                         .py(px(0.5))
                                         .rounded(px(4.0))
-                                        .bg(hsla_u32(p.accent, 0.18))
+                                        .bg(hsla_u32(p.raised, 1.0))
                                         .text_size(px(9.5))
-                                        .text_color(rgb(p.accent))
+                                        .text_color(rgb(p.muted))
                                         .child(shared("Done")),
                                 )
                             })
                             .when(!tab_needs && !tab_done && tab_working, |r| {
                                 r.child(
                                     div()
-                                        .w(px(6.0))
-                                        .h(px(6.0))
+                                        .w(px(5.0))
+                                        .h(px(5.0))
                                         .rounded_full()
-                                        .bg(rgb(p.working)),
+                                        .bg(hsla_u32(p.accent, 0.75)),
                                 )
                             }),
                     );
@@ -5096,10 +5096,10 @@ impl Shell {
                 let (bucket, bucket_color) = if self.agents_by_priority {
                     match pane.agent {
                         AgentState::NeedsInput | AgentState::Failed => {
-                            ("Needs you".to_string(), p.blocked)
+                            ("Needs you".to_string(), p.dim)
                         }
-                        AgentState::Done => ("Done".to_string(), p.done),
-                        AgentState::Working => ("Working".to_string(), p.working),
+                        AgentState::Done => ("Done".to_string(), p.dim),
+                        AgentState::Working => ("Working".to_string(), p.dim),
                         AgentState::Idle => ("Idle".to_string(), p.dim),
                     }
                 } else {
@@ -5125,10 +5125,11 @@ impl Shell {
                 }
 
                 let is_focus = self.ui_pane.as_ref() == Some(&pane.id);
-                let dot_color = if pane.agent == AgentState::Working {
-                    agent_accent_color(pane, theme)
-                } else {
-                    agent_color(pane, theme)
+                let dot_color = match pane.agent {
+                    AgentState::Working => p.accent,
+                    AgentState::NeedsInput | AgentState::Failed => p.blocked,
+                    AgentState::Done => p.muted,
+                    AgentState::Idle => p.dim,
                 };
                 let pid = pane.id.clone();
                 let icon_bytes = agent_icon_bytes(pane).unwrap_or(TERMINAL);
@@ -5174,8 +5175,7 @@ impl Shell {
                             hsla_u32(p.chrome, 0.0)
                         })
                         .when(pane.agent == AgentState::Working, |card| {
-                            let glow = agent_accent_color(pane, theme);
-                            working_neon_border(card, self.progress_phase, glow, 8.0)
+                            working_neon_border(card, self.progress_phase, p.accent, 8.0)
                         })
                         .hover(|s| s.bg(rgb(p.hover)))
                         .cursor_pointer()
@@ -5417,10 +5417,10 @@ impl Shell {
                     .when(boxes_fixed, |el| el.flex_1().min_h_0().overflow_y_scroll());
                 for bx in &self.snapshot.boxes {
                     let dot_color = match bx.status {
-                        sym_protocol::RemoteBoxStatus::Connected => 0x22c55e,
-                        sym_protocol::RemoteBoxStatus::Connecting => 0xf59e0b,
+                        sym_protocol::RemoteBoxStatus::Connected => p.accent,
+                        sym_protocol::RemoteBoxStatus::Connecting => p.muted,
                         sym_protocol::RemoteBoxStatus::Disconnected => p.dim,
-                        sym_protocol::RemoteBoxStatus::Error => 0xef4444,
+                        sym_protocol::RemoteBoxStatus::Error => p.blocked,
                     };
                     let box_id_click = bx.id.clone();
                     let box_id_ctx = bx.id.clone();
@@ -6357,7 +6357,7 @@ impl Shell {
             .rounded(px(8.0))
             .border_1()
             .border_color(if focused {
-                hsla_u32(p.accent, 0.34)
+                hsla_u32(mix_u32(p.border, p.foreground, 0.14), 1.0)
             } else {
                 hsla_u32(p.border, 0.65)
             })
@@ -6382,9 +6382,9 @@ impl Shell {
             })
             .when(!multi_pane && pane.agent != AgentState::Idle, |card| {
                 let (state_label, state_color) = match pane.agent {
-                    AgentState::Working => ("Working", agent_accent_color(pane, theme)),
+                    AgentState::Working => ("Working", p.foreground),
                     AgentState::NeedsInput => ("Needs you", p.blocked),
-                    AgentState::Done => ("Done", p.done),
+                    AgentState::Done => ("Done", p.muted),
                     AgentState::Failed => ("Failed", p.blocked),
                     AgentState::Idle => ("Idle", p.dim),
                 };
@@ -6442,7 +6442,7 @@ impl Shell {
                                 .when(pane.agent == AgentState::Working, |row| {
                                     row.child(render_working_progress_indicator(
                                         self.progress_phase,
-                                        agent_accent_color(pane, theme),
+                                        p.accent,
                                     ))
                                 }),
                         ),
@@ -8476,7 +8476,7 @@ impl Shell {
                             .w(px(6.0))
                             .h(px(6.0))
                             .rounded_full()
-                            .bg(rgb(if self.connected { p.done } else { p.blocked })),
+                            .bg(rgb(if self.connected { p.accent } else { p.blocked })),
                     )
                     .child(shared(format!(
                         "{pane_count} {}",
@@ -8606,7 +8606,7 @@ impl Shell {
                             div()
                                 .max_w(px(280.0))
                                 .truncate()
-                                .text_color(rgb(p.working))
+                                .text_color(rgb(p.muted))
                                 .child(shared(label)),
                         )
                     }),
