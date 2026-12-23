@@ -133,6 +133,31 @@
     select(initiallySelected < 0 ? 0 : initiallySelected);
   });
 
+  /* Split accordion (Paneflow-style feature switcher) ---------------- */
+  $$("[data-accordion]").forEach(function (group) {
+    var items = $$(".pf-acc-item", group);
+    var panels = $$(".pf-acc-preview-panel", group);
+    if (!items.length) return;
+    function activate(idx) {
+      items.forEach(function (item, i) {
+        var open = i === idx;
+        item.classList.toggle("is-open", open);
+        var btn = item.querySelector("button");
+        if (btn) btn.setAttribute("aria-expanded", String(open));
+      });
+      panels.forEach(function (panel, i) {
+        panel.hidden = i !== idx;
+      });
+    }
+    items.forEach(function (item, idx) {
+      var btn = item.querySelector("button");
+      if (btn) {
+        btn.addEventListener("click", function () { activate(idx); });
+      }
+    });
+    activate(0);
+  });
+
   /* Doc page TOC, anchor links & prev/next pagination ---------------- */
   if (body && body.classList.contains("page-doc")) {
     var content = $("#main");
