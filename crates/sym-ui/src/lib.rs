@@ -5826,6 +5826,81 @@ impl Shell {
             .border_color(rgb(p.border))
             .child(brand)
             .child(sections)
+            .when(!collapsed, |el| {
+                let review_open = self.changes_dock.open;
+                el.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(4.0))
+                        .px(px(8.0))
+                        .py(px(6.0))
+                        .border_t_1()
+                        .border_color(rgb(p.border))
+                        .child(
+                            div()
+                                .id("sidebar-pill-agents")
+                                .flex_1()
+                                .py(px(4.0))
+                                .rounded(px(6.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .bg(if !review_open {
+                                    hsla_u32(p.raised, 1.0)
+                                } else {
+                                    hsla_u32(p.chrome, 0.0)
+                                })
+                                .text_size(px(11.0))
+                                .text_color(rgb(if !review_open {
+                                    p.foreground
+                                } else {
+                                    p.muted
+                                }))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(rgb(p.hover)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.changes_dock.open = false;
+                                    cx.notify();
+                                }))
+                                .child(shared("Agents")),
+                        )
+                        .child(
+                            div()
+                                .id("sidebar-pill-review")
+                                .flex_1()
+                                .py(px(4.0))
+                                .rounded(px(6.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .bg(if review_open {
+                                    hsla_u32(p.raised, 1.0)
+                                } else {
+                                    hsla_u32(p.chrome, 0.0)
+                                })
+                                .text_size(px(11.0))
+                                .text_color(rgb(if review_open {
+                                    p.accent
+                                } else {
+                                    p.muted
+                                }))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(rgb(p.hover)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let cwd = this
+                                        .ui_pane
+                                        .as_ref()
+                                        .and_then(|pid| this.snapshot.find_pane(pid))
+                                        .and_then(|(_, _, p)| p.cwd.clone());
+                                    this.changes_dock.toggle(cwd.as_deref());
+                                    cx.notify();
+                                }))
+                                .child(shared("Review")),
+                        ),
+                )
+            })
             .child(footer)
     }
 
@@ -6280,12 +6355,11 @@ impl Shell {
             .min_w_0()
             .min_h_0()
             .rounded(px(8.0))
-            .when(focused, |d| d.border_2())
-            .when(!focused, |d| d.border_1())
+            .border_1()
             .border_color(if focused {
-                hsla_u32(p.accent, 0.90)
+                hsla_u32(p.accent, 0.34)
             } else {
-                hsla_u32(p.border, 0.80)
+                hsla_u32(p.border, 0.65)
             })
             .overflow_hidden()
             .bg(hsla_u32(p.term_bg, 0.0))
