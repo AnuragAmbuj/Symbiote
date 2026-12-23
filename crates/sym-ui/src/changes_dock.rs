@@ -62,6 +62,9 @@ pub struct ChangesDockState {
     pub tree_files: Vec<String>,
     pub selected_tree_file: Option<String>,
     pub preview_lines: Vec<String>,
+    pub open_files: Vec<String>,
+    pub tree_filter: String,
+    pub filter_focused: bool,
     pub total_added: usize,
     pub total_deleted: usize,
     pub error: Option<String>,
@@ -71,8 +74,115 @@ impl ChangesDockState {
     /// Switch active tab (`Changes` vs `Files`).
     pub fn set_tab(&mut self, tab: DockTab, cwd: Option<&str>) {
         self.tab = tab;
+        self.filter_focused = false;
         if tab == DockTab::Files && self.tree_files.is_empty() {
             self.load_tree(cwd);
+        }
+    }
+
+    /// Return the currently displayed relative path for the active tab.
+    pub fn active_path(&self) -> Option<&str> {
+        match self.tab {
+            DockTab::Changes => self.selected_file.as_deref(),
+            DockTab::Files => self.selected_tree_file.as_deref(),
+        }
+    }
+
+    /// Return tree files matching `tree_filter` (case-insensitive substring).
+    pub fn filtered_tree_files(&self) -> Vec<&String> {
+        let q = self.tree_filter.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return self.tree_files.iter().collect();
+        }
+        self.tree_files
+            .iter()
+            .filter(|rel| rel.to_ascii_lowercase().contains(&q))
+            .collect()
+    }
+
+    /// Look up the Git status marker (`M`/`A`/`D`/`R`/`?`) for a tree path.
+    pub fn git_status_for(&self, rel: &str) -> Option<char> {
+        self.files
+            .iter()
+            .find(|f| f.path == rel)
+            .map(|f| f.status)
+    }
+
+    /// Handle a keystroke when the `Files` tree filter input is focused.
+    pub fn handle_filter_key(&mut self, key: &str, key_char: Option<&str>, cmd: bool) -> bool {
+        if !self.open || !self.filter_focused || self.tab != DockTab::Files {
+            return false;
+        }
+        if cmd {
+            return false;
+        }
+        match key {
+            "escape" => {
+                if self.tree_filter.is_empty() {
+                    self.filter_focused = false;
+                } else {
+                    self.tree_filter.clear();
+                }
+                true
+            }
+            "enter" => {
+                if let Some(first) = self.filtered_tree_files().first().map(|s| (*s).clone()) {
+                    self.open_tree_file(first);
+                }
+                self.filter_focused = false;
+                true
+            }
+            "backspace" => {
+                self.tree_filter.pop();
+                true
+            }
+            _ => {
+                if let Some(ch) = key_char.filter(|s| !s.is_empty() && !s.chars().any(char::is_control)) {
+                    self.tree_filter.push_str(ch);
+                    true
+                } else if key.len() == 1 {
+                    self.tree_filter.push_str(key);
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    }
+
+    /// Push a path into the multi-file tabs strip if not already open.
+    fn record_open_file(&mut self, rel: &str) {
+        if !self.open_files.iter().any(|p| p == rel) {
+            self.open_files.push(rel.to_string());
+        }
+    }
+
+    /// Close a file tab from the multi-file tab strip.
+    pub fn close_open_file(&mut self, rel: &str) {
+        let Some(idx) = self.open_files.iter().position(|p| p == rel) else {
+            return;
+        };
+        self.open_files.remove(idx);
+        let next = self
+            .open_files
+            .get(idx.saturating_sub(1))
+            .cloned();
+        if self.selected_tree_file.as_deref() == Some(rel) {
+            if let Some(path) = next.clone() {
+                self.open_tree_file(path);
+            } else {
+                self.selected_tree_file = None;
+                self.preview_lines.clear();
+            }
+        }
+        if self.selected_file.as_deref() == Some(rel) {
+            if let Some(path) = next.filter(|p| self.files.iter().any(|f| &f.path == p)) {
+                self.selected_file = Some(path);
+                self.load_selected_diff();
+            } else {
+                self.selected_file = self.files.first().map(|f| f.path.clone());
+                self.load_selected_diff();
+            }
         }
     }
 
@@ -100,6 +210,7 @@ impl ChangesDockState {
     /// Preview a read-only file from the `Files` tab.
     pub fn open_tree_file(&mut self, rel: String) {
         self.preview_lines.clear();
+        self.filter_focused = false;
         let Some(dir) = self.cwd.as_deref() else {
             return;
         };
@@ -113,6 +224,7 @@ impl ChangesDockState {
         } else {
             self.preview_lines.push("(binary or unreadable file)".into());
         }
+        self.record_open_file(&rel);
         self.selected_tree_file = Some(rel);
     }
     /// Toggle visibility and refresh when opening against `cwd`.
@@ -179,6 +291,8 @@ impl ChangesDockState {
 
     /// Select a changed file and load its unified diff.
     pub fn select_file(&mut self, path: String) {
+        self.filter_focused = false;
+        self.record_open_file(&path);
         if self.selected_file.as_deref() == Some(path.as_str()) {
             return;
         }
@@ -352,6 +466,9 @@ pub fn render_changes_dock<V: 'static>(
     on_select: impl Fn(&mut V, String) + 'static + Clone,
     on_tab: impl Fn(&mut V, DockTab) + 'static + Clone,
     on_open_tree_file: impl Fn(&mut V, String) + 'static + Clone,
+    on_close_open_file: impl Fn(&mut V, String) + 'static + Clone,
+    on_focus_filter: impl Fn(&mut V) + 'static + Clone,
+    on_clear_filter: impl Fn(&mut V) + 'static + Clone,
     on_refresh: impl Fn(&mut V) + 'static,
     on_close: impl Fn(&mut V) + 'static,
 ) -> gpui_kit::AnyElement {
@@ -667,38 +784,117 @@ pub fn render_changes_dock<V: 'static>(
         }
     }
 
-    let (list_el, body_el) = if active_tab == DockTab::Files {
+    let (list_el, body_el, line_count, minimap_bars) = if active_tab == DockTab::Files {
+        let filtered = state.filtered_tree_files();
+        let filter_active = state.filter_focused;
+        let filter_text = state.tree_filter.clone();
+        let on_focus = on_focus_filter.clone();
+        let on_clear = on_clear_filter.clone();
+        let filter_bar = div()
+            .id("dock-tree-filter")
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(6.0))
+            .mx(px(6.0))
+            .mt(px(6.0))
+            .px(px(8.0))
+            .py(px(4.0))
+            .rounded(px(6.0))
+            .bg(rgb(p.term_bg))
+            .border_1()
+            .border_color(if filter_active {
+                hsla_u32(p.accent, 0.55)
+            } else {
+                hsla_u32(p.border, 0.7)
+            })
+            .cursor_text()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                on_focus(this);
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(11.0))
+                    .text_color(rgb(if filter_text.is_empty() {
+                        p.dim
+                    } else {
+                        p.foreground
+                    }))
+                    .child(shared(if filter_text.is_empty() {
+                        "Filter files…".to_string()
+                    } else {
+                        filter_text.clone()
+                    })),
+            )
+            .when(!filter_text.is_empty(), |el| {
+                el.child(
+                    div()
+                        .id("dock-tree-filter-clear")
+                        .px(px(3.0))
+                        .rounded(px(4.0))
+                        .text_size(px(10.5))
+                        .text_color(rgb(p.dim))
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(rgb(p.foreground)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            on_clear(this);
+                            cx.notify();
+                        }))
+                        .child(shared("×")),
+                )
+            });
+
         let mut tree_list = div()
             .id("dock-tree-list")
             .flex()
             .flex_col()
             .gap(px(1.0))
             .p(px(6.0))
-            .max_h(px(210.0))
+            .max_h(px(195.0))
             .flex_shrink_0()
             .overflow_y_scroll()
             .border_b_1()
-            .border_color(rgb(p.border));
+            .border_color(rgb(p.border))
+            .child(filter_bar);
 
-        if state.tree_files.is_empty() {
+        if filtered.is_empty() {
             tree_list = tree_list.child(
                 div()
                     .p(px(8.0))
                     .text_size(px(11.5))
                     .text_color(rgb(p.dim))
-                    .child(shared("No files found.")),
+                    .child(shared(if state.tree_files.is_empty() {
+                        "No files found."
+                    } else {
+                        "No files match filter."
+                    })),
             );
         } else {
-            for rel in &state.tree_files {
+            for rel in filtered {
                 let is_sel = selected_tree.as_deref() == Some(rel.as_str());
                 let rel_click = rel.clone();
                 let on_open = on_open_tree_file.clone();
+                let git_badge = state.git_status_for(rel);
+                let badge_color = match git_badge {
+                    Some('A') => 0x6bbf8a,
+                    Some('D') => 0xc97b7b,
+                    Some('?') => p.muted,
+                    Some(_) => p.accent,
+                    None => p.dim,
+                };
                 tree_list = tree_list.child(
                     div()
                         .id(SharedString::from(format!("tree-file-{rel}")))
                         .flex()
                         .flex_row()
                         .items_center()
+                        .gap(px(6.0))
                         .px(px(8.0))
                         .py(px(3.5))
                         .rounded(px(6.0))
@@ -721,7 +917,17 @@ pub fn render_changes_dock<V: 'static>(
                                 .text_size(px(11.0))
                                 .text_color(rgb(if is_sel { p.foreground } else { p.muted }))
                                 .child(shared(rel.clone())),
-                        ),
+                        )
+                        .when_some(git_badge, |r, ch| {
+                            r.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(10.0))
+                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(badge_color))
+                                    .child(shared(ch.to_string())),
+                            )
+                        }),
                 );
             }
         }
@@ -776,10 +982,188 @@ pub fn render_changes_dock<V: 'static>(
             }
         }
 
-        (tree_list, preview)
+        let bars: Vec<(u32, f32)> = state
+            .preview_lines
+            .iter()
+            .take(80)
+            .map(|l| {
+                let density = (l.trim().len() as f32 / 60.0).clamp(0.12, 1.0);
+                (hsla_u32_rgb_fallback(p.dim, l.trim().is_empty()), density)
+            })
+            .collect();
+        (tree_list, preview, state.preview_lines.len(), bars)
     } else {
-        (file_list, diff_view)
+        let bars: Vec<(u32, f32)> = state
+            .diff_lines
+            .iter()
+            .take(80)
+            .map(|l| match l.kind {
+                DiffLineKind::Add => (0x4ade80, 0.9),
+                DiffLineKind::Del => (0xf87171, 0.9),
+                DiffLineKind::Hunk => (p.accent, 0.7),
+                DiffLineKind::Meta => (p.dim, 0.4),
+                DiffLineKind::Context => (p.dim, 0.25),
+            })
+            .collect();
+        (file_list, diff_view, state.diff_lines.len(), bars)
     };
+
+    // Multi-file tabs strip (shown when at least one file has been opened).
+    let active_rel = state.active_path().map(str::to_string);
+    let open_tabs_strip = if !state.open_files.is_empty() {
+        let mut strip = div()
+            .id("dock-open-tabs")
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(2.0))
+            .px(px(6.0))
+            .h(px(28.0))
+            .flex_shrink_0()
+            .overflow_x_scroll()
+            .border_b_1()
+            .border_color(rgb(p.border))
+            .bg(rgb(p.chrome));
+        for rel in &state.open_files {
+            let is_active = active_rel.as_deref() == Some(rel.as_str());
+            let name = Path::new(rel)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(rel)
+                .to_string();
+            let rel_sel = rel.clone();
+            let rel_close = rel.clone();
+            let on_pick = on_open_tree_file.clone();
+            let on_sel_chg = on_select.clone();
+            let on_x = on_close_open_file.clone();
+            let is_in_changes = state.files.iter().any(|f| &f.path == rel);
+            strip = strip.child(
+                div()
+                    .id(SharedString::from(format!("dock-open-tab-{rel}")))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.0))
+                    .flex_shrink_0()
+                    .px(px(7.0))
+                    .py(px(2.5))
+                    .rounded(px(5.0))
+                    .bg(if is_active {
+                        hsla_u32(p.raised, 1.0)
+                    } else {
+                        hsla_u32(p.chrome, 0.0)
+                    })
+                    .text_size(px(10.5))
+                    .text_color(rgb(if is_active { p.foreground } else { p.muted }))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(p.hover)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if is_in_changes {
+                            on_sel_chg(this, rel_sel.clone());
+                        } else {
+                            on_pick(this, rel_sel.clone());
+                        }
+                        cx.notify();
+                    }))
+                    .child(shared(name))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("dock-open-tab-close-{rel}")))
+                            .px(px(2.0))
+                            .text_color(rgb(p.dim))
+                            .hover(|s| s.text_color(rgb(p.foreground)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                on_x(this, rel_close.clone());
+                                cx.notify();
+                            }))
+                            .child(shared("×")),
+                    ),
+            );
+        }
+        Some(strip)
+    } else {
+        None
+    };
+
+    // Breadcrumb strip for active file.
+    let breadcrumb = active_rel.as_deref().map(|rel| {
+        let repo_name = state
+            .cwd
+            .as_deref()
+            .and_then(|d| Path::new(d).file_name())
+            .and_then(|n| n.to_str())
+            .unwrap_or("workspace");
+        let mut crumb = format!("{repo_name} › {}", rel.replace('/', " › "));
+        if crumb.len() > 48 {
+            crumb = rel.replace('/', " › ");
+        }
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .h(px(24.0))
+            .px(px(10.0))
+            .flex_shrink_0()
+            .border_b_1()
+            .border_color(hsla_u32(p.border, 0.7))
+            .bg(rgb(p.term_bg))
+            .text_size(px(10.5))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(rgb(p.dim))
+                    .child(shared(crumb)),
+            )
+            .when(line_count > 0, |el| {
+                el.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_color(rgb(p.dim))
+                        .child(shared(format!("{line_count} ln"))),
+                )
+            })
+    });
+
+    // Thin right-hand code minimap strip.
+    let minimap = (!minimap_bars.is_empty()).then(|| {
+        let mut strip = div()
+            .w(px(28.0))
+            .h_full()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .px(px(4.0))
+            .py(px(6.0))
+            .bg(rgb(p.term_bg))
+            .border_l_1()
+            .border_color(hsla_u32(p.border, 0.5));
+        for (color, density) in minimap_bars {
+            let bar_w = (density * 20.0).max(2.0);
+            strip = strip.child(
+                div()
+                    .w(px(bar_w))
+                    .h(px(2.0))
+                    .rounded(px(1.0))
+                    .bg(hsla_u32(color, 0.55)),
+            );
+        }
+        strip
+    });
+
+    let body_with_map = div()
+        .flex()
+        .flex_row()
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .child(body_el)
+        .children(minimap);
 
     div()
         .id("changes-dock")
@@ -795,8 +1179,14 @@ pub fn render_changes_dock<V: 'static>(
         .overflow_hidden()
         .child(header)
         .child(list_el)
-        .child(body_el)
+        .children(open_tabs_strip)
+        .children(breadcrumb)
+        .child(body_with_map)
         .into_any_element()
+}
+
+fn hsla_u32_rgb_fallback(color: u32, empty: bool) -> u32 {
+    if empty { 0x000000 } else { color }
 }
 
 #[cfg(test)]
@@ -827,5 +1217,46 @@ mod tests {
         assert_eq!(lines[2].kind, DiffLineKind::Del);
         assert_eq!(lines[3].kind, DiffLineKind::Add);
         assert_eq!(lines[4].kind, DiffLineKind::Context);
+    }
+
+    #[test]
+    fn filter_tree_and_git_status_badge_work() {
+        let mut dock = ChangesDockState::default();
+        dock.open = true;
+        dock.tab = DockTab::Files;
+        dock.tree_files = vec![
+            "crates/sym-ui/src/lib.rs".into(),
+            "crates/sym-ui/src/changes_dock.rs".into(),
+            "README.md".into(),
+        ];
+        dock.files.push(ChangedFile {
+            path: "crates/sym-ui/src/lib.rs".into(),
+            status: 'M',
+            added: 5,
+            deleted: 2,
+        });
+        assert_eq!(dock.git_status_for("crates/sym-ui/src/lib.rs"), Some('M'));
+        assert_eq!(dock.git_status_for("README.md"), None);
+        dock.filter_focused = true;
+        assert!(dock.handle_filter_key("d", Some("d"), false));
+        assert!(dock.handle_filter_key("o", Some("o"), false));
+        assert!(dock.handle_filter_key("c", Some("c"), false));
+        assert_eq!(dock.filtered_tree_files().len(), 1);
+        assert_eq!(
+            dock.filtered_tree_files()[0],
+            "crates/sym-ui/src/changes_dock.rs"
+        );
+    }
+
+    #[test]
+    fn open_files_tracks_and_closes_tabs() {
+        let mut dock = ChangesDockState::default();
+        dock.record_open_file("src/a.rs");
+        dock.record_open_file("src/b.rs");
+        dock.record_open_file("src/a.rs");
+        assert_eq!(dock.open_files, vec!["src/a.rs", "src/b.rs"]);
+        dock.selected_tree_file = Some("src/b.rs".into());
+        dock.close_open_file("src/b.rs");
+        assert_eq!(dock.open_files, vec!["src/a.rs"]);
     }
 }

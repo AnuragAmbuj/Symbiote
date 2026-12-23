@@ -4907,6 +4907,8 @@ impl Shell {
                     let tab_done = tab.panes.iter().any(|p| p.agent == AgentState::Done);
                     let tab_needs = tab.panes.iter().any(|p| p.agent == AgentState::NeedsInput);
                     let tab_working = tab.panes.iter().any(|p| p.agent == AgentState::Working);
+                    let tab_added: usize = tab.panes.iter().map(|p| p.git_added).sum();
+                    let tab_deleted: usize = tab.panes.iter().map(|p| p.git_deleted).sum();
                     let tab_branch = tab
                         .panes
                         .iter()
@@ -4948,6 +4950,32 @@ impl Shell {
                                     .text_color(rgb(if tab_active { p.foreground } else { p.muted }))
                                     .child(shared(tab_label)),
                             )
+                            .when(tab_added > 0 || tab_deleted > 0, |r| {
+                                r.child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(3.0))
+                                        .flex_shrink_0()
+                                        .when(tab_added > 0, |d| {
+                                            d.child(
+                                                div()
+                                                    .text_size(px(9.5))
+                                                    .text_color(rgb(0x6bbf8a))
+                                                    .child(shared(format!("+{tab_added}"))),
+                                            )
+                                        })
+                                        .when(tab_deleted > 0, |d| {
+                                            d.child(
+                                                div()
+                                                    .text_size(px(9.5))
+                                                    .text_color(rgb(0xc97b7b))
+                                                    .child(shared(format!("-{tab_deleted}"))),
+                                            )
+                                        }),
+                                )
+                            })
                             .when(tab_needs, |r| {
                                 r.child(
                                     div()
@@ -6448,9 +6476,21 @@ impl Shell {
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .truncate()
-                                        .text_color(rgb(p.muted))
-                                        .child(shared(detail)),
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .max_w_full()
+                                                .truncate()
+                                                .px(px(7.0))
+                                                .py(px(1.5))
+                                                .rounded(px(5.0))
+                                                .bg(hsla_u32(p.raised, 0.85))
+                                                .text_size(px(11.0))
+                                                .text_color(rgb(p.muted))
+                                                .child(shared(detail)),
+                                        ),
                                 )
                                 .when(pane.agent == AgentState::Working, |row| {
                                     row.child(render_working_progress_indicator(
@@ -9144,6 +9184,14 @@ impl Render for Shell {
                     cx.notify();
                     return;
                 }
+                if this.changes_dock.handle_filter_key(
+                    event.keystroke.key.as_str(),
+                    event.keystroke.key_char.as_deref(),
+                    event.keystroke.modifiers.platform || event.keystroke.modifiers.control,
+                ) {
+                    cx.notify();
+                    return;
+                }
                 let settings_key = this.settings.handle_key(event);
                 if settings_key.consumed {
                     if let Some(action) = settings_key.action {
@@ -9338,6 +9386,12 @@ impl Render for Shell {
                                         this.changes_dock.set_tab(tab, cwd.as_deref());
                                     },
                                     |this, path| this.changes_dock.open_tree_file(path),
+                                    |this, path| this.changes_dock.close_open_file(&path),
+                                    |this| this.changes_dock.filter_focused = true,
+                                    |this| {
+                                        this.changes_dock.tree_filter.clear();
+                                        this.changes_dock.filter_focused = true;
+                                    },
                                     |this| {
                                         let cwd = this
                                             .ui_pane
