@@ -14,6 +14,15 @@ use gpui_kit::{SharedString, div, px, rgb};
 use crate::icons::{CLOSE, UiPalette, hsla_u32, shared};
 
 const MAX_DIFF_LINES: usize = 500;
+const MAX_TREE_FILES: usize = 250;
+
+/// Active tab inside the right-hand dock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DockTab {
+    #[default]
+    Changes,
+    Files,
+}
 
 /// One changed file entry reported by `git status --porcelain`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,16 +54,67 @@ pub struct DiffLine {
 #[derive(Clone, Debug, Default)]
 pub struct ChangesDockState {
     pub open: bool,
+    pub tab: DockTab,
     pub cwd: Option<String>,
     pub files: Vec<ChangedFile>,
     pub selected_file: Option<String>,
     pub diff_lines: Vec<DiffLine>,
+    pub tree_files: Vec<String>,
+    pub selected_tree_file: Option<String>,
+    pub preview_lines: Vec<String>,
     pub total_added: usize,
     pub total_deleted: usize,
     pub error: Option<String>,
 }
 
 impl ChangesDockState {
+    /// Switch active tab (`Changes` vs `Files`).
+    pub fn set_tab(&mut self, tab: DockTab, cwd: Option<&str>) {
+        self.tab = tab;
+        if tab == DockTab::Files && self.tree_files.is_empty() {
+            self.load_tree(cwd);
+        }
+    }
+
+    /// Scan workspace files for the `Files` tab (skipping build/VCS noise).
+    pub fn load_tree(&mut self, cwd: Option<&str>) {
+        self.tree_files.clear();
+        let Some(dir) = cwd
+            .or(self.cwd.as_deref())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+        else {
+            return;
+        };
+        let root = Path::new(&dir);
+        if !root.is_dir() {
+            return;
+        }
+        let mut collected = Vec::new();
+        walk_dir_files(root, root, &mut collected, MAX_TREE_FILES);
+        collected.sort();
+        self.cwd = Some(dir);
+        self.tree_files = collected;
+    }
+
+    /// Preview a read-only file from the `Files` tab.
+    pub fn open_tree_file(&mut self, rel: String) {
+        self.preview_lines.clear();
+        let Some(dir) = self.cwd.as_deref() else {
+            return;
+        };
+        let full = Path::new(dir).join(&rel);
+        if let Ok(text) = std::fs::read_to_string(&full) {
+            self.preview_lines = text
+                .lines()
+                .take(MAX_DIFF_LINES)
+                .map(str::to_string)
+                .collect();
+        } else {
+            self.preview_lines.push("(binary or unreadable file)".into());
+        }
+        self.selected_tree_file = Some(rel);
+    }
     /// Toggle visibility and refresh when opening against `cwd`.
     pub fn toggle(&mut self, cwd: Option<&str>) {
         self.open = !self.open;
@@ -165,6 +225,34 @@ impl ChangesDockState {
         {
             let raw = String::from_utf8_lossy(&out.stdout);
             self.diff_lines = parse_diff_lines(&raw, MAX_DIFF_LINES);
+        }
+    }
+}
+
+fn walk_dir_files(root: &Path, dir: &Path, out: &mut Vec<String>, limit: usize) {
+    if out.len() >= limit {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<_> = entries.filter_map(|e| e.ok()).map(|e| e.path()).collect();
+    paths.sort();
+    for path in paths {
+        if out.len() >= limit {
+            break;
+        }
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if matches!(
+            name,
+            ".git" | "target" | "node_modules" | "dist" | ".venv" | "__pycache__"
+        ) {
+            continue;
+        }
+        if path.is_dir() {
+            walk_dir_files(root, &path, out, limit);
+        } else if let Ok(rel) = path.strip_prefix(root) {
+            out.push(rel.to_string_lossy().to_string());
         }
     }
 }
