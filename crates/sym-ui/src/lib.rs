@@ -3231,10 +3231,10 @@ fn paint_working_border(
     // touching the card's fill or shadow.
     let cycle = (phase % WORKING_BORDER_STEPS) as f32 / WORKING_BORDER_STEPS as f32;
     let breath = (cycle * std::f32::consts::TAU).sin() * 0.5 + 0.5;
-    let base_alpha = 0.58 + 0.24 * breath;
+    let base_alpha = 0.16 + 0.10 * breath;
 
-    // Layered low-alpha strokes read as an outer glow around the hairline.
-    for (stroke, alpha) in [(5.5, 0.06), (3.0, 0.12), (1.0, base_alpha)] {
+    // Subtle hairline with a whisper-soft halo so working state stays calm.
+    for (stroke, alpha) in [(2.5, 0.025), (1.0, base_alpha)] {
         if let Some(path) = rounded_rect_outline(left, top, w, h, r, stroke) {
             window.paint_path(path, hsla_u32(color, alpha));
         }
@@ -3251,8 +3251,8 @@ fn paint_working_border(
         let d1 = head - tail * (1.0 - u1);
         let u = (u0 + u1) * 0.5;
         let eased = u * u;
-        let alpha = 0.06 + 0.92 * eased;
-        let stroke = 0.6 + 0.9 * u;
+        let alpha = 0.04 + 0.52 * eased;
+        let stroke = 0.5 + 0.6 * u;
         let tint = mix_u32(color, 0xffffff, 0.10 + 0.62 * u);
         let sub = (((d1 - d0).abs() / 2.5).ceil() as usize).clamp(2, 12);
         let mut builder = gpui_kit::PathBuilder::stroke(px(stroke));
@@ -9321,13 +9321,26 @@ impl Render for Shell {
                                     &p,
                                     cx,
                                     |this, path| this.changes_dock.select_file(path),
+                                    |this, tab| {
+                                        let cwd = this
+                                            .ui_pane
+                                            .as_ref()
+                                            .and_then(|pid| this.snapshot.find_pane(pid))
+                                            .and_then(|(_, _, p)| p.cwd.clone());
+                                        this.changes_dock.set_tab(tab, cwd.as_deref());
+                                    },
+                                    |this, path| this.changes_dock.open_tree_file(path),
                                     |this| {
                                         let cwd = this
                                             .ui_pane
                                             .as_ref()
                                             .and_then(|pid| this.snapshot.find_pane(pid))
                                             .and_then(|(_, _, p)| p.cwd.clone());
-                                        this.changes_dock.refresh(cwd.as_deref());
+                                        if this.changes_dock.tab == changes_dock::DockTab::Files {
+                                            this.changes_dock.load_tree(cwd.as_deref());
+                                        } else {
+                                            this.changes_dock.refresh(cwd.as_deref());
+                                        }
                                     },
                                     |this| this.changes_dock.open = false,
                                 ))
