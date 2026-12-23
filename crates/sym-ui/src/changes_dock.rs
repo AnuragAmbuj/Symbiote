@@ -343,19 +343,28 @@ pub fn parse_diff_lines(raw: &str, limit: usize) -> Vec<DiffLine> {
     out
 }
 
-/// Render the Paneflow-inspired right-hand floating Changes dock card.
+/// Render the Paneflow-inspired right-hand floating Changes / Files dock card.
+#[allow(clippy::too_many_arguments)]
 pub fn render_changes_dock<V: 'static>(
     state: &ChangesDockState,
     p: &UiPalette,
     cx: &mut gpui_kit::Context<V>,
     on_select: impl Fn(&mut V, String) + 'static + Clone,
+    on_tab: impl Fn(&mut V, DockTab) + 'static + Clone,
+    on_open_tree_file: impl Fn(&mut V, String) + 'static + Clone,
     on_refresh: impl Fn(&mut V) + 'static,
     on_close: impl Fn(&mut V) + 'static,
 ) -> gpui_kit::AnyElement {
     let selected = state.selected_file.clone();
+    let selected_tree = state.selected_tree_file.clone();
+    let active_tab = state.tab;
     let total_added = state.total_added;
     let total_deleted = state.total_deleted;
     let file_count = state.files.len();
+    let tree_count = state.tree_files.len();
+
+    let on_tab_chg = on_tab.clone();
+    let on_tab_files = on_tab;
 
     let header = div()
         .flex()
@@ -363,7 +372,7 @@ pub fn render_changes_dock<V: 'static>(
         .items_center()
         .justify_between()
         .h(px(36.0))
-        .px(px(12.0))
+        .px(px(10.0))
         .border_b_1()
         .border_color(rgb(p.border))
         .flex_shrink_0()
@@ -372,23 +381,77 @@ pub fn render_changes_dock<V: 'static>(
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(8.0))
+                .gap(px(4.0))
                 .child(
                     div()
-                        .text_size(px(12.0))
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .text_color(rgb(p.foreground))
+                        .id("dock-tab-changes")
+                        .px(px(8.0))
+                        .py(px(3.0))
+                        .rounded(px(5.0))
+                        .bg(if active_tab == DockTab::Changes {
+                            hsla_u32(p.raised, 1.0)
+                        } else {
+                            hsla_u32(p.chrome, 0.0)
+                        })
+                        .text_size(px(11.5))
+                        .font_weight(if active_tab == DockTab::Changes {
+                            gpui_kit::FontWeight::SEMIBOLD
+                        } else {
+                            gpui_kit::FontWeight::NORMAL
+                        })
+                        .text_color(rgb(if active_tab == DockTab::Changes {
+                            p.foreground
+                        } else {
+                            p.muted
+                        }))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(p.hover)).text_color(rgb(p.foreground)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            on_tab_chg(this, DockTab::Changes);
+                            cx.notify();
+                        }))
                         .child(shared("Changes")),
                 )
-                .when(file_count > 0, |el| {
+                .child(
+                    div()
+                        .id("dock-tab-files")
+                        .px(px(8.0))
+                        .py(px(3.0))
+                        .rounded(px(5.0))
+                        .bg(if active_tab == DockTab::Files {
+                            hsla_u32(p.raised, 1.0)
+                        } else {
+                            hsla_u32(p.chrome, 0.0)
+                        })
+                        .text_size(px(11.5))
+                        .font_weight(if active_tab == DockTab::Files {
+                            gpui_kit::FontWeight::SEMIBOLD
+                        } else {
+                            gpui_kit::FontWeight::NORMAL
+                        })
+                        .text_color(rgb(if active_tab == DockTab::Files {
+                            p.foreground
+                        } else {
+                            p.muted
+                        }))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(p.hover)).text_color(rgb(p.foreground)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            on_tab_files(this, DockTab::Files);
+                            cx.notify();
+                        }))
+                        .child(shared("Files")),
+                )
+                .when(active_tab == DockTab::Changes && file_count > 0, |el| {
                     el.child(
                         div()
+                            .pl(px(4.0))
                             .text_size(px(10.5))
                             .text_color(rgb(p.dim))
                             .child(shared(format!("{file_count}"))),
                     )
                 })
-                .when(total_added > 0, |el| {
+                .when(active_tab == DockTab::Changes && total_added > 0, |el| {
                     el.child(
                         div()
                             .text_size(px(10.5))
@@ -396,12 +459,21 @@ pub fn render_changes_dock<V: 'static>(
                             .child(shared(format!("+{total_added}"))),
                     )
                 })
-                .when(total_deleted > 0, |el| {
+                .when(active_tab == DockTab::Changes && total_deleted > 0, |el| {
                     el.child(
                         div()
                             .text_size(px(10.5))
                             .text_color(rgb(0xf87171))
                             .child(shared(format!("-{total_deleted}"))),
+                    )
+                })
+                .when(active_tab == DockTab::Files && tree_count > 0, |el| {
+                    el.child(
+                        div()
+                            .pl(px(4.0))
+                            .text_size(px(10.5))
+                            .text_color(rgb(p.dim))
+                            .child(shared(format!("{tree_count}"))),
                     )
                 }),
         )
@@ -595,6 +667,120 @@ pub fn render_changes_dock<V: 'static>(
         }
     }
 
+    let (list_el, body_el) = if active_tab == DockTab::Files {
+        let mut tree_list = div()
+            .id("dock-tree-list")
+            .flex()
+            .flex_col()
+            .gap(px(1.0))
+            .p(px(6.0))
+            .max_h(px(210.0))
+            .flex_shrink_0()
+            .overflow_y_scroll()
+            .border_b_1()
+            .border_color(rgb(p.border));
+
+        if state.tree_files.is_empty() {
+            tree_list = tree_list.child(
+                div()
+                    .p(px(8.0))
+                    .text_size(px(11.5))
+                    .text_color(rgb(p.dim))
+                    .child(shared("No files found.")),
+            );
+        } else {
+            for rel in &state.tree_files {
+                let is_sel = selected_tree.as_deref() == Some(rel.as_str());
+                let rel_click = rel.clone();
+                let on_open = on_open_tree_file.clone();
+                tree_list = tree_list.child(
+                    div()
+                        .id(SharedString::from(format!("tree-file-{rel}")))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .px(px(8.0))
+                        .py(px(3.5))
+                        .rounded(px(6.0))
+                        .bg(if is_sel {
+                            hsla_u32(p.raised, 1.0)
+                        } else {
+                            hsla_u32(p.chrome, 0.0)
+                        })
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(p.hover)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            on_open(this, rel_click.clone());
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .truncate()
+                                .text_size(px(11.0))
+                                .text_color(rgb(if is_sel { p.foreground } else { p.muted }))
+                                .child(shared(rel.clone())),
+                        ),
+                );
+            }
+        }
+
+        let mut preview = div()
+            .id("dock-file-preview")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .py(px(6.0))
+            .bg(rgb(p.term_bg));
+
+        if state.preview_lines.is_empty() {
+            preview = preview.child(
+                div()
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .text_size(px(11.5))
+                    .text_color(rgb(p.dim))
+                    .child(shared("Select a file to preview.")),
+            );
+        } else {
+            for (idx, line) in state.preview_lines.iter().enumerate() {
+                preview = preview.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .w_full()
+                        .px(px(8.0))
+                        .py(px(1.0))
+                        .gap(px(10.0))
+                        .text_size(px(11.0))
+                        .child(
+                            div()
+                                .w(px(30.0))
+                                .flex_shrink_0()
+                                .text_right()
+                                .text_color(rgb(p.dim))
+                                .child(shared(format!("{}", idx + 1))),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_color(rgb(p.foreground))
+                                .whitespace_nowrap()
+                                .child(shared(line.clone())),
+                        ),
+                );
+            }
+        }
+
+        (tree_list, preview)
+    } else {
+        (file_list, diff_view)
+    };
+
     div()
         .id("changes-dock")
         .w(px(390.0))
@@ -608,8 +794,8 @@ pub fn render_changes_dock<V: 'static>(
         .border_color(rgb(p.border))
         .overflow_hidden()
         .child(header)
-        .child(file_list)
-        .child(diff_view)
+        .child(list_el)
+        .child(body_el)
         .into_any_element()
 }
 
