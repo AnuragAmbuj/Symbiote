@@ -1918,6 +1918,16 @@ body {
   letter-spacing: -0.03em;
 }
 
+.pf-closing img {
+  display: block;
+  width: 44px;
+  height: 44px;
+  margin: 0 auto 0.75rem;
+  border: 0;
+  border-radius: 10px;
+  box-shadow: none;
+}
+
 .pf-closing p {
   max-width: 44ch;
   margin: 0 auto 1.75rem;
