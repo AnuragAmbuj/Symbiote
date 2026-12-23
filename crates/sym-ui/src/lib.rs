@@ -6354,15 +6354,15 @@ impl Shell {
             .size_full()
             .min_w_0()
             .min_h_0()
-            .rounded(px(8.0))
+            .rounded(px(10.0))
             .border_1()
             .border_color(if focused {
-                hsla_u32(mix_u32(p.border, p.foreground, 0.14), 1.0)
+                hsla_u32(mix_u32(p.border, p.foreground, 0.14), 0.78)
             } else {
-                hsla_u32(p.border, 0.65)
+                hsla_u32(p.border, 0.55)
             })
             .overflow_hidden()
-            .bg(hsla_u32(p.term_bg, 0.0))
+            .bg(hsla_u32(p.term_bg, bg_alpha))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
@@ -8689,8 +8689,7 @@ impl Render for Shell {
                 .size_full()
                 .min_w_0()
                 .min_h_0()
-                .p(px(6.0))
-                .bg(hsla_u32(p.canvas, term_alpha));
+                .bg(hsla_u32(p.chrome, 0.0));
             if let Some(tab) = self.active_tab() {
                 if let Some(zoomed_id) = &tab.zoomed
                     && let Some(zoomed_pane) = tab.pane(zoomed_id)
@@ -9309,10 +9308,6 @@ impl Render for Shell {
                                     .flex_1()
                                     .min_w_0()
                                     .h_full()
-                                    .rounded(px(10.0))
-                                    .border_1()
-                                    .border_color(rgb(p.border))
-                                    .overflow_hidden()
                                     .child(work_body),
                             )
                             .when(self.changes_dock.open, |row| {
