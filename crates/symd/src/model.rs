@@ -163,6 +163,8 @@ pub struct Pane {
     last_cmd: Option<String>,
     last_env: Vec<(String, String)>,
     git_dirty_count: usize,
+    git_added: usize,
+    git_deleted: usize,
     last_cwd_poll: Option<Instant>,
     writer: Option<Box<dyn Write + Send>>,
     killer: Option<Box<dyn ChildKiller + Send + Sync>>,
@@ -209,6 +211,8 @@ impl Pane {
             last_cmd: None,
             last_env: Vec::new(),
             git_dirty_count: 0,
+            git_added: 0,
+            git_deleted: 0,
             last_cwd_poll: None,
             writer: spawned.writer,
             killer: spawned.killer,
@@ -281,11 +285,16 @@ impl Pane {
         }
         let (head_path, head_mtime, branch) = resolve_git_head(cwd);
         self.git_branch = branch;
-        self.git_dirty_count = if self.git_branch.is_some() {
-            count_git_dirty_files(cwd)
+        if self.git_branch.is_some() {
+            let (dirty, added, deleted) = count_git_diff_stats(cwd);
+            self.git_dirty_count = dirty;
+            self.git_added = added;
+            self.git_deleted = deleted;
         } else {
-            0
-        };
+            self.git_dirty_count = 0;
+            self.git_added = 0;
+            self.git_deleted = 0;
+        }
         self.git_cache = Some(GitCacheEntry {
             cwd: cwd.clone(),
             head_path,
@@ -313,6 +322,8 @@ impl Pane {
         snap.has_activity = self.has_activity;
         snap.commands = self.commands.clone();
         snap.git_dirty_count = self.git_dirty_count;
+        snap.git_added = self.git_added;
+        snap.git_deleted = self.git_deleted;
         snap
     }
 
@@ -348,6 +359,8 @@ impl Pane {
             has_activity: self.has_activity,
             commands: self.commands.clone(),
             git_dirty_count: self.git_dirty_count,
+            git_added: self.git_added,
+            git_deleted: self.git_deleted,
         }
     }
 
@@ -4216,9 +4229,10 @@ fn is_destructive_command(text: &str) -> bool {
         || lower.contains("drop table")
 }
 
-fn count_git_dirty_files(cwd: &Path) -> usize {
-    std::process::Command::new("git")
-        .args(["-C", &cwd.to_string_lossy(), "status", "--porcelain"])
+fn count_git_diff_stats(cwd: &Path) -> (usize, usize, usize) {
+    let cwd_str = cwd.to_string_lossy();
+    let dirty = std::process::Command::new("git")
+        .args(["-C", &cwd_str, "status", "--porcelain"])
         .output()
         .ok()
         .filter(|out| out.status.success())
@@ -4228,7 +4242,29 @@ fn count_git_dirty_files(cwd: &Path) -> usize {
                 .filter(|line| !line.trim().is_empty())
                 .count()
         })
-        .unwrap_or(0)
+        .unwrap_or(0);
+    if dirty == 0 {
+        return (0, 0, 0);
+    }
+    let (added, deleted) = std::process::Command::new("git")
+        .args(["-C", &cwd_str, "diff", "--numstat", "HEAD"])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| {
+            let mut a = 0usize;
+            let mut d = 0usize;
+            for line in String::from_utf8_lossy(&out.stdout).lines() {
+                let mut parts = line.split_whitespace();
+                if let (Some(add_s), Some(del_s)) = (parts.next(), parts.next()) {
+                    a += add_s.parse::<usize>().unwrap_or(0);
+                    d += del_s.parse::<usize>().unwrap_or(0);
+                }
+            }
+            (a, d)
+        })
+        .unwrap_or((0, 0));
+    (dirty, added, deleted)
 }
 
 fn create_git_worktree(base_dir: &Path, branch: &str) -> Result<PathBuf, String> {
