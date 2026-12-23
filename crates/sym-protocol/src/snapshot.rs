@@ -866,6 +866,12 @@ pub struct PaneSnapshot {
     /// Number of modified/untracked files in this pane's git repo (when known).
     #[serde(default)]
     pub git_dirty_count: usize,
+    /// Lines added vs HEAD in this pane's git repo (when known).
+    #[serde(default)]
+    pub git_added: usize,
+    /// Lines deleted vs HEAD in this pane's git repo (when known).
+    #[serde(default)]
+    pub git_deleted: usize,
 }
 
 impl PaneSnapshot {
@@ -1255,6 +1261,8 @@ mod tests {
             has_activity: false,
             commands: Vec::new(),
             git_dirty_count: 0,
+            git_added: 0,
+            git_deleted: 0,
         }
     }
 

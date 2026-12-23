@@ -768,6 +768,8 @@ mod tests {
             has_activity: false,
             commands: Vec::new(),
             git_dirty_count: 0,
+            git_added: 0,
+            git_deleted: 0,
         }
     }
 

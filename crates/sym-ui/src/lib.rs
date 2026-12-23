@@ -7,6 +7,7 @@
 //! background agent focus.
 
 pub mod agent_setup;
+pub mod changes_dock;
 pub mod client;
 pub mod debug_log;
 pub mod grid;
@@ -80,6 +81,7 @@ actions!(
         OpenSettings,
         TogglePalette,
         ToggleSearch,
+        ToggleChanges,
         FocusWorkspaceControls,
         SelectTab1,
         SelectTab2,
@@ -665,6 +667,7 @@ pub struct Shell {
     palette: Option<PaletteState>,
     search: Option<SearchState>,
     ime: ImeState,
+    changes_dock: changes_dock::ChangesDockState,
     context_menu: Option<menus::ContextMenuState>,
 }
 
@@ -747,6 +750,7 @@ impl Shell {
             palette: None,
             search: None,
             ime: ImeState::default(),
+            changes_dock: changes_dock::ChangesDockState::default(),
             context_menu: None,
         }
     }
@@ -4804,6 +4808,44 @@ impl Shell {
                         .child(shared(space.name.clone())),
                 );
 
+            let space_added: usize = space
+                .tabs
+                .iter()
+                .flat_map(|t| &t.panes)
+                .map(|p| p.git_added)
+                .sum();
+            let space_deleted: usize = space
+                .tabs
+                .iter()
+                .flat_map(|t| &t.panes)
+                .map(|p| p.git_deleted)
+                .sum();
+            if space_added > 0 || space_deleted > 0 {
+                row = row.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(4.0))
+                        .flex_shrink_0()
+                        .when(space_added > 0, |r| {
+                            r.child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .text_color(rgb(0x4ade80))
+                                    .child(shared(format!("+{space_added}"))),
+                            )
+                        })
+                        .when(space_deleted > 0, |r| {
+                            r.child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .text_color(rgb(0xf87171))
+                                    .child(shared(format!("-{space_deleted}"))),
+                            )
+                        }),
+                );
+            }
             if waiting > 0 {
                 row = row.child(
                     div()
@@ -4840,6 +4882,91 @@ impl Shell {
                 );
             }
             spaces_list = spaces_list.child(row.test_observed());
+            if active && space.tabs.len() > 1 {
+                for tab in &space.tabs {
+                    let tab_active = space.active_tab.as_ref() == Some(&tab.id);
+                    let sid_pick = space.id.clone();
+                    let tid_pick = tab.id.clone();
+                    let tab_done = tab.panes.iter().any(|p| p.agent == AgentState::Done);
+                    let tab_needs = tab.panes.iter().any(|p| p.agent == AgentState::NeedsInput);
+                    let tab_working = tab.panes.iter().any(|p| p.agent == AgentState::Working);
+                    let tab_branch = tab
+                        .panes
+                        .iter()
+                        .find_map(|p| p.git_branch.as_deref())
+                        .unwrap_or("");
+                    let tab_label = if !tab_branch.is_empty() && tab.title == "shell" {
+                        tab_branch.to_string()
+                    } else {
+                        tab.title.clone()
+                    };
+                    spaces_list = spaces_list.child(
+                        div()
+                            .id(SharedString::from(format!("nested-tab-{}", tab.id.0)))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .pl(px(28.0))
+                            .pr(px(8.0))
+                            .py(px(3.5))
+                            .rounded(px(6.0))
+                            .bg(if tab_active {
+                                hsla_u32(p.raised, 0.85)
+                            } else {
+                                hsla_u32(p.chrome, 0.0)
+                            })
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(p.hover)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.select_tab(sid_pick.clone(), tid_pick.clone());
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(if tab_active { p.foreground } else { p.muted }))
+                                    .child(shared(tab_label)),
+                            )
+                            .when(tab_needs, |r| {
+                                r.child(
+                                    div()
+                                        .px(px(5.0))
+                                        .py(px(0.5))
+                                        .rounded(px(4.0))
+                                        .bg(hsla_u32(p.blocked, 0.2))
+                                        .text_size(px(9.5))
+                                        .text_color(rgb(p.blocked))
+                                        .child(shared("Needs")),
+                                )
+                            })
+                            .when(!tab_needs && tab_done, |r| {
+                                r.child(
+                                    div()
+                                        .px(px(5.0))
+                                        .py(px(0.5))
+                                        .rounded(px(4.0))
+                                        .bg(hsla_u32(p.accent, 0.18))
+                                        .text_size(px(9.5))
+                                        .text_color(rgb(p.accent))
+                                        .child(shared("Done")),
+                                )
+                            })
+                            .when(!tab_needs && !tab_done && tab_working, |r| {
+                                r.child(
+                                    div()
+                                        .w(px(6.0))
+                                        .h(px(6.0))
+                                        .rounded_full()
+                                        .bg(rgb(p.working)),
+                                )
+                            }),
+                    );
+                }
+            }
         }
 
         let spaces_section = div()
@@ -8220,6 +8347,9 @@ impl Shell {
             .and_then(|pid| self.snapshot.find_pane(pid))
             .map(|(_, _, pane)| pane);
         let git_dirty = focused_pane_snap.map(|p| p.git_dirty_count).unwrap_or(0);
+        let git_added = focused_pane_snap.map(|p| p.git_added).unwrap_or(0);
+        let git_deleted = focused_pane_snap.map(|p| p.git_deleted).unwrap_or(0);
+        let changes_open = self.changes_dock.open;
         let last_cmd_summary = focused_pane_snap.and_then(|p| p.commands.last()).map(|c| {
             let name = c.command.split_whitespace().next().unwrap_or("cmd");
             if c.summary.is_empty() {
@@ -8285,10 +8415,79 @@ impl Shell {
                         ))))
                     })
                     .when(git_dirty > 0, |el| {
-                        el.child(div().text_color(rgb(p.accent)).child(shared(format!(
-                            "· ±{git_dirty} {}",
-                            if git_dirty == 1 { "file" } else { "files" }
-                        ))))
+                        el.child(
+                            div()
+                                .id("status-changes-toggle")
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(4.0))
+                                .px(px(6.0))
+                                .py(px(1.0))
+                                .rounded(px(4.0))
+                                .bg(if changes_open {
+                                    hsla_u32(p.accent, 0.22)
+                                } else {
+                                    hsla_u32(p.hover, 0.0)
+                                })
+                                .cursor_pointer()
+                                .hover(|s| s.bg(rgb(p.hover)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let cwd = this
+                                        .ui_pane
+                                        .as_ref()
+                                        .and_then(|pid| this.snapshot.find_pane(pid))
+                                        .and_then(|(_, _, p)| p.cwd.clone());
+                                    this.changes_dock.toggle(cwd.as_deref());
+                                    cx.notify();
+                                }))
+                                .child(
+                                    div()
+                                        .text_color(rgb(if changes_open { p.accent } else { p.muted }))
+                                        .child(shared(format!("{git_dirty} chg"))),
+                                )
+                                .when(git_added > 0, |r| {
+                                    r.child(
+                                        div()
+                                            .text_color(rgb(0x4ade80))
+                                            .child(shared(format!("+{git_added}"))),
+                                    )
+                                })
+                                .when(git_deleted > 0, |r| {
+                                    r.child(
+                                        div()
+                                            .text_color(rgb(0xf87171))
+                                            .child(shared(format!("-{git_deleted}"))),
+                                    )
+                                }),
+                        )
+                    })
+                    .when(git_dirty == 0, |el| {
+                        el.child(
+                            div()
+                                .id("status-changes-toggle-clean")
+                                .px(px(6.0))
+                                .py(px(1.0))
+                                .rounded(px(4.0))
+                                .bg(if changes_open {
+                                    hsla_u32(p.accent, 0.22)
+                                } else {
+                                    hsla_u32(p.hover, 0.0)
+                                })
+                                .text_color(rgb(if changes_open { p.accent } else { p.dim }))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(rgb(p.hover)).text_color(rgb(p.foreground)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let cwd = this
+                                        .ui_pane
+                                        .as_ref()
+                                        .and_then(|pid| this.snapshot.find_pane(pid))
+                                        .and_then(|(_, _, p)| p.cwd.clone());
+                                    this.changes_dock.toggle(cwd.as_deref());
+                                    cx.notify();
+                                }))
+                                .child(shared("changes")),
+                        )
                     })
                     .when_some(last_cmd_summary, |el, summary| {
                         el.child(
@@ -8702,6 +8901,15 @@ impl Render for Shell {
                 this.toggle_search();
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &ToggleChanges, _, cx| {
+                let cwd = this
+                    .ui_pane
+                    .as_ref()
+                    .and_then(|pid| this.snapshot.find_pane(pid))
+                    .and_then(|(_, _, p)| p.cwd.clone());
+                this.changes_dock.toggle(cwd.as_deref());
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &SelectTab1, _, cx| {
                 this.select_tab_index(0);
                 cx.notify();
@@ -9011,7 +9219,46 @@ impl Render for Shell {
                                 ),
                         )
                     })
-                    .child(work_body)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_1()
+                            .min_h_0()
+                            .min_w_0()
+                            .gap(px(6.0))
+                            .p(px(6.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .rounded(px(10.0))
+                                    .border_1()
+                                    .border_color(rgb(p.border))
+                                    .overflow_hidden()
+                                    .child(work_body),
+                            )
+                            .when(self.changes_dock.open, |row| {
+                                row.child(changes_dock::render_changes_dock(
+                                    &self.changes_dock,
+                                    &p,
+                                    cx,
+                                    |this, path| this.changes_dock.select_file(path),
+                                    |this| {
+                                        let cwd = this
+                                            .ui_pane
+                                            .as_ref()
+                                            .and_then(|pid| this.snapshot.find_pane(pid))
+                                            .and_then(|(_, _, p)| p.cwd.clone());
+                                        this.changes_dock.refresh(cwd.as_deref());
+                                    },
+                                    |this| this.changes_dock.open = false,
+                                ))
+                            }),
+                    )
                     .child(status_bar),
             )
             .when(self.search.is_some(), |root| {
@@ -9547,6 +9794,15 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-ctrl-shift-g", PrevTabGroup, ws),
         KeyBinding::new(mod_chord!("k"), TogglePalette, ws),
         KeyBinding::new(mod_chord!("f"), ToggleSearch, ws),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-shift-d"
+            } else {
+                "ctrl-shift-d"
+            },
+            ToggleChanges,
+            ws,
+        ),
         KeyBinding::new(mod_chord!("="), FontIncrease, ws),
         KeyBinding::new(mod_chord!("+"), FontIncrease, ws),
         #[cfg(target_os = "macos")]
@@ -9852,6 +10108,8 @@ mod tests {
             has_activity: false,
             commands: Vec::new(),
             git_dirty_count: 0,
+            git_added: 0,
+            git_deleted: 0,
         }
     }
 
