@@ -3750,16 +3750,15 @@ impl Shell {
                 accessible_toolbar_button(
                     div()
                         .id("inbox-btn")
+                        .relative()
+                        .w(px(26.0))
+                        .h(px(26.0))
                         .flex()
-                        .flex_row()
                         .items_center()
                         .justify_center()
-                        .gap(px(5.0))
-                        .h(px(26.0))
-                        .px(px(if attention_count > 0 { 8.0 } else { 6.0 }))
                         .rounded(px(6.0))
-                        .bg(if attention_count > 0 {
-                            hsla_u32(p.blocked, 0.15)
+                        .bg(if self.attention_open {
+                            hsla_u32(p.selected, 1.0)
                         } else {
                             hsla_u32(p.chrome, 0.0)
                         })
@@ -3795,7 +3794,7 @@ impl Shell {
                     BELL,
                     13.0,
                     if attention_count > 0 {
-                        p.blocked
+                        p.foreground
                     } else {
                         p.muted
                     },
@@ -3803,10 +3802,15 @@ impl Shell {
                 .when(attention_count > 0, |el| {
                     el.child(
                         div()
-                            .text_size(px(11.5))
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .text_color(rgb(p.blocked))
-                            .child(shared(format!("{attention_count}"))),
+                            .absolute()
+                            .top(px(5.0))
+                            .right(px(5.0))
+                            .w(px(6.0))
+                            .h(px(6.0))
+                            .rounded_full()
+                            .bg(rgb(p.blocked))
+                            .border_1()
+                            .border_color(rgb(p.chrome)),
                     )
                 })
                 .test_observed(),
