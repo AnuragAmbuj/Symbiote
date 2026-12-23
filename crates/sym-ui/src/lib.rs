@@ -3059,6 +3059,7 @@ fn agent_accent_color(pane: &PaneSnapshot, theme: &Theme) -> u32 {
 
 /// How far the border overlay reaches past the card so the outer glow is not
 /// clipped by the card's own bounds.
+#[allow(dead_code)]
 const WORKING_BORDER_PAD: f32 = 9.0;
 
 /// Discrete frames in one full orbit around the border.
@@ -3071,6 +3072,7 @@ const WORKING_BORDER_ORBIT_SECS: f64 = 2.4;
 ///
 /// The glow is drawn in an overlay canvas instead of changing the element's
 /// fill or shadow, so only the border animates.
+#[allow(dead_code)]
 fn working_neon_border<T: gpui_kit::Styled + gpui_kit::ParentElement>(
     el: T,
     phase: u16,
@@ -3081,6 +3083,7 @@ fn working_neon_border<T: gpui_kit::Styled + gpui_kit::ParentElement>(
         .child(working_border_overlay(phase, color, radius))
 }
 
+#[allow(dead_code)]
 fn working_border_overlay(phase: u16, color: u32, radius: f32) -> impl IntoElement {
     gpui_kit::canvas(
         |_, _, _| (),
@@ -3092,6 +3095,7 @@ fn working_border_overlay(phase: u16, color: u32, radius: f32) -> impl IntoEleme
 
 /// Point at `distance` along a rounded rectangle perimeter, measured clockwise
 /// from just after the top-left corner.
+#[allow(dead_code)]
 fn rounded_rect_perimeter_point(w: f32, h: f32, r: f32, distance: f32) -> (f32, f32) {
     let top = (w - 2.0 * r).max(0.0);
     let side = (h - 2.0 * r).max(0.0);
@@ -3151,6 +3155,7 @@ fn rounded_rect_perimeter_point(w: f32, h: f32, r: f32, distance: f32) -> (f32, 
 
 /// Build a closed rounded-rectangle outline. Four lines and four arcs keep the
 /// path cheap: a handful of curves per frame instead of hundreds of samples.
+#[allow(dead_code)]
 fn rounded_rect_outline(
     left: f32,
     top: f32,
@@ -3202,6 +3207,7 @@ fn rounded_rect_outline(
     builder.build().ok()
 }
 
+#[allow(dead_code)]
 fn paint_working_border(
     bounds: Bounds<Pixels>,
     phase: u16,
@@ -5174,12 +5180,15 @@ impl Shell {
                         .gap(px(9.0))
                         .rounded(px(8.0))
                         .bg(if is_focus {
-                            hsla_u32(p.selected, 1.0)
+                            hsla_u32(p.raised, 1.0)
+                        } else if pane.agent == AgentState::Working {
+                            hsla_u32(p.raised, 0.55)
                         } else {
                             hsla_u32(p.chrome, 0.0)
                         })
-                        .when(pane.agent == AgentState::Working, |card| {
-                            working_neon_border(card, self.progress_phase, p.accent, 8.0)
+                        .when(is_focus, |card| {
+                            card.border_1()
+                                .border_color(hsla_u32(mix_u32(p.border, p.foreground, 0.10), 0.7))
                         })
                         .hover(|s| s.bg(rgb(p.hover)))
                         .cursor_pointer()
