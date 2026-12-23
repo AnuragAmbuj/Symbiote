@@ -34,26 +34,23 @@
     <header class="topbar">
       <div class="topbar-inner">
         <a class="brand" href="{{ '/' | relative_url }}" aria-label="Symbiote home">
-          <img src="{{ '/assets/symbiote.svg' | relative_url }}" width="28" height="28" alt="">
+          <img src="{{ '/assets/symbiote.svg' | relative_url }}" width="24" height="24" alt="">
           <span class="brand-word">Symbiote</span>
-          <span class="brand-badge">v0.3.0</span>
         </a>
 
         <nav class="top-links" aria-label="Primary">
           <a href="{{ '/' | relative_url }}#features"{% if page.url == '/' %} class="is-active"{% endif %}>Features</a>
-          <a href="{{ '/workspaces/' | relative_url }}"{% if page.url == '/workspaces/' %} class="is-active"{% endif %}>Recipes &amp; Layouts</a>
-          <a href="{{ '/agents/' | relative_url }}"{% if page.url == '/agents/' %} class="is-active"{% endif %}>Agents &amp; Policy</a>
+          <a href="{{ '/agents/' | relative_url }}"{% if page.url == '/agents/' %} class="is-active"{% endif %}>Agents</a>
           <a href="{{ '/remote-daemon/' | relative_url }}"{% if page.url == '/remote-daemon/' %} class="is-active"{% endif %}>Remote</a>
-          <a href="{{ '/commands/' | relative_url }}"{% if page.url == '/commands/' %} class="is-active"{% endif %}>CLI Reference</a>
+          <a href="{{ '/commands/' | relative_url }}"{% if page.url == '/commands/' %} class="is-active"{% endif %}>Docs</a>
         </nav>
 
         <div class="top-actions">
-          <a class="nav-repo" href="https://github.com/AnuragAmbuj/Symbiote" target="_blank" rel="noopener">GitHub <span aria-hidden="true">↗</span></a>
-          <a class="top-cta" href="{{ '/installation/' | relative_url }}">Download</a>
           <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch color theme" title="Switch color theme">
             <span class="theme-toggle-light" aria-hidden="true">☾</span>
             <span class="theme-toggle-dark" aria-hidden="true">☀</span>
           </button>
+          <a class="top-cta" href="{{ '/installation/' | relative_url }}">Download</a>
           <button class="nav-toggle" type="button" data-nav-toggle aria-expanded="false" aria-controls="mobile-drawer" aria-label="Open navigation menu">
             <span aria-hidden="true">☰</span>
           </button>

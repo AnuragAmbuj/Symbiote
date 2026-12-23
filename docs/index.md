@@ -6,36 +6,25 @@ section: terminal workspace
 ---
 
 <div class="marketing-home">
-  <section class="hero-wrap">
-    <div class="hero-copy">
-      <div class="hero-brand-row">
-        <span class="eyebrow"><span class="status-dot"></span> v0.3.0 · macOS + Linux · MIT</span>
-      </div>
-      <h1>The terminal built for <span>people &amp; coding agents.</span></h1>
-      <p class="hero-lead">Most terminals bolt AI onto a chat sidebar. Symbiote runs every space, split, scrollback buffer, approval gate, and remote daemon through one validated <code>manifest/v1</code> protocol — so your desktop window, the <code>sym</code> CLI, and every coding agent share the exact same live workspace.</p>
-      <div class="actions">
-        <a class="button primary" href="https://github.com/AnuragAmbuj/Symbiote/releases/tag/v0.3.0" target="_blank" rel="noopener">Download v0.3.0 <span aria-hidden="true">→</span></a>
-        <a class="button" href="{{ '/installation/' | relative_url }}">Install guide</a>
-        <a class="button" href="{{ '/commands/' | relative_url }}">CLI Reference</a>
-      </div>
-      <div class="hero-proof" aria-label="Product highlights">
-        <span>Zero-loss daemon sessions</span>
-        <span>Kitty CSI u + GPUI IME</span>
-        <span>Protocol-level approval gates</span>
-      </div>
+  <section class="pf-hero">
+    <a class="pf-announce" href="https://github.com/AnuragAmbuj/Symbiote/releases/tag/v0.3.0" target="_blank" rel="noopener">
+      <span class="status-dot" aria-hidden="true"></span>
+      <span>v0.3.0 · Matte UI, Changes dock &amp; manifest/v1 parity</span>
+      <span aria-hidden="true">›</span>
+    </a>
+    <h1>The agentic terminal built for you and your agents.</h1>
+    <p class="pf-hero-lead">Persistent shells, splits, approval gates, and remote daemons unified behind one validated <code>manifest/v1</code> protocol.</p>
+    <div class="pf-cta-row">
+      <a class="pf-btn-primary" href="https://github.com/AnuragAmbuj/Symbiote/releases/tag/v0.3.0" target="_blank" rel="noopener">Download v0.3.0</a>
+      <a class="pf-btn-secondary" href="https://github.com/AnuragAmbuj/Symbiote" target="_blank" rel="noopener">Star on GitHub</a>
     </div>
-
-    <div class="hero-visual">
-      <div class="visual-glow" aria-hidden="true"></div>
-      <div class="shot-frame">
-        <img src="{{ '/assets/screenshots/workspace.png' | relative_url }}" alt="Symbiote v0.3.0 workspace with mint-on-obsidian theme, project spaces, flat OpenCode-style tabs, split panes, and agent status indicators">
-        <div class="shot-caption-bar">
-          <span><span class="status-dot"></span> Mint-on-obsidian · live Metal/WGPU grid</span>
-          <code>sym space.up</code>
-        </div>
-      </div>
+    <p class="pf-os-note">Free &amp; open source · macOS &amp; Linux · MIT license</p>
+    <div class="pf-hero-frame">
+      <img src="{{ '/assets/screenshots/workspace.png' | relative_url }}" alt="Symbiote workspace with matte elevated cards, minimal status dots, and agent sidebar">
     </div>
   </section>
+
+  <div class="pf-divider" aria-hidden="true"></div>
 
   <section class="proof-strip" aria-label="Symbiote architecture pillars">
     <div>
@@ -124,27 +113,62 @@ section: terminal workspace
     </div>
   </section>
 
+  <div class="pf-divider" aria-hidden="true"></div>
+
   <section id="product">
     <div class="section-head">
       <div>
-        <span class="eyebrow">Three surfaces, one protocol</span>
-        <h2>The window, the CLI, and every agent are equal clients.</h2>
+        <span class="eyebrow">Built the right way</span>
+        <h2>Three surfaces, one live protocol.</h2>
       </div>
       <p>Every button, shortcut, script, and MCP tool invokes the same validated <code>manifest/v1</code> command on <code>symd</code>.</p>
     </div>
 
-    <div class="demo-tabs" data-tabs>
-      <div class="demo-tablist" role="tablist" aria-label="Symbiote surfaces">
-        <button type="button" role="tab" aria-selected="true" aria-controls="surface-recipe" id="tab-recipe">.symbiote.toml</button>
-        <button type="button" role="tab" aria-selected="false" aria-controls="surface-policy" id="tab-policy" tabindex="-1">Approval Policy</button>
-        <button type="button" role="tab" aria-selected="false" aria-controls="surface-cli" id="tab-cli" tabindex="-1">tmux Parity CLI</button>
-        <button type="button" role="tab" aria-selected="false" aria-controls="surface-remote" id="tab-remote" tabindex="-1">Remote Daemon</button>
-        <button type="button" role="tab" aria-selected="false" aria-controls="surface-mcp" id="tab-mcp" tabindex="-1">Agents &amp; MCP</button>
+    <div class="pf-accordion" data-accordion>
+      <div class="pf-acc-list">
+        <div class="pf-acc-item is-open">
+          <button type="button" aria-expanded="true">
+            <span>Approval Policy &amp; Safety</span>
+            <span class="pf-acc-icon" aria-hidden="true">+</span>
+          </button>
+          <div class="pf-acc-body">
+            <p>Read-only calls flow freely while destructive commands (<code>rm -rf</code>, <code>git push --force</code>), <code>pane.close</code>, and <code>box.connect</code> queue into the Attention Inbox before bytes hit a PTY.</p>
+            <a href="{{ '/agents/' | relative_url }}">Read agents &amp; policy docs ›</a>
+          </div>
+        </div>
+        <div class="pf-acc-item">
+          <button type="button" aria-expanded="false">
+            <span>Worktree Spaces &amp; Recipes</span>
+            <span class="pf-acc-icon" aria-hidden="true">+</span>
+          </button>
+          <div class="pf-acc-body">
+            <p>Spin up isolated Git worktrees with <code>space.new --worktree</code> and declare repeatable multi-pane environments in <code>.symbiote.toml</code> for local or remote daemons.</p>
+            <a href="{{ '/workspaces/' | relative_url }}">Read workspace recipes docs ›</a>
+          </div>
+        </div>
+        <div class="pf-acc-item">
+          <button type="button" aria-expanded="false">
+            <span>Remote Daemon Provisioning</span>
+            <span class="pf-acc-icon" aria-hidden="true">+</span>
+          </button>
+          <div class="pf-acc-body">
+            <p>Install a supervised remote <code>symd</code> and agent hooks over SSH from the CLI or right inside <strong>Settings → Servers</strong>, surviving lid-close and network drops.</p>
+            <a href="{{ '/remote-daemon/' | relative_url }}">Read remote daemon docs ›</a>
+          </div>
+        </div>
       </div>
-      <div class="demo-panel" role="tabpanel" id="surface-recipe" aria-labelledby="tab-recipe">
-        <h3>Declarative workspace recipes for every repo.</h3>
-        <p>Drop a <code>.symbiote.toml</code> in your repository and reconstruct the exact same multi-pane layout locally or on a remote daemon with <code>sym space.up</code>.</p>
-        <pre><code>name = "api-dev"
+
+      <div class="pf-acc-preview">
+        <div class="pf-acc-preview-panel">
+          <span class="pf-acc-kicker">manifest/v1 · policy</span>
+          <pre><code>sym approval.policy --enabled true
+sym approval.list
+sym approval.approve --id apr-1
+sym approval.deny --id apr-2</code></pre>
+        </div>
+        <div class="pf-acc-preview-panel" hidden>
+          <span class="pf-acc-kicker">.symbiote.toml · recipe</span>
+          <pre><code>name = "api-dev"
 
 [[tabs]]
 title = "backend"
@@ -156,37 +180,68 @@ cmd = "cargo watch -x run"
 [[tabs.panes]]
 dir = "right"
 cmd = "cargo test"</code></pre>
-      </div>
-      <div class="demo-panel" role="tabpanel" id="surface-policy" aria-labelledby="tab-policy" hidden>
-        <h3>One-click approvals at the protocol boundary.</h3>
-        <p>Turn on policy gating and review risky actions right in the Attention Inbox before they ever reach the PTY.</p>
-        <pre><code>sym approval.policy --enabled true
-sym approval.list
-sym approval.approve --id apr-1
-sym approval.deny --id apr-2</code></pre>
-      </div>
-      <div class="demo-panel" role="tabpanel" id="surface-cli" aria-labelledby="tab-cli" hidden>
-        <h3>Every tmux workflow, reimagined for agents.</h3>
-        <p>Direct exec with exit codes, context-aware scrollback search, layout presets, named snippet buffers, hooks, and live pipe streaming.</p>
-        <pre><code>sym pane.split --dir right --cmd "cargo test" --remain_on_exit true
-sym tab.layout --preset main-left
-sym pane.search --pane pane-2 --query "error" --context 2
-sym buffer.set --name stack --text "$(sym pane.dump --pane pane-2 --lines 30)"</code></pre>
-      </div>
-      <div class="demo-panel" role="tabpanel" id="surface-remote" aria-labelledby="tab-remote" hidden>
-        <h3>Run <code>symd</code> directly on your build or GPU server.</h3>
-        <p>Stage matching binaries, install a systemd user unit or launchd agent, and configure remote agent tooling from the CLI or by clicking <strong>Setup Agent</strong> in <strong>Settings → Servers</strong>.</p>
-        <pre><code>sym remote setup --host build.example.com --name build --with-agent
+        </div>
+        <div class="pf-acc-preview-panel" hidden>
+          <span class="pf-acc-kicker">ssh · remote symd</span>
+          <pre><code>sym remote setup --host build.example.com --name build --with-agent
 sym remote use build
 sym remote logs --lines 50</code></pre>
+        </div>
       </div>
-      <div class="demo-panel" role="tabpanel" id="surface-mcp" aria-labelledby="tab-mcp" hidden>
-        <h3>Zero-config stdio MCP server + shared hooks.</h3>
-        <p>Connect Claude Code, Gemini CLI, OpenCode, Antigravity, Cursor, and Codex CLI in one click from <strong>Settings → Agents</strong>.</p>
-        <pre><code>sym mcp                        # stdio JSON-RPC 2.0 MCP server
-sym skill                      # generated Markdown skill
-sym pane.handoff --from pane-1 --to pane-2 --lines 60</code></pre>
+    </div>
+  </section>
+
+  <div class="pf-divider" aria-hidden="true"></div>
+
+  <section id="under-the-hood">
+    <div class="section-head">
+      <div>
+        <span class="eyebrow">Under the hood</span>
+        <h2>Native, fast, and daemon-owned.</h2>
       </div>
+      <p>Minimalist matte chrome built on Rust, GPU-accelerated rendering, and a clean client/daemon boundary.</p>
+    </div>
+    <div class="pf-arch-grid">
+      <article class="pf-arch-card">
+        <svg viewBox="0 0 180 74" fill="none" aria-hidden="true">
+          <rect x="20" y="14" width="140" height="46" rx="8" stroke="rgba(255,255,255,0.14)" stroke-width="1.2"/>
+          <path d="M40 37h64" stroke="rgba(255,255,255,0.35)" stroke-width="2" stroke-linecap="round"/>
+          <path d="M40 46h38" stroke="#5eead4" stroke-width="2" stroke-linecap="round"/>
+          <circle cx="140" cy="37" r="4" fill="#5eead4"/>
+        </svg>
+        <h3>Rust</h3>
+        <p>Zero garbage collection, predictable memory footprint, and single-binary distribution for macOS and Linux.</p>
+      </article>
+      <article class="pf-arch-card">
+        <svg viewBox="0 0 180 74" fill="none" aria-hidden="true">
+          <rect x="18" y="12" width="44" height="50" rx="6" stroke="rgba(255,255,255,0.14)" stroke-width="1.2"/>
+          <rect x="68" y="12" width="94" height="22" rx="6" stroke="#5eead4" stroke-width="1.2"/>
+          <rect x="68" y="40" width="44" height="22" rx="6" stroke="rgba(255,255,255,0.14)" stroke-width="1.2"/>
+          <rect x="118" y="40" width="44" height="22" rx="6" stroke="rgba(255,255,255,0.14)" stroke-width="1.2"/>
+        </svg>
+        <h3>GPUI</h3>
+        <p>Hardware-accelerated Metal and WGPU grid rendering with native IME composition and crisp typography.</p>
+      </article>
+      <article class="pf-arch-card">
+        <svg viewBox="0 0 180 74" fill="none" aria-hidden="true">
+          <circle cx="90" cy="37" r="14" stroke="#5eead4" stroke-width="1.3"/>
+          <circle cx="34" cy="22" r="5" fill="rgba(255,255,255,0.35)"/>
+          <circle cx="34" cy="52" r="5" fill="rgba(255,255,255,0.35)"/>
+          <circle cx="146" cy="37" r="5" fill="rgba(255,255,255,0.35)"/>
+          <path d="M39 22l37 12M39 52l37-12M104 37h37" stroke="rgba(255,255,255,0.18)" stroke-width="1.2"/>
+        </svg>
+        <h3>symd</h3>
+        <p>Owns PTYs, scrollback, OSC 133 spans, hooks, and buffers so closing any window never kills your work.</p>
+      </article>
+      <article class="pf-arch-card">
+        <svg viewBox="0 0 180 74" fill="none" aria-hidden="true">
+          <rect x="26" y="16" width="128" height="12" rx="4" stroke="rgba(255,255,255,0.14)" stroke-width="1.2"/>
+          <rect x="26" y="33" width="128" height="12" rx="4" stroke="#5eead4" stroke-width="1.2"/>
+          <rect x="26" y="50" width="90" height="12" rx="4" stroke="rgba(255,255,255,0.14)" stroke-width="1.2"/>
+        </svg>
+        <h3>manifest/v1</h3>
+        <p>One typed command schema shared across the desktop app, the <code>sym</code> CLI, and the stdio MCP server.</p>
+      </article>
     </div>
   </section>
 
@@ -331,46 +386,44 @@ sym pane.handoff --from pane-1 --to pane-2 --lines 60</code></pre>
     </div>
   </section>
 
-  <section class="getting-started">
-    <div>
-      <span class="eyebrow">Download v0.3.0</span>
-      <h2>Ship faster across every pane and host.</h2>
-      <p>Grab prebuilt bundles for macOS (Apple Silicon &amp; Intel) and Linux (Ubuntu x86-64 &amp; ARM64), or build directly from source.</p>
-    </div>
-    <div class="start-actions">
-      <a class="button primary" href="https://github.com/AnuragAmbuj/Symbiote/releases/tag/v0.3.0" target="_blank" rel="noopener">Get v0.3.0 →</a>
-      <a class="button" href="{{ '/installation/' | relative_url }}">Install guide</a>
-      <a class="text-link" href="https://github.com/AnuragAmbuj/Symbiote" target="_blank" rel="noopener">Browse source on GitHub ↗</a>
+  <section class="pf-closing">
+    <img src="{{ '/assets/symbiote.svg' | relative_url }}" width="40" height="40" alt="">
+    <h2>Have fun with Symbiote.</h2>
+    <p>Persistent shells, calm matte cards, and one protocol for humans and coding agents.</p>
+    <div class="pf-cta-row">
+      <a class="pf-btn-primary" href="https://github.com/AnuragAmbuj/Symbiote/releases/tag/v0.3.0" target="_blank" rel="noopener">Download v0.3.0</a>
+      <a class="pf-btn-secondary" href="{{ '/installation/' | relative_url }}">Install guide</a>
     </div>
   </section>
 
-  <section class="docs-index">
-    <div class="section-head">
-      <div>
-        <span class="eyebrow">Documentation</span>
-        <h2>Go deeper.</h2>
+  <div class="pf-divider" aria-hidden="true"></div>
+
+  <footer class="pf-footer">
+    <div class="pf-footer-grid">
+      <div class="pf-footer-col">
+        <p>Product</p>
+        <a href="{{ '/' | relative_url }}#features">Features</a>
+        <a href="{{ '/workspaces/' | relative_url }}">Workspaces &amp; recipes</a>
+        <a href="{{ '/remote-daemon/' | relative_url }}">Remote daemon</a>
+        <a href="{{ '/installation/' | relative_url }}">Download</a>
       </div>
-      <p>Complete guides, configuration schemas, security notes, and the live searchable CLI manifest.</p>
+      <div class="pf-footer-col">
+        <p>Docs</p>
+        <a href="{{ '/architecture/' | relative_url }}">Architecture</a>
+        <a href="{{ '/agents/' | relative_url }}">Agents &amp; policy</a>
+        <a href="{{ '/commands/' | relative_url }}">CLI reference</a>
+        <a href="{{ '/security/' | relative_url }}">Security model</a>
+      </div>
+      <div class="pf-footer-col">
+        <p>Project</p>
+        <a href="https://github.com/AnuragAmbuj/Symbiote" target="_blank" rel="noopener">GitHub ↗</a>
+        <a href="https://github.com/AnuragAmbuj/Symbiote/releases" target="_blank" rel="noopener">Releases ↗</a>
+        <a href="https://github.com/AnuragAmbuj/Symbiote/issues" target="_blank" rel="noopener">Issues ↗</a>
+      </div>
     </div>
-    <div class="docs-card-grid">
-      <a href="{{ '/installation/' | relative_url }}"><small>GETTING STARTED</small><strong>Installation</strong><span>macOS, Ubuntu, and source builds →</span></a>
-      <a href="{{ '/first-session/' | relative_url }}"><small>GETTING STARTED</small><strong>First session</strong><span>Hands-on tour of panes and splits →</span></a>
-      <a href="{{ '/architecture/' | relative_url }}"><small>PRODUCT</small><strong>Architecture</strong><span>Daemon ownership and manifest/v1 →</span></a>
-      <a href="{{ '/workspaces/' | relative_url }}"><small>PRODUCT</small><strong>Workspaces &amp; recipes</strong><span>.symbiote.toml, layouts, sync, piping →</span></a>
-      <a href="{{ '/remote-boxes/' | relative_url }}"><small>PRODUCT</small><strong>Remote Boxes</strong><span>SSH hosts, keys &amp; Keychain relogin →</span></a>
-      <a href="{{ '/remote-daemon/' | relative_url }}"><small>PRODUCT</small><strong>Remote daemon</strong><span>Supervise symd + agents over SSH →</span></a>
-      <a href="{{ '/keyboard-shortcuts/' | relative_url }}"><small>GUIDE</small><strong>Keyboard shortcuts</strong><span>Search, CSI u, splits, new windows →</span></a>
-      <a href="{{ '/settings/' | relative_url }}"><small>GUIDE</small><strong>Settings, profiles &amp; TOML</strong><span>Bell mode, themes, config.toml →</span></a>
-      <a href="{{ '/agents/' | relative_url }}"><small>GUIDE</small><strong>Agents, MCP &amp; policy</strong><span>Approval gates, handoff, hooks →</span></a>
-      <a href="{{ '/commands/' | relative_url }}"><small>REFERENCE</small><strong>CLI reference</strong><span>Live searchable manifest explorer →</span></a>
-      <a href="{{ '/security/' | relative_url }}"><small>REFERENCE</small><strong>Security model</strong><span>Sockets, policy gates &amp; SSH trust →</span></a>
-      <a href="{{ '/troubleshooting/' | relative_url }}"><small>HELP</small><strong>Troubleshooting</strong><span>Diagnose setup and daemon issues →</span></a>
+    <div class="pf-footer-bottom">
+      <span>v0.3.0 · Built by <a href="https://anuragambuj.com" target="_blank" rel="noopener">Anurag Ambuj</a> &amp; <a href="https://chesster.in" target="_blank" rel="noopener">chesster.in</a> · MIT license.</span>
+      <span>macOS &amp; Linux</span>
     </div>
-  </section>
-
-  <footer class="marketing-footer">
-    <a class="brand" href="{{ '/' | relative_url }}"><img src="{{ '/assets/symbiote.svg' | relative_url }}" width="26" height="26" alt=""><span>Symbiote</span></a>
-    <span>v0.3.0 · Built by <a href="https://anuragambuj.com" target="_blank" rel="noopener">Anurag Ambuj</a> &amp; <a href="https://chesster.in" target="_blank" rel="noopener">chesster.in</a> · MIT license.</span>
-    <a href="https://github.com/AnuragAmbuj/Symbiote" target="_blank" rel="noopener">GitHub ↗</a>
   </footer>
 </div>
