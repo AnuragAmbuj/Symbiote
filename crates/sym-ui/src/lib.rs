@@ -4849,15 +4849,24 @@ impl Shell {
             if waiting > 0 {
                 row = row.child(
                     div()
-                        .px(px(5.0))
-                        .rounded(px(99.0))
-                        .bg(hsla_u32(p.raised, 1.0))
-                        .border_1()
-                        .border_color(hsla_u32(p.blocked, 0.35))
-                        .text_size(px(10.0))
-                        .font_weight(gpui_kit::FontWeight::MEDIUM)
-                        .text_color(rgb(p.blocked))
-                        .child(shared(format!("{waiting}"))),
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .w(px(5.0))
+                                .h(px(5.0))
+                                .rounded_full()
+                                .bg(rgb(p.blocked)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                .text_color(rgb(p.muted))
+                                .child(shared(format!("{waiting}"))),
+                        ),
                 );
             } else {
                 row = row.child(
@@ -4936,27 +4945,18 @@ impl Shell {
                             .when(tab_needs, |r| {
                                 r.child(
                                     div()
-                                        .px(px(5.0))
-                                        .py(px(0.5))
-                                        .rounded(px(4.0))
-                                        .bg(hsla_u32(p.raised, 1.0))
-                                        .border_1()
-                                        .border_color(hsla_u32(p.blocked, 0.30))
-                                        .text_size(px(9.5))
-                                        .text_color(rgb(p.blocked))
-                                        .child(shared("Needs")),
+                                        .w(px(5.0))
+                                        .h(px(5.0))
+                                        .rounded_full()
+                                        .bg(rgb(p.blocked)),
                                 )
                             })
                             .when(!tab_needs && tab_done, |r| {
                                 r.child(
                                     div()
-                                        .px(px(5.0))
-                                        .py(px(0.5))
-                                        .rounded(px(4.0))
-                                        .bg(hsla_u32(p.raised, 1.0))
-                                        .text_size(px(9.5))
-                                        .text_color(rgb(p.muted))
-                                        .child(shared("Done")),
+                                        .text_size(px(10.0))
+                                        .text_color(rgb(p.dim))
+                                        .child(shared("done")),
                                 )
                             })
                             .when(!tab_needs && !tab_done && tab_working, |r| {
