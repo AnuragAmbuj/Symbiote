@@ -320,6 +320,26 @@ fn parse_cli(argv: &[String], json: &mut bool) -> Result<ParsedCli, String> {
     if *json && command.name == "pane.dump" && !args.iter().any(|(key, _)| key == "format") {
         args.push(("format".to_string(), "json".to_string()));
     }
+    if matches!(command.name, "msg.send" | "msg.publish" | "msg.recv") {
+        if let Ok(pid) = std::env::var("SYMBIOTE_PANE_ID")
+            && !pid.is_empty()
+        {
+            if command.name == "msg.recv" && !args.iter().any(|(k, _)| k == "pane") {
+                args.push(("pane".to_string(), pid.clone()));
+            }
+            if matches!(command.name, "msg.send" | "msg.publish")
+                && !args.iter().any(|(k, _)| k == "from_pane")
+            {
+                args.push(("from_pane".to_string(), pid));
+            }
+        }
+        if let Ok(tok) = std::env::var("SYMBIOTE_BUS_TOKEN")
+            && !tok.is_empty()
+            && !args.iter().any(|(k, _)| k == "token")
+        {
+            args.push(("token".to_string(), tok));
+        }
+    }
 
     let invocation = Invocation::new(command.name, args).map_err(|err| err.to_string())?;
     Ok(ParsedCli::Invoke { socket, invocation })
