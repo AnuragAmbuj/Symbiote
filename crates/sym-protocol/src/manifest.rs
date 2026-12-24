@@ -430,6 +430,22 @@ pub const COMMANDS: &[CommandSpec] = &[
         mutates: true,
     },
     CommandSpec {
+        name: "image.open",
+        category: "pane",
+        summary: "Open an image file in an auto-split viewer pane",
+        args: &[
+            ArgSpec::required("path", ArgKind::Text, "Path to the image file"),
+            ArgSpec::optional(
+                "dir",
+                ArgKind::Enum(&["right", "down"]),
+                "right",
+                "Split direction for the image pane",
+            ),
+            ArgSpec::optional("pane", ArgKind::Id, "", "Pane to split (default: focused)"),
+        ],
+        mutates: true,
+    },
+    CommandSpec {
         name: "list",
         category: "workspace",
         summary: "Print the workspace as text: spaces, tabs, panes and agent state",

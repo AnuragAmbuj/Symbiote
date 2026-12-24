@@ -165,6 +165,7 @@ pub struct Pane {
     git_dirty_count: usize,
     git_added: usize,
     git_deleted: usize,
+    image_path: Option<String>,
     last_cwd_poll: Option<Instant>,
     writer: Option<Box<dyn Write + Send>>,
     killer: Option<Box<dyn ChildKiller + Send + Sync>>,
@@ -213,6 +214,7 @@ impl Pane {
             git_dirty_count: 0,
             git_added: 0,
             git_deleted: 0,
+            image_path: None,
             last_cwd_poll: None,
             writer: spawned.writer,
             killer: spawned.killer,
@@ -324,6 +326,7 @@ impl Pane {
         snap.git_dirty_count = self.git_dirty_count;
         snap.git_added = self.git_added;
         snap.git_deleted = self.git_deleted;
+        snap.image_path = self.image_path.clone();
         snap
     }
 
@@ -361,6 +364,7 @@ impl Pane {
             git_dirty_count: self.git_dirty_count,
             git_added: self.git_added,
             git_deleted: self.git_deleted,
+            image_path: self.image_path.clone(),
         }
     }
 
@@ -3273,6 +3277,89 @@ impl Workspace {
                     return Err(format!("no hook `{id}`"));
                 }
                 Ok(Outcome::Text(format!("removed hook {id}")))
+            }
+            "image.open" => {
+                let target = self.resolve_pane(&arg("pane"))?;
+                let (s, t) = self
+                    .locate(&target)
+                    .ok_or_else(|| format!("no pane `{target}`"))?;
+                let raw_path = arg("path");
+                if raw_path.trim().is_empty() {
+                    return Err("image path cannot be empty".to_string());
+                }
+                let base_cwd = self.spaces[s].tabs[t]
+                    .panes
+                    .get(&target)
+                    .and_then(|pane| pane.cwd.clone())
+                    .or_else(|| std::env::current_dir().ok());
+                let candidate = {
+                    let p = PathBuf::from(raw_path.trim());
+                    if p.is_absolute() {
+                        p
+                    } else if let Some(cwd) = base_cwd {
+                        cwd.join(p)
+                    } else {
+                        p
+                    }
+                };
+                if !candidate.is_file() {
+                    return Err(format!("image file not found: {}", candidate.display()));
+                }
+                let abs_path = std::fs::canonicalize(&candidate).unwrap_or(candidate);
+                let title = abs_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("image")
+                    .to_string();
+                let dir = match arg("dir").as_str() {
+                    "down" => SplitDir::Down,
+                    _ => SplitDir::Right,
+                };
+                let id = PaneId(self.id("pane"));
+                let pane = Pane {
+                    title: title.clone(),
+                    grid: Term::new(80, 24, 0),
+                    agent: AgentState::Idle,
+                    agent_detail: String::new(),
+                    agent_session: None,
+                    agent_source: AgentSource::Unset,
+                    detected_agent_pid: None,
+                    running: true,
+                    cwd: abs_path.parent().map(Path::to_path_buf),
+                    has_osc7_cwd: false,
+                    git_branch: None,
+                    git_cache: None,
+                    osc7: Osc7Scanner::default(),
+                    osc133: Osc133Scanner::default(),
+                    commands: Vec::new(),
+                    exit_code: None,
+                    remain_on_exit: false,
+                    monitor_activity: false,
+                    monitor_silence_ms: None,
+                    has_activity: false,
+                    pipe_path: None,
+                    last_cmd: None,
+                    last_env: Vec::new(),
+                    git_dirty_count: 0,
+                    git_added: 0,
+                    git_deleted: 0,
+                    image_path: Some(abs_path.display().to_string()),
+                    last_cwd_poll: None,
+                    writer: None,
+                    killer: None,
+                    resize: None,
+                    pid: None,
+                };
+                let tab = &mut self.spaces[s].tabs[t];
+                if !tab.layout.split_oriented(&target, dir, false, id.clone()) {
+                    return Err(format!("`{target}` is not in the layout it belongs to"));
+                }
+                tab.zoomed = None;
+                tab.panes.insert(id.clone(), pane);
+                tab.focused = id.clone();
+                self.focused_pane = Some(id.clone());
+                self.touch();
+                Ok(Outcome::Text(format!("opened {title} in {}", id.0)))
             }
             "pane.break" => {
                 let target = self.resolve_pane(&arg("pane"))?;

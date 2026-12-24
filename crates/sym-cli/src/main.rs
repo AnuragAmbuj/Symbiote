@@ -216,6 +216,56 @@ fn parse_cli(argv: &[String], json: &mut bool) -> Result<ParsedCli, String> {
     if head == "skill" {
         return Ok(ParsedCli::Skill);
     }
+    if head == "img" || head == "imgcat" {
+        let mut path: Option<String> = None;
+        let mut dir = "right".to_string();
+        let mut pane: Option<String> = None;
+        let mut i = 1;
+        while i < rest.len() {
+            match rest[i].as_str() {
+                "--dir" | "-d" => {
+                    dir = rest
+                        .get(i + 1)
+                        .cloned()
+                        .ok_or_else(|| format!("`{head}` --dir requires `right` or `down`"))?;
+                    i += 2;
+                }
+                "--pane" | "-p" => {
+                    pane = Some(
+                        rest.get(i + 1)
+                            .cloned()
+                            .ok_or_else(|| format!("`{head}` --pane requires a pane id"))?,
+                    );
+                    i += 2;
+                }
+                other if path.is_none() => {
+                    path = Some(other.to_string());
+                    i += 1;
+                }
+                other => return Err(format!("unexpected argument `{other}` for `{head}`")),
+            }
+        }
+        let raw = path.ok_or_else(|| format!("usage: sym {head} <path> [--dir right|down]"))?;
+        let resolved = {
+            let p = PathBuf::from(&raw);
+            if p.is_absolute() {
+                p
+            } else if let Ok(cwd) = std::env::current_dir() {
+                cwd.join(p)
+            } else {
+                p
+            }
+        };
+        let mut args = vec![
+            ("path".to_string(), resolved.display().to_string()),
+            ("dir".to_string(), dir),
+        ];
+        if let Some(pid) = pane {
+            args.push(("pane".to_string(), pid));
+        }
+        let invocation = Invocation::new("image.open", args).map_err(|err| err.to_string())?;
+        return Ok(ParsedCli::Invoke { socket, invocation });
+    }
     if head == "remote" && rest.get(1).is_some_and(|word| word == "setup") {
         if rest[2..]
             .iter()

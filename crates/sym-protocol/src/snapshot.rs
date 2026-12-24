@@ -872,6 +872,9 @@ pub struct PaneSnapshot {
     /// Lines deleted vs HEAD in this pane's git repo (when known).
     #[serde(default)]
     pub git_deleted: usize,
+    /// When set, this pane displays an image file instead of a PTY grid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_path: Option<String>,
 }
 
 impl PaneSnapshot {
@@ -1263,6 +1266,7 @@ mod tests {
             git_dirty_count: 0,
             git_added: 0,
             git_deleted: 0,
+            image_path: None,
         }
     }
 
