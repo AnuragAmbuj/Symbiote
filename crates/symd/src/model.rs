@@ -166,6 +166,7 @@ pub struct Pane {
     git_added: usize,
     git_deleted: usize,
     image_path: Option<String>,
+    image_scan: crate::image_scan::InlineImageScanner,
     last_cwd_poll: Option<Instant>,
     writer: Option<Box<dyn Write + Send>>,
     killer: Option<Box<dyn ChildKiller + Send + Sync>>,
@@ -215,6 +216,7 @@ impl Pane {
             git_added: 0,
             git_deleted: 0,
             image_path: None,
+            image_scan: crate::image_scan::InlineImageScanner::default(),
             last_cwd_poll: None,
             writer: spawned.writer,
             killer: spawned.killer,
@@ -840,8 +842,10 @@ impl Workspace {
     /// started for by one event.
     pub fn feed(&mut self, pane_id: &PaneId, bytes: &[u8]) {
         let mut clipboard_update = None;
+        let mut detected_images = Vec::new();
         let is_focused = self.focused_pane.as_ref() == Some(pane_id);
         let found = if let Some(pane) = self.pane_mut(pane_id) {
+            detected_images = pane.image_scan.scan(bytes);
             if let Some(new_cwd) = pane.osc7.scan(bytes) {
                 if pane.cwd.as_ref() != Some(&new_cwd) {
                     pane.cwd = Some(new_cwd);
@@ -966,8 +970,68 @@ impl Workspace {
                 self.clipboard = Some(clip);
                 self.clipboard_seq += 1;
             }
+            for img in detected_images {
+                let _ = self.open_image_pane(pane_id, img.title, img.path, SplitDir::Right);
+            }
             self.touch();
         }
+    }
+
+    fn open_image_pane(
+        &mut self,
+        target: &PaneId,
+        title: String,
+        abs_path: PathBuf,
+        dir: SplitDir,
+    ) -> Result<PaneId, String> {
+        let (s, t) = self
+            .locate(target)
+            .ok_or_else(|| format!("no pane `{target}`"))?;
+        let id = PaneId(self.id("pane"));
+        let pane = Pane {
+            title,
+            grid: Term::new(80, 24, 0),
+            agent: AgentState::Idle,
+            agent_detail: String::new(),
+            agent_session: None,
+            agent_source: AgentSource::Unset,
+            detected_agent_pid: None,
+            running: true,
+            cwd: abs_path.parent().map(Path::to_path_buf),
+            has_osc7_cwd: false,
+            git_branch: None,
+            git_cache: None,
+            osc7: Osc7Scanner::default(),
+            osc133: Osc133Scanner::default(),
+            commands: Vec::new(),
+            exit_code: None,
+            remain_on_exit: false,
+            monitor_activity: false,
+            monitor_silence_ms: None,
+            has_activity: false,
+            pipe_path: None,
+            last_cmd: None,
+            last_env: Vec::new(),
+            git_dirty_count: 0,
+            git_added: 0,
+            git_deleted: 0,
+            image_path: Some(abs_path.display().to_string()),
+            image_scan: crate::image_scan::InlineImageScanner::default(),
+            last_cwd_poll: None,
+            writer: None,
+            killer: None,
+            resize: None,
+            pid: None,
+        };
+        let tab = &mut self.spaces[s].tabs[t];
+        if !tab.layout.split_oriented(target, dir, false, id.clone()) {
+            return Err(format!("`{target}` is not in the layout it belongs to"));
+        }
+        tab.zoomed = None;
+        tab.panes.insert(id.clone(), pane);
+        tab.focused = id.clone();
+        self.focused_pane = Some(id.clone());
+        Ok(id)
     }
 
     /// Look for a known coding-agent process under each pane shell and fill in
@@ -3315,49 +3379,7 @@ impl Workspace {
                     "down" => SplitDir::Down,
                     _ => SplitDir::Right,
                 };
-                let id = PaneId(self.id("pane"));
-                let pane = Pane {
-                    title: title.clone(),
-                    grid: Term::new(80, 24, 0),
-                    agent: AgentState::Idle,
-                    agent_detail: String::new(),
-                    agent_session: None,
-                    agent_source: AgentSource::Unset,
-                    detected_agent_pid: None,
-                    running: true,
-                    cwd: abs_path.parent().map(Path::to_path_buf),
-                    has_osc7_cwd: false,
-                    git_branch: None,
-                    git_cache: None,
-                    osc7: Osc7Scanner::default(),
-                    osc133: Osc133Scanner::default(),
-                    commands: Vec::new(),
-                    exit_code: None,
-                    remain_on_exit: false,
-                    monitor_activity: false,
-                    monitor_silence_ms: None,
-                    has_activity: false,
-                    pipe_path: None,
-                    last_cmd: None,
-                    last_env: Vec::new(),
-                    git_dirty_count: 0,
-                    git_added: 0,
-                    git_deleted: 0,
-                    image_path: Some(abs_path.display().to_string()),
-                    last_cwd_poll: None,
-                    writer: None,
-                    killer: None,
-                    resize: None,
-                    pid: None,
-                };
-                let tab = &mut self.spaces[s].tabs[t];
-                if !tab.layout.split_oriented(&target, dir, false, id.clone()) {
-                    return Err(format!("`{target}` is not in the layout it belongs to"));
-                }
-                tab.zoomed = None;
-                tab.panes.insert(id.clone(), pane);
-                tab.focused = id.clone();
-                self.focused_pane = Some(id.clone());
+                let id = self.open_image_pane(&target, title.clone(), abs_path, dir)?;
                 self.touch();
                 Ok(Outcome::Text(format!("opened {title} in {}", id.0)))
             }

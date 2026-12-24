@@ -6,6 +6,7 @@
 //! lets an integration test drive a real socket the way the UI and the CLI do.
 
 pub mod agent_history;
+pub mod image_scan;
 pub mod keyring;
 pub mod keys;
 pub mod model;
