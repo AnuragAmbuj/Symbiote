@@ -7,13 +7,13 @@
 
 ## Screenshots
 
-| Workspace & Pill Tabs | Full-Width Terminal |
+| Workspace (Dark) | Workspace (Day) |
 | --- | --- |
-| ![Workspace](assets/screenshots/workspace.png) | ![Collapsed Sidebar Workspace](assets/screenshots/workspace-collapsed.png) |
+| ![Workspace](assets/screenshots/workspace.png) | ![Workspace Day](assets/screenshots/workspace-day.png) |
 
-| Settings · Appearance | Settings · Agents |
+| Split Panes & Layouts | Full-Width Terminal |
 | --- | --- |
-| ![Settings Appearance](assets/screenshots/settings-appearance.png) | ![Settings Agents](assets/screenshots/settings-agents.png) |
+| ![Split Panes](assets/screenshots/workspace-split.png) | ![Collapsed Sidebar Workspace](assets/screenshots/workspace-collapsed.png) |
 
 ## Highlights
 
