@@ -4846,7 +4846,6 @@ mod tests {
 
     #[test]
     fn remote_box_lifecycle_and_ssh_spawn_inheritance() {
-        use std::sync::mpsc;
         use std::sync::{Arc, Mutex};
 
         struct RecordingHost {
@@ -4879,7 +4878,7 @@ mod tests {
         let host: Arc<dyn Host> = Arc::new(RecordingHost {
             specs: Arc::clone(&specs),
         });
-        let (tx, _rx) = mpsc::channel();
+        let (tx, _rx) = std::sync::mpsc::channel();
         let mut ws = Workspace::new(host, tx, Theme::default(), PathBuf::from("/tmp/symd.sock"));
 
         // 1. Add a remote box
@@ -5103,7 +5102,6 @@ mod tests {
 
     #[test]
     fn user_config_applies_to_local_spawns_and_runtime_options() {
-        use std::sync::mpsc;
         use std::sync::{Arc, Mutex};
 
         struct RecordingHost {
@@ -5161,7 +5159,7 @@ EDITOR = "nvim"
         let host: Arc<dyn Host> = Arc::new(RecordingHost {
             specs: Arc::clone(&specs),
         });
-        let (tx, _rx) = mpsc::channel();
+        let (tx, _rx) = std::sync::mpsc::channel();
         let mut ws = Workspace::new(host, tx, Theme::default(), PathBuf::from("/tmp/symd.sock"))
             .with_user_config(cfg);
 
@@ -5197,5 +5195,164 @@ EDITOR = "nvim"
         )
         .expect("set bold-is-bright");
         assert!(ws.theme.terminal.bold_is_bright);
+    }
+
+    #[test]
+    fn scoped_message_bus_enforces_tokens_and_space_boundaries() {
+        struct RecordingHost {
+            specs: Arc<Mutex<Vec<SpawnSpec>>>,
+        }
+        impl Host for RecordingHost {
+            fn spawn(&self, spec: &SpawnSpec) -> Result<SpawnedPane, String> {
+                self.specs.lock().unwrap().push(spec.clone());
+                Ok(SpawnedPane {
+                    reader: None,
+                    writer: None,
+                    resize: None,
+                    killer: None,
+                    pid: None,
+                })
+            }
+        }
+
+        let specs = Arc::new(Mutex::new(Vec::new()));
+        let host: Arc<dyn Host> = Arc::new(RecordingHost {
+            specs: Arc::clone(&specs),
+        });
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut ws = Workspace::new(host, tx, Theme::default(), PathBuf::from("/tmp/symd.sock"));
+
+        // Space 1 with two panes (p1, p2)
+        ws.dispatch_builtin("space.new", &[("name".into(), "app".into())])
+            .expect("space app");
+        ws.dispatch_builtin("pane.split", &[("dir".into(), "right".into())])
+            .expect("split p2");
+        // Space 2 with one pane (p3)
+        ws.dispatch_builtin("space.new", &[("name".into(), "other".into())])
+            .expect("space other");
+
+        let recorded = specs.lock().unwrap();
+        assert_eq!(recorded.len(), 3);
+        let env_of = |idx: usize, key: &str| {
+            recorded[idx]
+                .env
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.clone())
+                .expect("env var present")
+        };
+        let p1 = env_of(0, "SYMBIOTE_PANE_ID");
+        let tok1 = env_of(0, "SYMBIOTE_BUS_TOKEN");
+        let p2 = env_of(1, "SYMBIOTE_PANE_ID");
+        let tok2 = env_of(1, "SYMBIOTE_BUS_TOKEN");
+        let p3 = env_of(2, "SYMBIOTE_PANE_ID");
+        drop(recorded);
+
+        // Wrong token is rejected (spoofing prevention).
+        assert!(
+            ws.dispatch_builtin(
+                "msg.send",
+                &[
+                    ("to".into(), p2.clone()),
+                    ("topic".into(), "build".into()),
+                    ("payload".into(), "spoof".into()),
+                    ("from_pane".into(), p1.clone()),
+                    ("token".into(), "bad-token".into()),
+                ],
+            )
+            .is_err()
+        );
+
+        // Same-space send succeeds with valid token and delivers to p2's mailbox.
+        ws.dispatch_builtin(
+            "msg.send",
+            &[
+                ("to".into(), p2.clone()),
+                ("topic".into(), "build.ready".into()),
+                ("payload".into(), "ok".into()),
+                ("from_pane".into(), p1.clone()),
+                ("token".into(), tok1.clone()),
+            ],
+        )
+        .expect("same-space msg.send");
+
+        let recvd = ws
+            .dispatch_builtin(
+                "msg.recv",
+                &[
+                    ("pane".into(), p2.clone()),
+                    ("topic".into(), "build.ready".into()),
+                    ("token".into(), tok2.clone()),
+                ],
+            )
+            .expect("msg.recv");
+        match recvd {
+            Outcome::Json(v) => {
+                let arr = v.as_array().expect("array");
+                assert_eq!(arr.len(), 1);
+                assert_eq!(arr[0]["from_pane"], p1);
+                assert_eq!(arr[0]["payload"], "ok");
+            }
+            _ => panic!("expected json"),
+        }
+
+        // Cross-space send is blocked by default.
+        assert!(
+            ws.dispatch_builtin(
+                "msg.send",
+                &[
+                    ("to".into(), p3.clone()),
+                    ("topic".into(), "leak".into()),
+                    ("payload".into(), "nope".into()),
+                    ("from_pane".into(), p1.clone()),
+                    ("token".into(), tok1.clone()),
+                ],
+            )
+            .is_err()
+        );
+
+        // Cross-space send succeeds when explicitly opted in.
+        ws.dispatch_builtin(
+            "msg.send",
+            &[
+                ("to".into(), p3.clone()),
+                ("topic".into(), "handoff".into()),
+                ("payload".into(), "allowed".into()),
+                ("from_pane".into(), p1.clone()),
+                ("token".into(), tok1.clone()),
+                ("allow_cross_space".into(), "true".into()),
+            ],
+        )
+        .expect("explicit cross-space send");
+
+        // Publish fans out only within sender's space (p2 gets it, p3 does not).
+        ws.dispatch_builtin(
+            "msg.publish",
+            &[
+                ("channel".into(), "db:ready".into()),
+                ("payload".into(), "5432".into()),
+                ("from_pane".into(), p1.clone()),
+                ("token".into(), tok1),
+            ],
+        )
+        .expect("msg.publish");
+
+        let p2_list = ws
+            .dispatch_builtin("msg.list", &[("pane".into(), p2)])
+            .expect("msg.list p2");
+        let p3_list = ws
+            .dispatch_builtin("msg.list", &[("pane".into(), p3)])
+            .expect("msg.list p3");
+        match (p2_list, p3_list) {
+            (Outcome::Json(v2), Outcome::Json(v3)) => {
+                assert_eq!(v2.as_array().unwrap().len(), 1);
+                assert_eq!(v2[0]["topic"], "db:ready");
+                // p3 only has the explicit cross-space message, not `db:ready`.
+                let arr3 = v3.as_array().unwrap();
+                assert_eq!(arr3.len(), 1);
+                assert_eq!(arr3[0]["topic"], "handoff");
+            }
+            _ => panic!("expected json lists"),
+        }
     }
 }

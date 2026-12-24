@@ -336,4 +336,64 @@ mod tests {
         assert_eq!(bus.list(Some(&p2)).len(), 1);
         assert_eq!(bus.recv(&p2, None, 10).len(), 1);
     }
+
+    #[test]
+    fn expired_messages_are_pruned_on_list_and_recv() {
+        let mut bus = MessageBus::new();
+        let p1 = PaneId("pane-1".into());
+        let p2 = PaneId("pane-2".into());
+        let past = BusMessage {
+            id: "msg-expired".into(),
+            from_pane: Some(p1.0.clone()),
+            to_pane: p2.0.clone(),
+            topic: "old".into(),
+            payload: "stale".into(),
+            created_at: 1,
+            expires_at: 2,
+        };
+        bus.queues.entry(p2.clone()).or_default().push_back(past);
+        assert!(bus.list(Some(&p2)).is_empty());
+        assert!(bus.recv(&p2, None, 10).is_empty());
+    }
+
+    #[test]
+    fn queue_evicts_oldest_when_full() {
+        let mut bus = MessageBus::new();
+        let p2 = PaneId("pane-2".into());
+        for i in 0..(MAX_QUEUE_PER_PANE + 5) {
+            bus.send(None, &p2, "stream".into(), i.to_string(), None)
+                .unwrap();
+        }
+        let msgs = bus.recv(&p2, None, MAX_QUEUE_PER_PANE);
+        assert_eq!(msgs.len(), MAX_QUEUE_PER_PANE);
+        assert_eq!(msgs[0].payload, "5");
+        assert_eq!(msgs[MAX_QUEUE_PER_PANE - 1].payload, (MAX_QUEUE_PER_PANE + 4).to_string());
+    }
+
+    #[test]
+    fn remove_pane_revokes_token_and_clears_queue() {
+        let mut bus = MessageBus::new();
+        let p1 = PaneId("pane-1".into());
+        let p2 = PaneId("pane-2".into());
+        let tok1 = bus.register_pane(&p1);
+        bus.send(Some(&p1), &p2, "t".into(), "hi".into(), None)
+            .unwrap();
+        bus.remove_pane(&p1);
+        bus.remove_pane(&p2);
+        assert!(bus.verify_sender(Some(&p1), Some(&tok1)).is_err());
+        assert!(bus.recv(&p2, None, 10).is_empty());
+    }
+
+    #[test]
+    fn rejects_empty_topic_channel_and_orphan_token() {
+        let mut bus = MessageBus::new();
+        let p1 = PaneId("pane-1".into());
+        let p2 = PaneId("pane-2".into());
+        assert!(bus.send(Some(&p1), &p2, "   ".into(), "x".into(), None).is_err());
+        assert!(
+            bus.publish(Some(&p1), &[p2.clone()], "".into(), "x".into(), None)
+                .is_err()
+        );
+        assert!(bus.verify_sender(None, Some("abc")).is_err());
+    }
 }
