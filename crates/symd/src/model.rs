@@ -549,6 +549,7 @@ pub struct Workspace {
     popup: Option<PopupSnapshot>,
     pending_approvals: Vec<ApprovalRequest>,
     hooks: Vec<HookEntry>,
+    bus: crate::bus::MessageBus,
     approval_policy_enabled: bool,
     shared_palette: Arc<Mutex<Palette>>,
     shared_clipboard: Arc<Mutex<Option<String>>>,
@@ -590,6 +591,7 @@ impl Workspace {
             popup: None,
             pending_approvals: Vec::new(),
             hooks: Vec::new(),
+            bus: crate::bus::MessageBus::new(),
             approval_policy_enabled: false,
             shared_palette,
             shared_clipboard,
@@ -1632,6 +1634,9 @@ impl Workspace {
             args = vec!["-lc".to_string(), cmd_line.to_string()];
         }
         env.extend(extra_env.clone());
+        let bus_token = self.bus.register_pane(id);
+        env.push(("SYMBIOTE_PANE_ID".to_string(), id.0.clone()));
+        env.push(("SYMBIOTE_BUS_TOKEN".to_string(), bus_token));
         let cwd = cwd.or_else(|| {
             self.user_config
                 .cwd
@@ -2600,6 +2605,7 @@ impl Workspace {
                 let tab = &mut self.spaces[s].tabs[t];
                 if let Some(mut pane) = tab.panes.remove(&target) {
                     pane.kill();
+                    self.bus.remove_pane(&target);
                 }
                 if tab.panes.is_empty() {
                     self.close_tab(s, t);
@@ -3382,6 +3388,90 @@ impl Workspace {
                 let id = self.open_image_pane(&target, title.clone(), abs_path, dir)?;
                 self.touch();
                 Ok(Outcome::Text(format!("opened {title} in {}", id.0)))
+            }
+            "msg.list" => {
+                let filter = (!arg("pane").is_empty()).then(|| PaneId(arg("pane")));
+                let items = self.bus.list(filter.as_ref());
+                Ok(Outcome::Json(
+                    serde_json::to_value(items).unwrap_or(serde_json::Value::Array(Vec::new())),
+                ))
+            }
+            "msg.send" => {
+                let to = PaneId(arg("to"));
+                let (to_s, _) = self
+                    .locate(&to)
+                    .ok_or_else(|| format!("no recipient pane `{to}`"))?;
+                let from_id = (!arg("from_pane").is_empty()).then(|| PaneId(arg("from_pane")));
+                let tok = arg("token");
+                self.bus
+                    .verify_sender(from_id.as_ref(), (!tok.is_empty()).then_some(tok.as_str()))?;
+                let allow_cross = arg("allow_cross_space") == "true";
+                if let Some(ref sender) = from_id {
+                    let (from_s, _) = self
+                        .locate(sender)
+                        .ok_or_else(|| format!("no sender pane `{sender}`"))?;
+                    if from_s != to_s && !allow_cross {
+                        return Err(format!(
+                            "cross-space send from `{sender}` to `{to}` blocked (pass --allow_cross_space true to override)"
+                        ));
+                    }
+                }
+                let ttl = (!arg("ttl_secs").is_empty())
+                    .then(|| arg("ttl_secs").parse::<u64>().ok())
+                    .flatten();
+                let msg = self
+                    .bus
+                    .send(from_id.as_ref(), &to, arg("topic"), arg("payload"), ttl)?;
+                Ok(Outcome::Json(
+                    serde_json::to_value(msg).unwrap_or(serde_json::Value::Null),
+                ))
+            }
+            "msg.publish" => {
+                let from_id = (!arg("from_pane").is_empty()).then(|| PaneId(arg("from_pane")));
+                let tok = arg("token");
+                self.bus
+                    .verify_sender(from_id.as_ref(), (!tok.is_empty()).then_some(tok.as_str()))?;
+                let space_idx = if let Some(ref sender) = from_id {
+                    self.locate(sender)
+                        .map(|(s, _)| s)
+                        .ok_or_else(|| format!("no sender pane `{sender}`"))?
+                } else {
+                    let focused = self.resolve_pane("")?;
+                    self.locate(&focused)
+                        .map(|(s, _)| s)
+                        .ok_or_else(|| "no active space".to_string())?
+                };
+                let targets: Vec<PaneId> = self.spaces[space_idx]
+                    .tabs
+                    .iter()
+                    .flat_map(|t| t.panes.keys().cloned())
+                    .collect();
+                let ttl = (!arg("ttl_secs").is_empty())
+                    .then(|| arg("ttl_secs").parse::<u64>().ok())
+                    .flatten();
+                let delivered = self.bus.publish(
+                    from_id.as_ref(),
+                    &targets,
+                    arg("channel"),
+                    arg("payload"),
+                    ttl,
+                )?;
+                Ok(Outcome::Json(serde_json::json!({
+                    "delivered": delivered.len(),
+                    "messages": delivered,
+                })))
+            }
+            "msg.recv" => {
+                let target = self.resolve_pane(&arg("pane"))?;
+                let tok = arg("token");
+                self.bus
+                    .verify_sender(Some(&target), (!tok.is_empty()).then_some(tok.as_str()))?;
+                let topic = (!arg("topic").is_empty()).then(|| arg("topic"));
+                let limit = arg("limit").parse::<usize>().unwrap_or(20);
+                let items = self.bus.recv(&target, topic.as_deref(), limit);
+                Ok(Outcome::Json(
+                    serde_json::to_value(items).unwrap_or(serde_json::Value::Array(Vec::new())),
+                ))
             }
             "pane.break" => {
                 let target = self.resolve_pane(&arg("pane"))?;
