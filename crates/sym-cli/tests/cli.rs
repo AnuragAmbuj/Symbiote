@@ -715,3 +715,70 @@ fn remote_profiles_list_use_remove_and_local() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn msg_commands_auto_attach_pane_id_and_bus_token_from_env() {
+    let daemon = MockDaemon::start("msg-env", |req| match req {
+        Request::Invoke { .. } => Response::Json {
+            value: serde_json::json!({ "ok": true }),
+        },
+        other => Response::Error {
+            message: format!("unexpected {other:?}"),
+        },
+    });
+    let sock = daemon.socket.to_str().expect("utf8 path");
+
+    let send_out = Command::new(env!("CARGO_BIN_EXE_sym"))
+        .args([
+            "--socket",
+            sock,
+            "msg.send",
+            "--to",
+            "pane-2",
+            "--topic",
+            "build.ready",
+            "--payload",
+            "ok",
+        ])
+        .env("SYMBIOTE_PANE_ID", "pane-1")
+        .env("SYMBIOTE_BUS_TOKEN", "tok-secret")
+        .output()
+        .expect("run sym msg.send");
+    assert!(
+        send_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&send_out.stderr)
+    );
+
+    let recv_out = Command::new(env!("CARGO_BIN_EXE_sym"))
+        .args(["--socket", sock, "msg.recv", "--topic", "build.ready"])
+        .env("SYMBIOTE_PANE_ID", "pane-2")
+        .env("SYMBIOTE_BUS_TOKEN", "tok-two")
+        .output()
+        .expect("run sym msg.recv");
+    assert!(
+        recv_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&recv_out.stderr)
+    );
+
+    let reqs = daemon.take_requests();
+    assert_eq!(reqs.len(), 2);
+    match &reqs[0] {
+        Request::Invoke { invocation } => {
+            assert_eq!(invocation.command(), "msg.send");
+            assert_eq!(invocation.get("from_pane"), Some("pane-1"));
+            assert_eq!(invocation.get("token"), Some("tok-secret"));
+            assert_eq!(invocation.get("to"), Some("pane-2"));
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    match &reqs[1] {
+        Request::Invoke { invocation } => {
+            assert_eq!(invocation.command(), "msg.recv");
+            assert_eq!(invocation.get("pane"), Some("pane-2"));
+            assert_eq!(invocation.get("token"), Some("tok-two"));
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+}
