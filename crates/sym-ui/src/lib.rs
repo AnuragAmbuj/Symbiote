@@ -6501,7 +6501,29 @@ impl Shell {
                         ),
                 )
             })
-            .child(grid_wrap)
+            .child(if let Some(img_path) = pane.image_path.clone() {
+                div()
+                    .id(SharedString::from(format!("image-view-{}", pane.id.0)))
+                    .flex_grow(1.0)
+                    .size_full()
+                    .min_w_0()
+                    .min_h_0()
+                    .p(px(12.0))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .bg(rgb(p.term_bg))
+                    .overflow_hidden()
+                    .child(
+                        gpui_kit::img(std::path::PathBuf::from(img_path))
+                            .size_full()
+                            .object_fit(gpui_kit::ObjectFit::Contain),
+                    )
+                    .into_any_element()
+            } else {
+                grid_wrap.into_any_element()
+            })
             .when(!pane.running && pane.remain_on_exit, |el| {
                 let pid_respawn = pane.id.clone();
                 let exit_label = match pane.exit_code {
@@ -10259,6 +10281,7 @@ mod tests {
             git_dirty_count: 0,
             git_added: 0,
             git_deleted: 0,
+            image_path: None,
         }
     }
 

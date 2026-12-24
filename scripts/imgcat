@@ -1,0 +1,3 @@
+#!/usr/bin/env sh
+# Thin wrapper that opens an image in an auto-split Symbiote viewer pane.
+exec sym img "$@"

@@ -643,6 +643,7 @@ impl Term {
             git_dirty_count: 0,
             git_added: 0,
             git_deleted: 0,
+            image_path: None,
         }
     }
 
