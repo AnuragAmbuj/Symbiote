@@ -158,6 +158,7 @@ pub(crate) const fn platform_shortcut_label(
 }
 
 #[derive(Clone)]
+#[allow(dead_code)]
 struct ToolbarFocusHandles {
     search: FocusHandle,
     split_right: FocusHandle,
@@ -510,6 +511,7 @@ struct DividerDrag {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 enum SidebarSplit {
     SpacesAgents,
     AgentsBoxes,
@@ -684,9 +686,12 @@ pub struct Shell {
     scroll_accum: HashMap<PaneId, f32>,
     divider_drag: Option<DividerDrag>,
     sidebar_drag: Option<SidebarDrag>,
+    sidebar_width: Option<f32>,
+    sidebar_width_drag: Option<(f32, f32)>,
     sidebar_spaces_height: Option<f32>,
     sidebar_boxes_height: Option<f32>,
     sidebar_geometry: Arc<Mutex<SidebarGeometry>>,
+    collapsed_spaces: std::collections::HashSet<SpaceId>,
     hovered_pane: Option<PaneId>,
     window_drag_pending: bool,
 
@@ -769,9 +774,12 @@ impl Shell {
             scroll_accum: HashMap::new(),
             divider_drag: None,
             sidebar_drag: None,
+            sidebar_width: None,
+            sidebar_width_drag: None,
             sidebar_spaces_height: None,
             sidebar_boxes_height: None,
             sidebar_geometry: Arc::new(Mutex::new(SidebarGeometry::default())),
+            collapsed_spaces: std::collections::HashSet::new(),
             hovered_pane: None,
             window_drag_pending: false,
             settings,
@@ -4433,7 +4441,7 @@ impl Shell {
                 44.0
             }
         } else {
-            252.0
+            self.sidebar_width.unwrap_or(252.0).clamp(196.0, 420.0)
         };
 
         // 1. Brand header (46px high, window-drag enabled, macOS traffic lights space).
@@ -4727,6 +4735,9 @@ impl Shell {
 
             let _ = space_avatar_color(idx);
             let avatar = space_avatar_char(&space.name);
+            let is_collapsed_space = self.collapsed_spaces.contains(&space.id);
+            let space_id_toggle = space.id.clone();
+            let has_nested_tabs = active && space.tabs.len() > 1;
             let mut row = div()
                 .id(SharedString::from(format!("space-{}", space.id.0)))
                 .flex()
@@ -4734,8 +4745,8 @@ impl Shell {
                 .items_center()
                 .h(px(29.0))
                 .flex_shrink_0()
-                .px(px(8.0))
-                .gap(px(9.0))
+                .px(px(6.0))
+                .gap(px(6.0))
                 .rounded(px(6.0))
                 .bg(if active {
                     hsla_u32(p.selected, 1.0)
@@ -4819,6 +4830,34 @@ impl Shell {
                     }
                     cx.notify();
                 }))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("space-chevron-{}", space.id.0)))
+                        .w(px(14.0))
+                        .h(px(18.0))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(4.0))
+                        .text_size(px(10.5))
+                        .text_color(rgb(if has_nested_tabs { p.muted } else { p.chrome }))
+                        .when(has_nested_tabs, |el| {
+                            el.hover(|s| s.bg(rgb(p.hover)).text_color(rgb(p.foreground)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    if !this.collapsed_spaces.remove(&space_id_toggle) {
+                                        this.collapsed_spaces.insert(space_id_toggle.clone());
+                                    }
+                                    cx.notify();
+                                }))
+                        })
+                        .child(shared(if has_nested_tabs {
+                            if is_collapsed_space { "›" } else { "⌄" }
+                        } else {
+                            ""
+                        })),
+                )
                 .child(
                     div()
                         .w(px(18.0))
@@ -4931,7 +4970,18 @@ impl Shell {
                 );
             }
             spaces_list = spaces_list.child(row.test_observed());
-            if active && space.tabs.len() > 1 {
+            if has_nested_tabs && !is_collapsed_space {
+                let mut tree_group = div()
+                    .flex()
+                    .flex_col()
+                    .flex_shrink_0()
+                    .mt(px(3.0))
+                    .mb(px(4.0))
+                    .ml(px(28.0))
+                    .pl(px(10.0))
+                    .gap(px(2.0))
+                    .border_l_1()
+                    .border_color(hsla_u32(p.border, 0.9));
                 for tab in &space.tabs {
                     let tab_active = space.active_tab.as_ref() == Some(&tab.id);
                     let sid_pick = space.id.clone();
@@ -4951,19 +5001,18 @@ impl Shell {
                     } else {
                         tab.title.clone()
                     };
-                    spaces_list = spaces_list.child(
+                    tree_group = tree_group.child(
                         div()
                             .id(SharedString::from(format!("nested-tab-{}", tab.id.0)))
                             .flex()
                             .flex_row()
                             .items_center()
                             .gap(px(6.0))
-                            .pl(px(28.0))
-                            .pr(px(8.0))
-                            .py(px(3.5))
+                            .px(px(8.0))
+                            .py(px(4.0))
                             .rounded(px(6.0))
                             .bg(if tab_active {
-                                hsla_u32(p.raised, 0.85)
+                                hsla_u32(p.raised, 0.9)
                             } else {
                                 hsla_u32(p.chrome, 0.0)
                             })
@@ -5036,6 +5085,110 @@ impl Shell {
                             }),
                     );
                 }
+                spaces_list = spaces_list.child(tree_group);
+            }
+        }
+
+        // Seamless Remote Boxes group inside SPACES (subtle "Remote" sub-label).
+        if !collapsed && !self.snapshot.boxes.is_empty() {
+            spaces_list = spaces_list.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .mt(px(8.0))
+                    .mb(px(2.0))
+                    .px(px(8.0))
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                            .text_color(rgb(p.dim))
+                            .child(shared("Remote")),
+                    )
+                    .child(
+                        div()
+                            .id("add-box-btn")
+                            .w(px(18.0))
+                            .h(px(18.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.0))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(p.hover)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_remote_box_dialog();
+                                cx.notify();
+                            }))
+                            .child(icon(PLUS, 11.0, p.dim)),
+                    ),
+            );
+            for bx in &self.snapshot.boxes {
+                let dot_color = match bx.status {
+                    sym_protocol::RemoteBoxStatus::Connected => p.accent,
+                    sym_protocol::RemoteBoxStatus::Connecting => p.muted,
+                    sym_protocol::RemoteBoxStatus::Disconnected => p.dim,
+                    sym_protocol::RemoteBoxStatus::Error => p.blocked,
+                };
+                let box_id_click = bx.id.clone();
+                let box_id_ctx = bx.id.clone();
+                spaces_list = spaces_list.child(
+                    div()
+                        .id(SharedString::from(format!("box-row-{}", bx.id)))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .h(px(28.0))
+                        .flex_shrink_0()
+                        .px(px(8.0))
+                        .gap(px(7.0))
+                        .rounded(px(6.0))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(p.hover)))
+                        .tooltip({
+                            let tip = if bx.detail.is_empty() {
+                                format!("{} ({})", bx.name, bx.host)
+                            } else {
+                                format!("{} ({}) — {}", bx.name, bx.host, bx.detail)
+                            };
+                            move |window, cx| Tooltip::new(tip.clone()).build(window, cx)
+                        })
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.open_context_menu(
+                                    menus::MenuTarget::RemoteBox(box_id_ctx.clone()),
+                                    event.position,
+                                );
+                                cx.notify();
+                            }),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.run_cmd("box.connect", &[("box_id", box_id_click.clone())]);
+                            cx.notify();
+                        }))
+                        .child(icon(MONITOR, 13.0, p.muted))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(12.5))
+                                .text_color(rgb(p.foreground))
+                                .child(shared(bx.name.clone())),
+                        )
+                        .child(
+                            div()
+                                .w(px(5.5))
+                                .h(px(5.5))
+                                .flex_shrink_0()
+                                .rounded_full()
+                                .bg(rgb(dot_color)),
+                        ),
+                );
             }
         }
 
@@ -5691,7 +5844,29 @@ impl Shell {
                     .when(boxes_fixed, |el| el.min_h_0())
             });
 
-        // 4. Footer icon-first action bar.
+        // 4. Minimal app-level footer: activity/token meter + History, New Window, Settings.
+        let total_panes: usize = self
+            .snapshot
+            .spaces
+            .iter()
+            .flat_map(|s| &s.tabs)
+            .map(|t| t.panes.len())
+            .sum();
+        let active_agents: usize = self
+            .snapshot
+            .spaces
+            .iter()
+            .flat_map(|s| &s.tabs)
+            .flat_map(|t| &t.panes)
+            .filter(|pane| pane.agent == AgentState::Working)
+            .count();
+        let meter_label = if !self.connected {
+            "offline".to_string()
+        } else if active_agents > 0 {
+            format!("{active_agents} active · {total_panes}p")
+        } else {
+            format!("{total_panes} panes")
+        };
         let footer = div()
             .flex()
             .flex_row()
@@ -5702,123 +5877,128 @@ impl Shell {
             .bg(rgb(p.chrome))
             .border_t_1()
             .border_color(rgb(p.border))
-            .px(px(10.0))
+            .px(px(if collapsed { 6.0 } else { 10.0 }))
+            .when(!collapsed, |el| {
+                el.child(
+                    div()
+                        .id("footer-activity-meter")
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .min_w_0()
+                        .text_size(px(11.0))
+                        .text_color(rgb(p.muted))
+                        .tooltip(|window, cx| {
+                            Tooltip::new("Daemon activity (token meter ready when agents report usage)")
+                                .build(window, cx)
+                        })
+                        .child(
+                            div()
+                                .w(px(6.0))
+                                .h(px(6.0))
+                                .flex_shrink_0()
+                                .rounded_full()
+                                .bg(rgb(if !self.connected {
+                                    p.blocked
+                                } else if active_agents > 0 {
+                                    p.accent
+                                } else {
+                                    p.dim
+                                })),
+                        )
+                        .child(div().truncate().child(shared(meter_label))),
+                )
+            })
             .child(
                 div()
-                    .id("footer-new-space-btn")
-                    .w(px(30.0))
-                    .h(px(28.0))
                     .flex()
+                    .flex_row()
                     .items_center()
-                    .justify_center()
-                    .rounded(px(7.0))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(p.hover)))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.open_prompt(PromptKind::NewSpace, "New space", "");
-                        cx.notify();
-                    }))
-                    .child(icon(PLUS, 14.0, p.muted)),
-            )
-            .child(
-                div()
-                    .id("footer-new-box-btn")
-                    .w(px(30.0))
-                    .h(px(28.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(7.0))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(p.hover)))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.open_remote_box_dialog();
-                        cx.notify();
-                    }))
-                    .child(icon(MONITOR, 14.0, p.muted)),
-            )
-            .child(
-                accessible_toolbar_button(
-                    div()
-                        .id("footer-split-right-btn")
-                        .w(px(30.0))
-                        .h(px(28.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(7.0))
-                        .cursor_pointer(),
-                    &self.toolbar_focus.split_right,
-                    "Split focused pane to the right",
-                    format!(
-                        "Split focused pane to the right ({})",
-                        platform_shortcut_label("⌘D", "Ctrl+Shift+D")
+                    .gap(px(2.0))
+                    .when(!collapsed, |r| {
+                        r.child(
+                            div()
+                                .id("footer-history-btn")
+                                .w(px(26.0))
+                                .h(px(26.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(6.0))
+                                .cursor_pointer()
+                                .tooltip(|window, cx| {
+                                    Tooltip::new("Resume agent session history").build(window, cx)
+                                })
+                                .hover(|s| s.bg(rgb(p.hover)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.history_open = !this.history_open;
+                                    if this.history_open {
+                                        let filter = this
+                                            .history_filter
+                                            .map(|k| k.as_str())
+                                            .unwrap_or("");
+                                        this.daemon.refresh_agent_history(filter, 50);
+                                        this.attention_open = false;
+                                        this.settings.close();
+                                        this.palette = None;
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(icon(HISTORY, 13.0, p.muted)),
+                        )
+                        .child(
+                            div()
+                                .id("footer-new-window-btn")
+                                .w(px(26.0))
+                                .h(px(26.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(6.0))
+                                .cursor_pointer()
+                                .tooltip(|window, cx| {
+                                    Tooltip::new(format!(
+                                        "New window ({})",
+                                        platform_shortcut_label("⌘⇧N", "Ctrl+Shift+N")
+                                    ))
+                                    .build(window, cx)
+                                })
+                                .hover(|s| s.bg(rgb(p.hover)))
+                                .on_click(cx.listener(|_this, _, _, cx| {
+                                    open_workspace_window(cx);
+                                    cx.notify();
+                                }))
+                                .child(icon(MONITOR, 13.0, p.muted)),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("footer-settings-btn")
+                            .w(px(26.0))
+                            .h(px(26.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(6.0))
+                            .cursor_pointer()
+                            .tooltip(|window, cx| {
+                                Tooltip::new(format!(
+                                    "Settings ({})",
+                                    platform_shortcut_label("⌘,", "Ctrl+,")
+                                ))
+                                .build(window, cx)
+                            })
+                            .hover(|s| s.bg(rgb(p.hover)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_settings_window(settings::SettingsTab::Appearance, cx);
+                                cx.notify();
+                            }))
+                            .child(icon(settings::SETTINGS_ICON, 13.0, p.muted)),
                     ),
-                    &p,
-                )
-                .hover(|s| s.bg(rgb(p.hover)))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.split_pane(None, "right");
-                    cx.notify();
-                }))
-                .child(icon(SPLIT_RIGHT, 14.0, p.muted))
-                .test_observed(),
-            )
-            .child(
-                accessible_toolbar_button(
-                    div()
-                        .id("footer-split-down-btn")
-                        .w(px(30.0))
-                        .h(px(28.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(7.0))
-                        .cursor_pointer(),
-                    &self.toolbar_focus.split_down,
-                    "Split focused pane downward",
-                    format!(
-                        "Split focused pane downward ({})",
-                        platform_shortcut_label("⌘⇧D", "Ctrl+Shift+↓")
-                    ),
-                    &p,
-                )
-                .hover(|s| s.bg(rgb(p.hover)))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.split_pane(None, "down");
-                    cx.notify();
-                }))
-                .child(icon(SPLIT_DOWN, 14.0, p.muted))
-                .test_observed(),
-            )
-            .child(
-                accessible_toolbar_button(
-                    div()
-                        .id("footer-palette-btn")
-                        .w(px(30.0))
-                        .h(px(28.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(7.0))
-                        .cursor_pointer(),
-                    &self.toolbar_focus.palette,
-                    "Search commands",
-                    format!(
-                        "Search commands ({})",
-                        platform_shortcut_label("⌘K", "Ctrl+Shift+K")
-                    ),
-                    &p,
-                )
-                .hover(|s| s.bg(rgb(p.hover)))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.toggle_palette();
-                    cx.notify();
-                }))
-                .child(icon(SEARCH, 14.0, p.muted))
-                .test_observed(),
             );
 
+        let _ = boxes_section;
         let spaces_divider = div()
             .id("sidebar-divider-spaces")
             .h(px(6.0))
@@ -5828,7 +6008,9 @@ impl Shell {
             .hover(|s| s.bg(hsla_u32(p.accent, 0.35)))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
                     let geometry = *this.sidebar_geometry.lock().unwrap();
                     this.sidebar_drag = Some(SidebarDrag {
                         split: SidebarSplit::SpacesAgents,
@@ -5842,53 +6024,26 @@ impl Shell {
             )
             .test_observed();
 
-        let boxes_divider = div()
-            .id("sidebar-divider-boxes")
-            .h(px(6.0))
-            .w_full()
-            .flex_shrink_0()
-            .cursor_row_resize()
-            .hover(|s| s.bg(hsla_u32(p.accent, 0.35)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                    let geometry = *this.sidebar_geometry.lock().unwrap();
-                    this.sidebar_drag = Some(SidebarDrag {
-                        split: SidebarSplit::AgentsBoxes,
-                        start_y: event.position.y.into(),
-                        spaces_height: geometry.spaces_height,
-                        agents_height: geometry.agents_height,
-                        boxes_height: geometry.boxes_height,
-                    });
-                    cx.notify();
-                }),
-            )
-            .test_observed();
-
         let mut sections = div().flex().flex_col().flex_1().min_h_0();
         sections = sections.child(spaces_section);
         if !collapsed {
-            sections = sections
-                .child(spaces_divider)
-                .child(agents_section)
-                .child(boxes_divider)
-                .child(boxes_section);
+            sections = sections.child(spaces_divider).child(agents_section);
         } else {
-            sections = sections.child(agents_section).child(boxes_section);
+            sections = sections.child(agents_section);
         }
         if !collapsed {
             let geometry = self.sidebar_geometry.clone();
             sections = sections.on_children_prepainted(move |bounds, _, _| {
-                if bounds.len() >= 5 {
+                if bounds.len() >= 3 {
                     let mut geometry = geometry.lock().unwrap();
                     geometry.spaces_height = f32::from(bounds[0].size.height);
                     geometry.agents_height = f32::from(bounds[2].size.height);
-                    geometry.boxes_height = f32::from(bounds[4].size.height);
                 }
             });
         }
 
         div()
+            .relative()
             .flex()
             .flex_col()
             .w(px(width))
@@ -5897,6 +6052,31 @@ impl Shell {
             .bg(rgb(p.chrome))
             .border_r_1()
             .border_color(rgb(p.border))
+            .when(!collapsed, |el| {
+                let start_w = width;
+                el.child(
+                    div()
+                        .id("sidebar-width-handle")
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right(px(-2.0))
+                        .w(px(5.0))
+                        .cursor_col_resize()
+                        .hover(|s| s.bg(hsla_u32(p.accent, 0.35)))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                                this.sidebar_width_drag =
+                                    Some((f32::from(event.position.x), start_w));
+                                cx.notify();
+                            }),
+                        )
+                        .test_observed(),
+                )
+            })
             .child(brand)
             .child(sections)
             .when(!collapsed, |el| {
@@ -6649,7 +6829,9 @@ impl Shell {
                 };
                 let divider = divider.on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |this, _event: &MouseDownEvent, window, _cx| {
+                    cx.listener(move |this, _event: &MouseDownEvent, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
                         let (container_origin, container_span) =
                             split_container_span(&this.metrics, &all_panes, split_dir, window);
                         this.divider_drag = Some(DividerDrag {
@@ -8871,6 +9053,11 @@ impl Render for Shell {
             .text_color(rgb(p.foreground))
             .font_family(ui_font)
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if let Some((start_x, start_w)) = this.sidebar_width_drag {
+                    let dx = f32::from(event.position.x) - start_x;
+                    this.sidebar_width = Some((start_w + dx).clamp(196.0, 420.0));
+                    cx.notify();
+                }
                 if let Some(drag) = this.sidebar_drag {
                     let dy = f32::from(event.position.y) - drag.start_y;
                     match drag.split {
@@ -8918,6 +9105,7 @@ impl Render for Shell {
                     this.last_mouse_cell = None;
                     this.divider_drag = None;
                     this.sidebar_drag = None;
+                    this.sidebar_width_drag = None;
                     this.window_drag_pending = false;
                     cx.notify();
                 }),
@@ -10878,22 +11066,22 @@ mod tests {
         });
 
         cx.update_window(win_handle, |_, window, cx| {
-            let divider = window.find("sidebar-divider-boxes").bounds();
+            let handle = window.find("sidebar-width-handle").bounds();
             window.drag(
-                divider.center(),
-                point(divider.center().x, divider.center().y - px(50.0)),
+                handle.center(),
+                point(handle.center().x + px(48.0), handle.center().y),
                 cx,
             );
         })
-        .expect("drag boxes divider");
+        .expect("drag sidebar width handle");
 
         shell_entity.read_with(cx, |shell, _| {
             assert!(
-                shell.sidebar_boxes_height.is_some_and(|h| h > 60.0),
-                "remote boxes height should grow when dragging its divider up, got {:?}",
-                shell.sidebar_boxes_height
+                shell.sidebar_width.is_some_and(|w| w > 280.0),
+                "sidebar width should grow when dragging the right-edge handle, got {:?}",
+                shell.sidebar_width
             );
-            assert!(shell.sidebar_drag.is_none(), "drag ends on mouse up");
+            assert!(shell.sidebar_width_drag.is_none(), "drag ends on mouse up");
         });
     }
 
@@ -11066,10 +11254,9 @@ mod tests {
 
             for label in [
                 "Create new tab",
-                "Split focused pane to the right",
-                "Split focused pane downward",
                 "Open Attention Inbox",
                 "Open Settings",
+                "Search commands",
             ] {
                 assert_eq!(
                     window.find_by_label(label).role(),
@@ -11077,13 +11264,6 @@ mod tests {
                     "{label} should be exposed as a named button"
                 );
             }
-            let search_buttons = window.find_all_by_label("Search commands");
-            assert_eq!(search_buttons.len(), 2);
-            assert!(
-                search_buttons
-                    .iter()
-                    .all(|button| button.role() == Some(gpui_kit::Role::Button))
-            );
 
             let initial_focus = window.focused(cx).expect("workspace initially focused");
             window.press("ctrl-f6", cx);
@@ -11111,32 +11291,11 @@ mod tests {
             window.press("tab", cx);
             window.press("enter", cx);
         })
-        .expect("focus and activate the Split Right toolbar control");
-        let split = drain_worker_invokes(&rx);
-        assert!(
-            split.iter().any(|(command, args)| {
-                command == "pane.split"
-                    && args
-                        .iter()
-                        .any(|(key, value)| key == "dir" && value == "right")
-            }),
-            "Enter on the keyboard-focused Split Right control should split the pane: {split:?}"
-        );
-
-        let (win_handle, _, rx) = open_test_shell(cx, test_snapshot());
-        cx.update_window(win_handle, |_, window, cx| {
-            window.render_frame(cx);
-            window.press("ctrl-f6", cx);
-            for _ in 0..4 {
-                window.press("tab", cx);
-            }
-            window.press("space", cx);
-        })
         .expect("focus and activate the Add Tab toolbar control");
         let new_tab = drain_worker_invokes(&rx);
         assert!(
             new_tab.iter().any(|(command, _)| command == "tab.new"),
-            "Space on the keyboard-focused Add Tab control should create a tab: {new_tab:?}"
+            "Enter on the keyboard-focused Add Tab control should create a tab: {new_tab:?}"
         );
     }
 
