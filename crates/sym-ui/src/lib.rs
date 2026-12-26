@@ -409,6 +409,38 @@ impl RemoteBoxDialogState {
 struct ImeState {
     marked_text: String,
     marked_selection: Option<std::ops::Range<usize>>,
+    /// One-shot dedupe token for `on_key_down` -> `replace_text_in_range` pairs.
+    last_keydown_text: Option<(String, std::time::Instant)>,
+    /// One-shot dedupe token for `replace_text_in_range` -> `on_key_down` pairs.
+    last_ime_commit: Option<(String, std::time::Instant)>,
+}
+
+const IME_DEDUPE_WINDOW: std::time::Duration = std::time::Duration::from_millis(50);
+
+impl ImeState {
+    fn consume_keydown_duplicate(&mut self, text: &str, now: std::time::Instant) -> bool {
+        if let Some((ref prev, ts)) = self.last_ime_commit
+            && prev == text
+            && now.saturating_duration_since(ts) <= IME_DEDUPE_WINDOW
+        {
+            self.last_ime_commit = None;
+            return true;
+        }
+        self.last_keydown_text = Some((text.to_string(), now));
+        false
+    }
+
+    fn consume_ime_duplicate(&mut self, text: &str, now: std::time::Instant) -> bool {
+        if let Some((ref prev, ts)) = self.last_keydown_text
+            && prev == text
+            && now.saturating_duration_since(ts) <= IME_DEDUPE_WINDOW
+        {
+            self.last_keydown_text = None;
+            return true;
+        }
+        self.last_ime_commit = Some((text.to_string(), now));
+        false
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -9291,7 +9323,14 @@ impl Render for Shell {
                     this.snapshot.theme.terminal.option_as_alt,
                 ) {
                     PtyKeyDispatch::Key(chord) => this.send_key(&chord),
-                    PtyKeyDispatch::Text(text) => this.send_text(&text),
+                    PtyKeyDispatch::Text(text) => {
+                        if !this
+                            .ime
+                            .consume_keydown_duplicate(&text, std::time::Instant::now())
+                        {
+                            this.send_text(&text);
+                        }
+                    }
                     PtyKeyDispatch::Ignore => {}
                 }
                 cx.notify();
@@ -9844,9 +9883,15 @@ impl gpui_kit::EntityInputHandler for Shell {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let was_composing = !self.ime.marked_text.is_empty();
         self.ime.marked_text.clear();
         self.ime.marked_selection = None;
-        if !text.is_empty() {
+        if !text.is_empty()
+            && (was_composing
+                || !self
+                    .ime
+                    .consume_ime_duplicate(text, std::time::Instant::now()))
+        {
             self.send_text(text);
         }
         cx.notify();
@@ -11519,5 +11564,30 @@ mod tests {
             title: None,
         });
         assert_eq!(agent_accent_color(&pane, &theme), 0xe0855f);
+    }
+
+    #[test]
+    fn ime_dedupes_paired_events_without_dropping_repeats() {
+        let mut ime = ImeState::default();
+        let t0 = std::time::Instant::now();
+
+        // Order 1: on_key_down then replace_text_in_range -> send once.
+        assert!(!ime.consume_keydown_duplicate("a", t0));
+        assert!(ime.consume_ime_duplicate("a", t0 + std::time::Duration::from_millis(2)));
+
+        // Rapid second `a` keystroke is NOT dropped.
+        let t1 = t0 + std::time::Duration::from_millis(5);
+        assert!(!ime.consume_keydown_duplicate("a", t1));
+        assert!(ime.consume_ime_duplicate("a", t1 + std::time::Duration::from_millis(1)));
+
+        // Order 2: replace_text_in_range then on_key_down -> send once.
+        let t2 = t1 + std::time::Duration::from_millis(10);
+        assert!(!ime.consume_ime_duplicate("b", t2));
+        assert!(ime.consume_keydown_duplicate("b", t2 + std::time::Duration::from_millis(2)));
+
+        // After the window expires, the next identical char sends normally.
+        let t3 = t2 + std::time::Duration::from_millis(80);
+        assert!(!ime.consume_ime_duplicate("c", t2));
+        assert!(!ime.consume_keydown_duplicate("c", t3));
     }
 }
