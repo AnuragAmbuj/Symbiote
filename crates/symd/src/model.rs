@@ -153,6 +153,7 @@ pub struct Pane {
     git_cache: Option<GitCacheEntry>,
     osc7: Osc7Scanner,
     osc133: Osc133Scanner,
+    osc7501: crate::osc7501::Osc7501Scanner,
     commands: Vec<CommandBlock>,
     exit_code: Option<i32>,
     remain_on_exit: bool,
@@ -181,6 +182,8 @@ enum AgentSource {
     Unset,
     /// An explicit `agent.status` hook report owns the state.
     Hook,
+    /// A program reported status via OSC 7501 (Program Status Protocol).
+    Osc7501,
     /// The daemon inferred the state from a known agent process.
     Process,
 }
@@ -203,6 +206,7 @@ impl Pane {
             git_cache: None,
             osc7: Osc7Scanner::default(),
             osc133: Osc133Scanner::default(),
+            osc7501: crate::osc7501::Osc7501Scanner::default(),
             commands: Vec::new(),
             exit_code: None,
             remain_on_exit: false,
@@ -845,9 +849,26 @@ impl Workspace {
     pub fn feed(&mut self, pane_id: &PaneId, bytes: &[u8]) {
         let mut clipboard_update = None;
         let mut detected_images = Vec::new();
+        let mut needs_input_hook = false;
         let is_focused = self.focused_pane.as_ref() == Some(pane_id);
         let found = if let Some(pane) = self.pane_mut(pane_id) {
             detected_images = pane.image_scan.scan(bytes);
+            for st in pane.osc7501.scan(bytes) {
+                // Precedence: explicit Hook > OSC 7501 > Process detection.
+                if pane.agent_source != AgentSource::Hook {
+                    let prev = pane.agent;
+                    pane.agent = st.state;
+                    pane.agent_detail = st.format_detail();
+                    pane.agent_source = if st.state == AgentState::Idle {
+                        AgentSource::Unset
+                    } else {
+                        AgentSource::Osc7501
+                    };
+                    if st.state == AgentState::NeedsInput && prev != AgentState::NeedsInput {
+                        needs_input_hook = true;
+                    }
+                }
+            }
             if let Some(new_cwd) = pane.osc7.scan(bytes) {
                 if pane.cwd.as_ref() != Some(&new_cwd) {
                     pane.cwd = Some(new_cwd);
@@ -943,6 +964,9 @@ impl Workspace {
         if found {
             self.fire_hooks("on-pane-activity", Some(pane_id));
         }
+        if needs_input_hook {
+            self.fire_hooks("on-agent-needs-input", Some(pane_id));
+        }
         let found = self.pane_mut(pane_id).is_some();
         if found {
             if !bytes.is_empty()
@@ -1005,6 +1029,7 @@ impl Workspace {
             git_cache: None,
             osc7: Osc7Scanner::default(),
             osc133: Osc133Scanner::default(),
+            osc7501: crate::osc7501::Osc7501Scanner::default(),
             commands: Vec::new(),
             exit_code: None,
             remain_on_exit: false,

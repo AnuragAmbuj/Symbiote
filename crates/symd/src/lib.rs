@@ -11,6 +11,7 @@ pub mod image_scan;
 pub mod keyring;
 pub mod keys;
 pub mod model;
+pub mod osc7501;
 pub mod persist;
 pub mod pty;
 pub mod server;
