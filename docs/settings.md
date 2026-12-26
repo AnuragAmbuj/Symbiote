@@ -47,7 +47,7 @@ the app is restarted without it.
 
 ## Terminal Options in Settings
 
-All runtime terminal controls in **Settings → Terminal** map directly to `theme.terminal.set`:
+All runtime terminal controls in **Settings → Terminal** are organized into compact grouped matte rows (**Profile**, **Cursor & Display**, **Input & Behavior**, **Shell & Buffer**, and **config.toml**) with sliding toggle switches, joined segmented selectors, and `‹ value ›` steppers mapped directly to `theme.terminal.set`:
 
 | Option | Keys / Values | Effect |
 | --- | --- | --- |
