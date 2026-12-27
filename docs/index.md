@@ -8,7 +8,6 @@ section: terminal workspace
 <div class="marketing-home">
   <section class="pf-hero">
     <a class="pf-announce" href="https://github.com/AnuragAmbuj/Symbiote/releases/tag/v0.3.0" target="_blank" rel="noopener">
-      <span class="status-dot" aria-hidden="true"></span>
       <span>v0.3.0 · Matte UI, Changes dock &amp; manifest/v1 parity</span>
       <span aria-hidden="true">›</span>
     </a>
@@ -20,7 +19,10 @@ section: terminal workspace
     </div>
     <p class="pf-os-note">Free &amp; open source · macOS &amp; Linux · MIT license</p>
     <div class="pf-hero-frame">
-      <img src="{{ '/assets/screenshots/workspace.png' | relative_url }}" alt="Symbiote workspace with matte elevated cards, minimal status dots, and agent sidebar">
+      <video autoplay loop muted playsinline preload="metadata" poster="{{ '/assets/screenshots/workspace.png' | relative_url }}" aria-label="Symbiote workspace demo showing spaces, command palette, splits, attention inbox, remote boxes, settings, and day theme">
+        <source src="{{ '/assets/symbiote-demo.mp4' | relative_url }}" type="video/mp4">
+        <img src="{{ '/assets/screenshots/workspace.png' | relative_url }}" alt="Symbiote workspace with matte elevated cards, minimal status dots, and agent sidebar">
+      </video>
     </div>
   </section>
 
