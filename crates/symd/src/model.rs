@@ -554,6 +554,7 @@ pub struct Workspace {
     pending_approvals: Vec<ApprovalRequest>,
     hooks: Vec<HookEntry>,
     bus: crate::bus::MessageBus,
+    plugins: crate::plugins::PluginRegistry,
     approval_policy_enabled: bool,
     shared_palette: Arc<Mutex<Palette>>,
     shared_clipboard: Arc<Mutex<Option<String>>>,
@@ -596,6 +597,11 @@ impl Workspace {
             pending_approvals: Vec::new(),
             hooks: Vec::new(),
             bus: crate::bus::MessageBus::new(),
+            plugins: {
+                let mut reg = crate::plugins::PluginRegistry::default();
+                let _ = reg.discover();
+                reg
+            },
             approval_policy_enabled: false,
             shared_palette,
             shared_clipboard,
@@ -3420,6 +3426,111 @@ impl Workspace {
                 Ok(Outcome::Json(
                     serde_json::to_value(items).unwrap_or(serde_json::Value::Array(Vec::new())),
                 ))
+            }
+            "plugin.list" => {
+                let _ = self.plugins.discover();
+                let items = self.plugins.list();
+                Ok(Outcome::Json(
+                    serde_json::to_value(items).unwrap_or(serde_json::Value::Array(Vec::new())),
+                ))
+            }
+            "plugin.info" => {
+                let id = arg("id");
+                let rec = self
+                    .plugins
+                    .info(&id)
+                    .ok_or_else(|| format!("plugin `{id}` is not installed"))?;
+                Ok(Outcome::Json(
+                    serde_json::to_value(rec).unwrap_or(serde_json::Value::Null),
+                ))
+            }
+            "plugin.install" => {
+                let path = arg("path");
+                if self.approval_policy_enabled {
+                    let req_id = self.id("apr");
+                    self.pending_approvals.push(ApprovalRequest {
+                        id: req_id.clone(),
+                        command: "plugin.install".to_string(),
+                        args: vec![("path".to_string(), path.clone())],
+                        pane_id: None,
+                        reason: format!("plugin install from `{path}` gated by policy"),
+                        created_at: unix_now_secs(),
+                    });
+                    self.touch();
+                    return Ok(Outcome::Text(format!(
+                        "queued approval {req_id} for plugin.install {path}"
+                    )));
+                }
+                let rec = self.plugins.install_from_path(Path::new(&path))?;
+                Ok(Outcome::Json(
+                    serde_json::to_value(rec).unwrap_or(serde_json::Value::Null),
+                ))
+            }
+            "plugin.remove" => {
+                let id = arg("id");
+                if self.approval_policy_enabled {
+                    let req_id = self.id("apr");
+                    self.pending_approvals.push(ApprovalRequest {
+                        id: req_id.clone(),
+                        command: "plugin.remove".to_string(),
+                        args: vec![("id".to_string(), id.clone())],
+                        pane_id: None,
+                        reason: format!("plugin removal `{id}` gated by policy"),
+                        created_at: unix_now_secs(),
+                    });
+                    self.touch();
+                    return Ok(Outcome::Text(format!(
+                        "queued approval {req_id} for plugin.remove {id}"
+                    )));
+                }
+                let rec = self.plugins.remove(&id)?;
+                Ok(Outcome::Json(
+                    serde_json::to_value(rec).unwrap_or(serde_json::Value::Null),
+                ))
+            }
+            "plugin.enable" => {
+                let rec = self.plugins.set_enabled(&arg("id"), true)?;
+                Ok(Outcome::Json(
+                    serde_json::to_value(rec).unwrap_or(serde_json::Value::Null),
+                ))
+            }
+            "plugin.disable" => {
+                let rec = self.plugins.set_enabled(&arg("id"), false)?;
+                Ok(Outcome::Json(
+                    serde_json::to_value(rec).unwrap_or(serde_json::Value::Null),
+                ))
+            }
+            "plugin.run" => {
+                let id = arg("id");
+                let command = arg("command");
+                let raw_args = arg("args");
+                let parsed_args: serde_json::Value = if raw_args.trim().is_empty() {
+                    serde_json::json!({})
+                } else {
+                    serde_json::from_str(&raw_args)
+                        .map_err(|e| format!("invalid JSON args for plugin.run: {e}"))?
+                };
+                if self.approval_policy_enabled {
+                    let req_id = self.id("apr");
+                    self.pending_approvals.push(ApprovalRequest {
+                        id: req_id.clone(),
+                        command: "plugin.run".to_string(),
+                        args: vec![
+                            ("id".to_string(), id.clone()),
+                            ("command".to_string(), command.clone()),
+                            ("args".to_string(), raw_args),
+                        ],
+                        pane_id: None,
+                        reason: format!("plugin command `{id}.{command}` gated by policy"),
+                        created_at: unix_now_secs(),
+                    });
+                    self.touch();
+                    return Ok(Outcome::Text(format!(
+                        "queued approval {req_id} for plugin.run {id} {command}"
+                    )));
+                }
+                let result = self.plugins.invoke_command(&id, &command, parsed_args)?;
+                Ok(Outcome::Json(result))
             }
             "msg.send" => {
                 let to = PaneId(arg("to"));
