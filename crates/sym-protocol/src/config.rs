@@ -27,6 +27,8 @@ pub struct ProfileConfig {
     pub min_contrast: Option<f32>,
     pub scrollback: Option<usize>,
     pub background_opacity: Option<f32>,
+    pub background_image: Option<String>,
+    pub background_image_opacity: Option<f32>,
     pub bold_is_bright: Option<bool>,
     pub bell_mode: Option<String>,
     pub copy_on_select: Option<bool>,
@@ -59,6 +61,8 @@ pub struct UserConfig {
     pub min_contrast: Option<f32>,
     pub scrollback: Option<usize>,
     pub background_opacity: Option<f32>,
+    pub background_image: Option<String>,
+    pub background_image_opacity: Option<f32>,
     pub bold_is_bright: Option<bool>,
     pub bell_mode: Option<String>,
     pub copy_on_select: Option<bool>,
@@ -91,6 +95,8 @@ impl Default for UserConfig {
             min_contrast: None,
             scrollback: None,
             background_opacity: None,
+            background_image: None,
+            background_image_opacity: None,
             bold_is_bright: None,
             bell_mode: None,
             copy_on_select: None,
@@ -369,6 +375,17 @@ impl UserConfig {
         if let Some(op) = self.background_opacity {
             theme.terminal.background_opacity = op.clamp(0.4, 1.0);
         }
+        if let Some(img) = &self.background_image {
+            let trimmed = img.trim();
+            theme.terminal.background_image = if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            };
+        }
+        if let Some(op) = self.background_image_opacity {
+            theme.terminal.background_image_opacity = op.clamp(0.0, 1.0);
+        }
         if let Some(bb) = self.bold_is_bright {
             theme.terminal.bold_is_bright = bb;
         }
@@ -472,6 +489,15 @@ fn apply_root_kv(cfg: &mut UserConfig, section: &str, key: &str, val: &str) -> R
         ("appearance" | "terminal" | "window", "background_opacity" | "background-opacity") => {
             cfg.background_opacity = Some(parse_f32(val)?);
         }
+        ("appearance" | "terminal" | "window", "background_image" | "background-image") => {
+            cfg.background_image = Some(unquote(val).to_string());
+        }
+        (
+            "appearance" | "terminal" | "window",
+            "background_image_opacity" | "background-image-opacity",
+        ) => {
+            cfg.background_image_opacity = Some(parse_f32(val)?);
+        }
         ("fonts" | "", "mono" | "font") => cfg.mono_font = Some(unquote(val).to_string()),
         ("fonts" | "", "mono_size" | "mono-size" | "font_size") => {
             cfg.mono_size = Some(parse_f32(val)?);
@@ -539,6 +565,10 @@ fn apply_profile_kv(p: &mut ProfileConfig, key: &str, val: &str) -> Result<(), S
         "min_contrast" => p.min_contrast = Some(parse_f32(val)?),
         "scrollback" => p.scrollback = Some(parse_usize(val)?),
         "background_opacity" => p.background_opacity = Some(parse_f32(val)?),
+        "background_image" | "background-image" => p.background_image = Some(unquote(val).to_string()),
+        "background_image_opacity" | "background-image-opacity" => {
+            p.background_image_opacity = Some(parse_f32(val)?);
+        }
         "bold_is_bright" => p.bold_is_bright = Some(parse_bool(val)?),
         "bell_mode" => p.bell_mode = Some(unquote(val).to_string()),
         "copy_on_select" => p.copy_on_select = Some(parse_bool(val)?),

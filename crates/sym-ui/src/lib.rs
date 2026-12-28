@@ -1635,6 +1635,67 @@ impl Shell {
                     }
                 }
             }
+            settings::SettingsAction::ApplyCustomTheme(theme) => {
+                let slug: String = theme
+                    .name
+                    .trim()
+                    .to_lowercase()
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+                    .collect();
+                let slug = if slug.is_empty() { "custom".to_string() } else { slug };
+                let path = std::env::temp_dir().join(format!("{slug}.conf"));
+                match std::fs::write(&path, format!("{}{}", theme.to_ghostty(), theme.to_extensions())) {
+                    Ok(()) => {
+                        self.snapshot.theme = *theme;
+                        self.settings.set_status(format!("Applying {slug}…"), false);
+                        self.settings_status_pending = true;
+                        self.run_cmd("theme.import", &[("path", path.display().to_string())]);
+                    }
+                    Err(err) => {
+                        self.settings.set_status(format!("Failed to write temp theme: {err}"), true);
+                    }
+                }
+            }
+            settings::SettingsAction::SaveThemeAs(theme) => {
+                let slug: String = theme
+                    .name
+                    .trim()
+                    .to_lowercase()
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+                    .collect();
+                let slug = if slug.is_empty() { "custom".to_string() } else { slug };
+                let dir = if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
+                    && !xdg.trim().is_empty()
+                {
+                    std::path::PathBuf::from(xdg).join("symbiote").join("themes")
+                } else if let Ok(home) = std::env::var("HOME") {
+                    std::path::PathBuf::from(home)
+                        .join(".config")
+                        .join("symbiote")
+                        .join("themes")
+                } else {
+                    std::env::temp_dir()
+                };
+                if let Err(err) = std::fs::create_dir_all(&dir) {
+                    self.settings.set_status(format!("Failed to create themes dir: {err}"), true);
+                    return;
+                }
+                let path = dir.join(format!("{slug}.conf"));
+                match std::fs::write(&path, format!("{}{}", theme.to_ghostty(), theme.to_extensions())) {
+                    Ok(()) => {
+                        self.snapshot.theme = *theme;
+                        self.settings.set_status(format!("Saved theme `{slug}`"), false);
+                        self.settings_status_pending = true;
+                        self.run_cmd("theme.import", &[("path", path.display().to_string())]);
+                        self.daemon.refresh_themes();
+                    }
+                    Err(err) => {
+                        self.settings.set_status(format!("Failed to save theme: {err}"), true);
+                    }
+                }
+            }
             settings::SettingsAction::ImportTheme => {
                 let rx = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
                     files: true,
@@ -6732,6 +6793,37 @@ impl Shell {
                             .size_full()
                             .object_fit(gpui_kit::ObjectFit::Contain),
                     )
+                    .into_any_element()
+            } else if let Some(bg_img) = self
+                .snapshot
+                .theme
+                .terminal
+                .background_image
+                .clone()
+                .filter(|path| !path.is_empty() && std::path::Path::new(path).is_file())
+            {
+                let bg_img_opacity = self
+                    .snapshot
+                    .theme
+                    .terminal
+                    .background_image_opacity
+                    .clamp(0.0, 1.0);
+                div()
+                    .relative()
+                    .flex_grow(1.0)
+                    .size_full()
+                    .min_w_0()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(
+                        gpui_kit::img(std::path::PathBuf::from(bg_img))
+                            .absolute()
+                            .inset_0()
+                            .size_full()
+                            .object_fit(gpui_kit::ObjectFit::Cover)
+                            .opacity(bg_img_opacity),
+                    )
+                    .child(grid_wrap)
                     .into_any_element()
             } else {
                 grid_wrap.into_any_element()
