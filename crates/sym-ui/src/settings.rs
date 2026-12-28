@@ -314,6 +314,10 @@ pub enum SettingsAction {
     ReloadConfig,
     /// Prompt for a Ghostty `.conf` file and import it via `theme.import`.
     ImportTheme,
+    /// Apply an edited custom theme live without creating a permanent preset file.
+    ApplyCustomTheme(Box<Theme>),
+    /// Save an edited custom theme to the themes directory and apply it.
+    SaveThemeAs(Box<Theme>),
     /// Select a saved remote server, or `None` for the local daemon.
     SelectEndpoint(Option<String>),
     /// Persist the draft profile and make it the active target.
@@ -340,6 +344,113 @@ pub struct SettingsKeyResult {
     pub action: Option<SettingsAction>,
 }
 
+/// Which text input inside [`ThemeDraft`] currently has keyboard focus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThemeDraftField {
+    Name,
+    Bg,
+    Fg,
+    Cursor,
+    Accent,
+    BgImage,
+}
+
+impl ThemeDraftField {
+    fn next(self) -> Self {
+        match self {
+            Self::Name => Self::Bg,
+            Self::Bg => Self::Fg,
+            Self::Fg => Self::Cursor,
+            Self::Cursor => Self::Accent,
+            Self::Accent => Self::BgImage,
+            Self::BgImage => Self::Name,
+        }
+    }
+    fn previous(self) -> Self {
+        match self {
+            Self::Name => Self::BgImage,
+            Self::Bg => Self::Name,
+            Self::Fg => Self::Bg,
+            Self::Cursor => Self::Fg,
+            Self::Accent => Self::Cursor,
+            Self::BgImage => Self::Accent,
+        }
+    }
+}
+
+/// Editable live preview draft for customizing a Symbiote theme.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThemeDraft {
+    pub name: String,
+    pub bg: String,
+    pub fg: String,
+    pub cursor: String,
+    pub accent: String,
+    pub background_opacity: f32,
+    pub background_image: String,
+    pub background_image_opacity: f32,
+    pub focused: ThemeDraftField,
+}
+
+impl ThemeDraft {
+    pub fn from_theme(theme: &Theme) -> Self {
+        Self {
+            name: format!("{}-custom", theme.name),
+            bg: theme.palette.background.hex(),
+            fg: theme.palette.foreground.hex(),
+            cursor: theme.palette.cursor.hex(),
+            accent: theme.chrome.accent.clone(),
+            background_opacity: theme.terminal.background_opacity,
+            background_image: theme.terminal.background_image.clone().unwrap_or_default(),
+            background_image_opacity: theme.terminal.background_image_opacity,
+            focused: ThemeDraftField::Name,
+        }
+    }
+
+    pub fn field_mut(&mut self, field: ThemeDraftField) -> &mut String {
+        match field {
+            ThemeDraftField::Name => &mut self.name,
+            ThemeDraftField::Bg => &mut self.bg,
+            ThemeDraftField::Fg => &mut self.fg,
+            ThemeDraftField::Cursor => &mut self.cursor,
+            ThemeDraftField::Accent => &mut self.accent,
+            ThemeDraftField::BgImage => &mut self.background_image,
+        }
+    }
+
+    /// Build a live preview `Theme` from `base` plus valid draft overrides.
+    pub fn to_theme(&self, base: &Theme) -> Theme {
+        let mut t = base.clone();
+        let trimmed_name = self.name.trim();
+        if !trimmed_name.is_empty() {
+            t.name = trimmed_name.to_string();
+        }
+        if let Some(bg) = sym_protocol::Rgb::parse(self.bg.trim()).ok() {
+            t.palette.background = bg;
+            t.chrome.surface = bg.hex();
+        }
+        if let Some(fg) = sym_protocol::Rgb::parse(self.fg.trim()).ok() {
+            t.palette.foreground = fg;
+            t.chrome.text = fg.hex();
+        }
+        if let Some(cur) = sym_protocol::Rgb::parse(self.cursor.trim()).ok() {
+            t.palette.cursor = cur;
+        }
+        if let Some(acc) = sym_protocol::Rgb::parse(self.accent.trim()).ok() {
+            t.chrome.accent = acc.hex();
+        }
+        t.terminal.background_opacity = self.background_opacity.clamp(0.4, 1.0);
+        let img = self.background_image.trim();
+        t.terminal.background_image = if img.is_empty() {
+            None
+        } else {
+            Some(img.to_string())
+        };
+        t.terminal.background_image_opacity = self.background_image_opacity.clamp(0.0, 1.0);
+        t
+    }
+}
+
 /// Self-contained UI state for the Settings drawer.
 #[derive(Clone, Debug, Default)]
 pub struct SettingsState {
@@ -347,6 +458,8 @@ pub struct SettingsState {
     pub tab: SettingsTab,
     pub theme_query: String,
     pub font_query: String,
+    /// Optional live editor draft inside the Appearance tab.
+    pub theme_draft: Option<ThemeDraft>,
     pub status_note: Option<String>,
     pub status_is_error: bool,
     pub agents_connecting: bool,
@@ -540,6 +653,40 @@ impl SettingsState {
         }
         if self.tab == SettingsTab::Servers && self.endpoint_draft.is_some() {
             return self.handle_endpoint_key(event);
+        }
+        if self.tab == SettingsTab::Appearance && self.theme_draft.is_some() {
+            if let Some(draft) = self.theme_draft.as_mut() {
+                match event.keystroke.key.as_str() {
+                    "escape" => {
+                        self.theme_draft = None;
+                        return SettingsKeyResult {
+                            consumed: true,
+                            action: None,
+                        };
+                    }
+                    "tab" if event.keystroke.modifiers.shift => {
+                        draft.focused = draft.focused.previous();
+                    }
+                    "tab" => {
+                        draft.focused = draft.focused.next();
+                    }
+                    "backspace" => {
+                        draft.field_mut(draft.focused).pop();
+                    }
+                    _ => {
+                        if !event.keystroke.modifiers.platform
+                            && !event.keystroke.modifiers.control
+                            && let Some(ch) = event.keystroke.key_char.as_deref()
+                        {
+                            draft.field_mut(draft.focused).push_str(ch);
+                        }
+                    }
+                }
+                return SettingsKeyResult {
+                    consumed: true,
+                    action: None,
+                };
+            }
         }
 
         match event.keystroke.key.as_str() {
@@ -1346,9 +1493,16 @@ fn render_appearance_tab<V: 'static>(
     on_state: impl Fn(&mut V) -> &mut SettingsState + Copy + 'static,
     on_action: impl Fn(&mut V, SettingsAction, &mut Context<V>) + Copy + 'static,
 ) -> AnyElement {
+    let preview_theme = state
+        .theme_draft
+        .as_ref()
+        .map(|d| d.to_theme(theme))
+        .unwrap_or_else(|| theme.clone());
     let filtered = filter_themes(themes, &state.theme_query);
-    let swatches = extract_theme_swatches(theme);
-    let contrast = evaluate_contrast(theme);
+    let swatches = extract_theme_swatches(&preview_theme);
+    let contrast = evaluate_contrast(&preview_theme);
+    let is_editing = state.theme_draft.is_some();
+    let base_for_edit = theme.clone();
 
     let toolbar = div()
         .flex()
@@ -1389,6 +1543,40 @@ fn render_appearance_tab<V: 'static>(
                 }))
                 .child(icon(THEME, 13.0, p.accent))
                 .child(shared("Import Ghostty…"))
+                .test_observed(),
+        )
+        .child(
+            div()
+                .id("settings-customize-theme-btn")
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .h(px(32.0))
+                .px(px(10.0))
+                .rounded(px(8.0))
+                .bg(if is_editing {
+                    hsla_u32(p.accent, 0.16)
+                } else {
+                    hsla_u32(p.chrome, 1.0)
+                })
+                .border_1()
+                .border_color(rgb(if is_editing { p.accent } else { p.border }))
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(if is_editing { p.accent } else { p.foreground }))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(p.hover)).border_color(rgb(p.accent)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let st = on_state(this);
+                    if st.theme_draft.is_some() {
+                        st.theme_draft = None;
+                    } else {
+                        st.theme_draft = Some(ThemeDraft::from_theme(&base_for_edit));
+                    }
+                    cx.notify();
+                }))
+                .child(shared(if is_editing { "Done" } else { "Customize" }))
                 .test_observed(),
         );
 
@@ -1474,7 +1662,17 @@ fn render_appearance_tab<V: 'static>(
         }
     }
 
-    let inspector_col = render_theme_inspector(theme, &swatches, &contrast, p);
+    let inspector_col = render_theme_inspector(
+        &preview_theme,
+        theme,
+        state.theme_draft.as_ref(),
+        &swatches,
+        &contrast,
+        p,
+        cx,
+        on_state,
+        on_action,
+    );
 
     div()
         .flex()
@@ -1604,11 +1802,16 @@ fn render_swatch_cell(swatch: &PaletteSwatch, p: &UiPalette, compact: bool) -> A
         .into_any_element()
 }
 
-fn render_theme_inspector(
+fn render_theme_inspector<V: 'static>(
     theme: &Theme,
+    base_theme: &Theme,
+    draft: Option<&ThemeDraft>,
     swatches: &ThemeSwatches,
     contrast: &ContrastReport,
     p: &UiPalette,
+    cx: &mut Context<V>,
+    on_state: impl Fn(&mut V) -> &mut SettingsState + Copy + 'static,
+    on_action: impl Fn(&mut V, SettingsAction, &mut Context<V>) + Copy + 'static,
 ) -> AnyElement {
     let mode_label = if contrast.is_light { "Light" } else { "Dark" };
     let term_bg = rgb_u32(theme.palette.background);
@@ -1731,17 +1934,39 @@ fn render_theme_inspector(
                 .child(ansi_normal_row)
                 .child(ansi_bright_row),
         )
-        .child(
-            div()
+        .child({
+            let preview_card = div()
+                .relative()
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
                 .p(px(9.0))
                 .rounded(px(7.0))
-                .bg(rgb(term_bg))
+                .overflow_hidden()
+                .bg(hsla_u32(
+                    term_bg,
+                    theme.terminal.background_opacity.clamp(0.4, 1.0),
+                ))
                 .border_1()
                 .border_color(rgb(p.border))
                 .text_size(px(11.5))
+                .when_some(
+                    theme
+                        .terminal
+                        .background_image
+                        .clone()
+                        .filter(|path| !path.is_empty() && std::path::Path::new(path).is_file()),
+                    |el, img_path| {
+                        el.child(
+                            gpui_kit::img(std::path::PathBuf::from(img_path))
+                                .absolute()
+                                .inset_0()
+                                .size_full()
+                                .object_fit(gpui_kit::ObjectFit::Cover)
+                                .opacity(theme.terminal.background_image_opacity.clamp(0.0, 1.0)),
+                        )
+                    },
+                )
                 .child(
                     div()
                         .flex()
@@ -1765,8 +1990,263 @@ fn render_theme_inspector(
                                 .child(shared("12 passed")),
                         )
                         .child(div().text_color(rgb(term_fg)).child(shared("· theme/v1"))),
-                ),
-        );
+                );
+            preview_card
+        })
+        .when_some(draft, |col, d| {
+            let field_row = |id: &'static str,
+                             label: &'static str,
+                             val: String,
+                             field: ThemeDraftField,
+                             swatch_hex: Option<&str>,
+                             cx: &mut Context<V>| {
+                let is_focused = d.focused == field;
+                let swatch_color = swatch_hex
+                    .and_then(|hx| sym_protocol::Rgb::parse(hx.trim()).ok())
+                    .map(rgb_u32);
+                div()
+                    .id(SharedString::from(id))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .h(px(28.0))
+                    .px(px(8.0))
+                    .rounded(px(6.0))
+                    .bg(rgb(p.raised))
+                    .border_1()
+                    .border_color(rgb(if is_focused { p.accent } else { p.border }))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(dr) = on_state(this).theme_draft.as_mut() {
+                            dr.focused = field;
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .w(px(88.0))
+                            .flex_shrink_0()
+                            .text_size(px(11.0))
+                            .text_color(rgb(p.muted))
+                            .child(shared(label)),
+                    )
+                    .when_some(swatch_color, |r, c| {
+                        r.child(
+                            div()
+                                .w(px(14.0))
+                                .h(px(14.0))
+                                .rounded(px(3.0))
+                                .bg(rgb(c))
+                                .border_1()
+                                .border_color(hsla_u32(p.foreground, 0.2)),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(11.5))
+                            .text_color(rgb(if val.is_empty() { p.dim } else { p.foreground }))
+                            .child(shared(if val.is_empty() {
+                                "Click to type…".to_string()
+                            } else {
+                                val
+                            })),
+                    )
+            };
+
+            let reset_base = base_theme.clone();
+            let apply_theme = theme.clone();
+            let save_theme = theme.clone();
+            let bg_op = d.background_opacity;
+            let img_op = d.background_image_opacity;
+
+            col.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .pt(px(6.0))
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.foreground))
+                            .child(shared("Theme Editor (live preview)")),
+                    )
+                    .child(field_row("theme-ed-name", "Name", d.name.clone(), ThemeDraftField::Name, None, cx))
+                    .child(field_row("theme-ed-bg", "Background", d.bg.clone(), ThemeDraftField::Bg, Some(&d.bg), cx))
+                    .child(field_row("theme-ed-fg", "Foreground", d.fg.clone(), ThemeDraftField::Fg, Some(&d.fg), cx))
+                    .child(field_row("theme-ed-cursor", "Cursor", d.cursor.clone(), ThemeDraftField::Cursor, Some(&d.cursor), cx))
+                    .child(field_row("theme-ed-accent", "Accent", d.accent.clone(), ThemeDraftField::Accent, Some(&d.accent), cx))
+                    .child(field_row("theme-ed-bgimg", "Wallpaper", d.background_image.clone(), ThemeDraftField::BgImage, None, cx))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .pt(px(2.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(div().text_size(px(11.0)).text_color(rgb(p.muted)).child(shared("Pane α")))
+                                    .child(
+                                        div()
+                                            .id("theme-ed-pane-op-dec")
+                                            .px(px(6.0))
+                                            .py(px(2.0))
+                                            .rounded(px(4.0))
+                                            .bg(rgb(p.raised))
+                                            .cursor_pointer()
+                                            .text_size(px(11.0))
+                                            .text_color(rgb(p.foreground))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if let Some(dr) = on_state(this).theme_draft.as_mut() {
+                                                    dr.background_opacity = (dr.background_opacity - 0.04).clamp(0.4, 1.0);
+                                                }
+                                                cx.notify();
+                                            }))
+                                            .child(shared("‹")),
+                                    )
+                                    .child(div().text_size(px(11.0)).text_color(rgb(p.foreground)).child(shared(format!("{bg_op:.2}"))))
+                                    .child(
+                                        div()
+                                            .id("theme-ed-pane-op-inc")
+                                            .px(px(6.0))
+                                            .py(px(2.0))
+                                            .rounded(px(4.0))
+                                            .bg(rgb(p.raised))
+                                            .cursor_pointer()
+                                            .text_size(px(11.0))
+                                            .text_color(rgb(p.foreground))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if let Some(dr) = on_state(this).theme_draft.as_mut() {
+                                                    dr.background_opacity = (dr.background_opacity + 0.04).clamp(0.4, 1.0);
+                                                }
+                                                cx.notify();
+                                            }))
+                                            .child(shared("›")),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(div().text_size(px(11.0)).text_color(rgb(p.muted)).child(shared("Wall α")))
+                                    .child(
+                                        div()
+                                            .id("theme-ed-wall-op-dec")
+                                            .px(px(6.0))
+                                            .py(px(2.0))
+                                            .rounded(px(4.0))
+                                            .bg(rgb(p.raised))
+                                            .cursor_pointer()
+                                            .text_size(px(11.0))
+                                            .text_color(rgb(p.foreground))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if let Some(dr) = on_state(this).theme_draft.as_mut() {
+                                                    dr.background_image_opacity = (dr.background_image_opacity - 0.04).clamp(0.0, 1.0);
+                                                }
+                                                cx.notify();
+                                            }))
+                                            .child(shared("‹")),
+                                    )
+                                    .child(div().text_size(px(11.0)).text_color(rgb(p.foreground)).child(shared(format!("{img_op:.2}"))))
+                                    .child(
+                                        div()
+                                            .id("theme-ed-wall-op-inc")
+                                            .px(px(6.0))
+                                            .py(px(2.0))
+                                            .rounded(px(4.0))
+                                            .bg(rgb(p.raised))
+                                            .cursor_pointer()
+                                            .text_size(px(11.0))
+                                            .text_color(rgb(p.foreground))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if let Some(dr) = on_state(this).theme_draft.as_mut() {
+                                                    dr.background_image_opacity = (dr.background_image_opacity + 0.04).clamp(0.0, 1.0);
+                                                }
+                                                cx.notify();
+                                            }))
+                                            .child(shared("›")),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_end()
+                            .gap(px(6.0))
+                            .pt(px(4.0))
+                            .child(
+                                div()
+                                    .id("theme-ed-reset")
+                                    .px(px(10.0))
+                                    .py(px(5.0))
+                                    .rounded(px(6.0))
+                                    .bg(rgb(p.raised))
+                                    .cursor_pointer()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(p.muted))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        on_state(this).theme_draft = Some(ThemeDraft::from_theme(&reset_base));
+                                        cx.notify();
+                                    }))
+                                    .child(shared("Reset")),
+                            )
+                            .child(
+                                div()
+                                    .id("theme-ed-apply")
+                                    .px(px(10.0))
+                                    .py(px(5.0))
+                                    .rounded(px(6.0))
+                                    .bg(rgb(p.raised))
+                                    .border_1()
+                                    .border_color(rgb(p.accent))
+                                    .cursor_pointer()
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(p.accent))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        on_action(this, SettingsAction::ApplyCustomTheme(Box::new(apply_theme.clone())), cx);
+                                        cx.notify();
+                                    }))
+                                    .child(shared("Apply")),
+                            )
+                            .child(
+                                div()
+                                    .id("theme-ed-save")
+                                    .px(px(10.0))
+                                    .py(px(5.0))
+                                    .rounded(px(6.0))
+                                    .bg(rgb(p.accent))
+                                    .cursor_pointer()
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(rgb_u32(
+                                        sym_protocol::Rgb::parse(&theme.chrome.on_accent)
+                                            .unwrap_or(sym_protocol::Rgb::new(0x06, 0x12, 0x10)),
+                                    )))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        on_action(this, SettingsAction::SaveThemeAs(Box::new(save_theme.clone())), cx);
+                                        cx.notify();
+                                    }))
+                                    .child(shared("Save as New Theme")),
+                            ),
+                    ),
+            )
+        });
 
     div()
         .id("settings-appearance-preview")

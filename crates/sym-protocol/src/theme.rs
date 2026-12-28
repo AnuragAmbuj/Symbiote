@@ -249,6 +249,12 @@ pub struct TerminalStyle {
     pub bold_is_bright: bool,
     /// Terminal background opacity (0.50..=1.00) over Liquid Glass window backing.
     pub background_opacity: f32,
+    /// Optional path to a wallpaper image rendered behind the terminal grid.
+    #[serde(default)]
+    pub background_image: Option<String>,
+    /// Opacity of `background_image` (`0.0..=1.0`).
+    #[serde(default = "default_background_image_opacity")]
+    pub background_image_opacity: f32,
     /// Terminal bell behaviour (`badge`, `flash`, `silent`).
     pub bell_mode: String,
     /// Automatically copy selected cells to the system clipboard on mouse release.
@@ -275,6 +281,8 @@ impl Default for TerminalStyle {
             scrollback: 10_000,
             bold_is_bright: true,
             background_opacity: 0.96,
+            background_image: None,
+            background_image_opacity: default_background_image_opacity(),
             bell_mode: "badge".into(),
             copy_on_select: false,
             option_as_alt: true,
@@ -284,6 +292,10 @@ impl Default for TerminalStyle {
             word_separators: " ()[]{}'\",;".into(),
         }
     }
+}
+
+fn default_background_image_opacity() -> f32 {
+    0.28
 }
 
 /// Typography for the chrome and for the grid.
@@ -617,6 +629,21 @@ impl Theme {
             "background-opacity" | "background_opacity" => {
                 self.terminal.background_opacity = value.parse().map_err(|_| bad())?;
             }
+            "background-image" | "background_image" => {
+                let trimmed = value.trim().trim_matches('"').trim_matches('\'');
+                self.terminal.background_image = if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed.to_string())
+                };
+            }
+            "background-image-opacity" | "background_image_opacity" => {
+                let op: f32 = value.parse().map_err(|_| bad())?;
+                if !op.is_finite() || !(0.0..=1.0).contains(&op) {
+                    return Err(bad());
+                }
+                self.terminal.background_image_opacity = op;
+            }
             "bell-mode" | "bell_mode" => {
                 if !matches!(value, "badge" | "flash" | "silent") {
                     return Err(bad());
@@ -705,6 +732,15 @@ impl Theme {
         out.push_str(&format!(
             "background-opacity = {:.2}\n",
             self.terminal.background_opacity
+        ));
+        if let Some(ref img) = self.terminal.background_image
+            && !img.trim().is_empty()
+        {
+            out.push_str(&format!("background-image = {}\n", img.trim()));
+        }
+        out.push_str(&format!(
+            "background-image-opacity = {:.2}\n",
+            self.terminal.background_image_opacity
         ));
         out.push_str(&format!("bell-mode = {}\n", self.terminal.bell_mode));
         out.push_str(&format!(
